@@ -19,22 +19,43 @@ const (
 	// markets.
 	ContractAddressNegRiskCTFExchange = "0xe2222d279d744050d28e00520010520000310F59"
 
-	// ContractAddressComboExchange is the CTF Exchange V2 contract used by
-	// Combo RFQ orders. Combo orders use EIP-712 protocol version 3.
-	ContractAddressComboExchange = "0xe3333700cA9d93003F00f0F71f8515005F6c00Aa"
+	// ContractAddressExchangeV3 is the Polymarket Protocol V2 ExchangeV3 contract.
+	//
+	// Used as the EIP-712 verifying contract (domain version "3") for all Protocol V2
+	// markets (Binary, NegRisk, and Combo RFQ orders).
+	ContractAddressExchangeV3 = "0xe3333700cA9d93003F00f0F71f8515005F6c00Aa"
 
-	// ContractAddressComboPositionManager is the ERC-1155 position manager for
-	// protocol-v2 Combo positions.
-	ContractAddressComboPositionManager = "0x006F54F7f9A22e0000CC2AB60031000000ae9fEF"
+	// ContractAddressComboExchange is an alias for ContractAddressExchangeV3 used by
+	// Combo RFQ orders (EIP-712 protocol version "3").
+	ContractAddressComboExchange = ContractAddressExchangeV3
+
+	// ContractAddressPositionManager is the ERC-1155 position manager for all
+	// Polymarket Protocol V2 positions (Binary, NegRisk, and Combo).
+	ContractAddressPositionManager = "0x006F54F7f9A22e0000CC2AB60031000000ae9fEF"
+
+	// ContractAddressComboPositionManager is an alias for ContractAddressPositionManager.
+	ContractAddressComboPositionManager = ContractAddressPositionManager
+
+	// ContractAddressBinaryModule is the Protocol V2 BinaryModule contract.
+	ContractAddressBinaryModule = "0x1000008dD9001B968442c1000017eaE6E0dA00Ba"
+
+	// ContractAddressNegRiskModule is the Protocol V2 NegRiskModule contract.
+	ContractAddressNegRiskModule = "0x200000900045e3B6259600682756002200028933"
 
 	// ContractAddressCombinatorialModule prepares protocol-v2 Combo conditions.
 	ContractAddressCombinatorialModule = "0x30000034706C7d8e12009DAB006Be20000c031A8"
 
-	// ContractAddressComboRouter splits, merges, and redeems Combo positions.
-	ContractAddressComboRouter = "0x12121212006e4CD160D18e3f00711DA5c3372600"
+	// ContractAddressRouter splits, merges, and redeems Protocol V2 positions.
+	ContractAddressRouter = "0x12121212006e4CD160D18e3f00711DA5c3372600"
 
-	// ContractAddressComboAutoRedeemer is the protocol-v2 automatic redeemer.
-	ContractAddressComboAutoRedeemer = "0xa1200000d0002264C9a1698e001292D00E1b00af"
+	// ContractAddressComboRouter is an alias for ContractAddressRouter.
+	ContractAddressComboRouter = ContractAddressRouter
+
+	// ContractAddressAutoRedeemer is the Protocol V2 automatic redeemer contract.
+	ContractAddressAutoRedeemer = "0xa1200000d0002264C9a1698e001292D00E1b00af"
+
+	// ContractAddressComboAutoRedeemer is an alias for ContractAddressAutoRedeemer.
+	ContractAddressComboAutoRedeemer = ContractAddressAutoRedeemer
 
 	// ContractAddressNegRiskAdapter is the legacy negative-risk adapter contract.
 	//
@@ -63,7 +84,7 @@ const (
 	//
 	// This is mostly useful for audits, debugging, and contract verification. SDK
 	// callers should usually interact with ContractAddressPUSD, the proxy address.
-	ContractAddressPUSDImplementation = "0x6bBCef9f7ef3B6C592c99e0f206a0DE94Ad0925f"
+	ContractAddressPUSDImplementation = "0xCe84E053301A82937F90ee2C2c1889cAb1db25dE"
 
 	// ContractAddressCollateralOnramp is the collateral onramp contract.
 	//
@@ -123,10 +144,16 @@ const (
 	// wallet implementation used by the factory's deterministic CREATE2 address
 	// derivation.
 	ContractAddressDepositWalletImplementation = "0x58CA52ebe0DadfdF531Cde7062e76746de4Db1eB"
+
+	// ContractAddressDepositWalletBeacon is the Polygon mainnet deposit wallet beacon.
+	ContractAddressDepositWalletBeacon = "0x7A18EDfe055488A3128f01F563e5B479D92ffc3a"
 )
 
 const (
-	// ContractAddressUMAAdapter is Polymarket's UMA adapter.
+	// ContractAddressUMAAdapterV3 is Polymarket's UmaCtfAdapter v3.1.0.
+	ContractAddressUMAAdapterV3 = "0x157Ce2d672854c848c9b79C49a8Cc6cc89176a49"
+
+	// ContractAddressUMAAdapter is Polymarket's UMA adapter (v2.0.0).
 	//
 	// Used as the oracle address when deriving CTF condition IDs from question IDs.
 	ContractAddressUMAAdapter = "0x6A9D222616C90FcA5754cd1333cFD9b7fb6a4F74"
@@ -137,6 +164,18 @@ const (
 	// Included for integrations that need resolution/audit context. Most SDK callers
 	// should use UMAAdapter for condition ID derivation.
 	ContractAddressUMAOptimisticOracle = "0xCB1822859cEF82Cd2Eb4E6276C7916e692995130"
+
+	// ContractAddressOracleAggregator is the Protocol V2 OracleAggregator proxy.
+	ContractAddressOracleAggregator = "0x0A0a0A0A8B00C51b7D810501b03F230028C04a87"
+
+	// ContractAddressOOReporterModule is the Protocol V2 OOReporterModule proxy.
+	ContractAddressOOReporterModule = "0x000012e0009c84078c4924fba808A41b9f67527f"
+
+	// ContractAddressChainlinkReporterModule is the Protocol V2 ChainlinkReporterModule proxy.
+	ContractAddressChainlinkReporterModule = "0xc12EC12E0000326890Ca5560dEf5EB5C22b16814"
+
+	// ContractAddressEOAReporterModule is the Protocol V2 EOAReporterModule proxy.
+	ContractAddressEOAReporterModule = "0x8Ef9D6d668798b1f363b305D916F30739d2b0419"
 )
 
 // ContractConfig contains the on-chain contract addresses used by Polymarket on a chain.
@@ -149,7 +188,27 @@ type ContractConfig struct {
 	// market order signing and settlement.
 	NegRiskExchange common.Address
 
-	// ComboExchange is the CTF Exchange V2 contract used by Combo RFQ orders.
+	// ExchangeV3 is the Protocol V2 ExchangeV3 contract used for all Protocol V2
+	// market order signing (EIP-712 domain version "3") and settlement.
+	ExchangeV3 common.Address
+
+	// PositionManager is the Protocol V2 ERC-1155 ledger holding Binary, NegRisk,
+	// and Combo positions.
+	PositionManager common.Address
+
+	// Router executes Protocol V2 split, merge, and redeem operations.
+	Router common.Address
+
+	// BinaryModule manages Protocol V2 binary conditions.
+	BinaryModule common.Address
+
+	// NegRiskModule manages Protocol V2 negative-risk conditions.
+	NegRiskModule common.Address
+
+	// AutoRedeemer is the Protocol V2 automatic redemption contract.
+	AutoRedeemer common.Address
+
+	// ComboExchange is the ExchangeV3 contract used by Combo RFQ orders.
 	ComboExchange common.Address
 
 	// ComboPositionManager is the ERC-1155 contract holding Combo positions.
@@ -210,6 +269,12 @@ type ContractConfig struct {
 	// deterministic ERC-1967 deposit wallet proxy address.
 	DepositWalletImplementation common.Address
 
+	// DepositWalletBeacon is the Polygon deposit wallet beacon contract.
+	DepositWalletBeacon common.Address
+
+	// UMAAdapterV3 is Polymarket's UmaCtfAdapter v3.1.0 contract.
+	UMAAdapterV3 common.Address
+
 	// UMAAdapter is the oracle adapter used when deriving condition IDs from
 	// question IDs.
 	UMAAdapter common.Address
@@ -217,12 +282,30 @@ type ContractConfig struct {
 	// UMAOptimisticOracle is the UMA Optimistic Oracle used by resolution
 	// infrastructure.
 	UMAOptimisticOracle common.Address
+
+	// OracleAggregator is the Protocol V2 oracle aggregator contract.
+	OracleAggregator common.Address
+
+	// OOReporterModule is the Protocol V2 optimistic oracle reporter module.
+	OOReporterModule common.Address
+
+	// ChainlinkReporterModule is the Protocol V2 Chainlink reporter module.
+	ChainlinkReporterModule common.Address
+
+	// EOAReporterModule is the Protocol V2 EOA reporter module.
+	EOAReporterModule common.Address
 }
 
 var contractConfigs = map[int64]ContractConfig{
 	PolygonChainID: {
 		Exchange:                    common.HexToAddress(ContractAddressCTFExchange),
 		NegRiskExchange:             common.HexToAddress(ContractAddressNegRiskCTFExchange),
+		ExchangeV3:                  common.HexToAddress(ContractAddressExchangeV3),
+		PositionManager:             common.HexToAddress(ContractAddressPositionManager),
+		Router:                      common.HexToAddress(ContractAddressRouter),
+		BinaryModule:                common.HexToAddress(ContractAddressBinaryModule),
+		NegRiskModule:               common.HexToAddress(ContractAddressNegRiskModule),
+		AutoRedeemer:                common.HexToAddress(ContractAddressAutoRedeemer),
 		ComboExchange:               common.HexToAddress(ContractAddressComboExchange),
 		ComboPositionManager:        common.HexToAddress(ContractAddressComboPositionManager),
 		CombinatorialModule:         common.HexToAddress(ContractAddressCombinatorialModule),
@@ -241,8 +324,14 @@ var contractConfigs = map[int64]ContractConfig{
 		ProxyFactory:                common.HexToAddress(ContractAddressPolymarketProxyFactory),
 		DepositWalletFactory:        common.HexToAddress(ContractAddressDepositWalletFactory),
 		DepositWalletImplementation: common.HexToAddress(ContractAddressDepositWalletImplementation),
+		DepositWalletBeacon:         common.HexToAddress(ContractAddressDepositWalletBeacon),
+		UMAAdapterV3:                common.HexToAddress(ContractAddressUMAAdapterV3),
 		UMAAdapter:                  common.HexToAddress(ContractAddressUMAAdapter),
 		UMAOptimisticOracle:         common.HexToAddress(ContractAddressUMAOptimisticOracle),
+		OracleAggregator:            common.HexToAddress(ContractAddressOracleAggregator),
+		OOReporterModule:            common.HexToAddress(ContractAddressOOReporterModule),
+		ChainlinkReporterModule:     common.HexToAddress(ContractAddressChainlinkReporterModule),
+		EOAReporterModule:           common.HexToAddress(ContractAddressEOAReporterModule),
 	},
 }
 

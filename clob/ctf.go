@@ -46,7 +46,12 @@ func (c *Client) BuildSplitPositionTx(req *SplitPositionRequest, out *CTFTransac
 	if err != nil {
 		return fmt.Errorf("ctf: pack splitPosition: %w", err)
 	}
-	to, err := c.contractAddress(func(cc ContractConfig) common.Address { return cc.CTFCollateralAdapter })
+	to, err := c.contractAddress(func(cc ContractConfig) common.Address {
+		if req.NegRisk {
+			return cc.NegRiskCTFCollateralAdapter
+		}
+		return cc.CTFCollateralAdapter
+	})
 	if err != nil {
 		return err
 	}
@@ -82,7 +87,12 @@ func (c *Client) BuildMergePositionsTx(req *MergePositionsRequest, out *CTFTrans
 	if err != nil {
 		return fmt.Errorf("ctf: pack mergePositions: %w", err)
 	}
-	to, err := c.contractAddress(func(cc ContractConfig) common.Address { return cc.CTFCollateralAdapter })
+	to, err := c.contractAddress(func(cc ContractConfig) common.Address {
+		if req.NegRisk {
+			return cc.NegRiskCTFCollateralAdapter
+		}
+		return cc.CTFCollateralAdapter
+	})
 	if err != nil {
 		return err
 	}
@@ -139,21 +149,22 @@ func (c *Client) BuildRedeemNegRiskTx(req *RedeemNegRiskRequest, out *CTFTransac
 		return err
 	}
 
+	cc, err := Contracts(c.auth.ChainID)
+	if err != nil {
+		return err
+	}
+
 	data, err := ctfABI.Pack(
 		"redeemPositions",
-		common.Address{}, // ignored by adapter
-		common.Hash{},    // ignored by adapter
+		cc.Collateral,
+		common.Hash{},
 		req.ConditionID,
-		BinaryPartition(), // signature-required placeholder for adapter interface
+		BinaryPartition(),
 	)
 	if err != nil {
 		return fmt.Errorf("ctf: pack neg-risk redeemPositions: %w", err)
 	}
-	to, err := c.contractAddress(func(cc ContractConfig) common.Address { return cc.NegRiskCTFCollateralAdapter })
-	if err != nil {
-		return err
-	}
-	*out = CTFTransaction{To: to, Data: data}
+	*out = CTFTransaction{To: cc.NegRiskCTFCollateralAdapter, Data: data}
 	return nil
 }
 
@@ -283,20 +294,134 @@ func ConditionID(oracle common.Address, questionID common.Hash, outcomeSlotCount
 	return crypto.Keccak256Hash(buf)
 }
 
-// CollectionID computes the CTF collection ID for a condition and index set.
+var (
+	// bn254FieldPrime is the alt_bn128 base field modulus P used by Gnosis CTHelpers.getCollectionId.
+	bn254FieldPrime, _ = new(big.Int).SetString("21888242871839275222246405745257275088696311157297823662689037894645226208583", 10)
+	// bn254SqrtExp = (P + 1) / 4 (valid since P ≡ 3 mod 4).
+	bn254SqrtExp = new(big.Int).Rsh(new(big.Int).Add(bn254FieldPrime, big.NewInt(1)), 2)
+	bn254CurveB  = big.NewInt(3)
+	bn254Bit254  = new(big.Int).Lsh(big.NewInt(1), 254)
+	bn254Mask254 = new(big.Int).Sub(bn254Bit254, big.NewInt(1))
+)
+
+// CollectionID computes the Gnosis CTF collection ID for a condition and index set
+// using the exact alt_bn128 curve algorithm from CTHelpers.getCollectionId.
+// Returns the zero hash if indexSet is nil, non-positive, or exceeds uint256.
 func CollectionID(parentCollectionID common.Hash, conditionID common.Hash, indexSet *big.Int) common.Hash {
+	if indexSet == nil || indexSet.Sign() <= 0 || indexSet.BitLen() > 256 {
+		return common.Hash{}
+	}
 	inner := make([]byte, 64)
 	copy(inner[:32], conditionID.Bytes())
 	indexSet.FillBytes(inner[32:64])
-	h := crypto.Keccak256Hash(inner)
+	initVal := new(big.Int).SetBytes(crypto.Keccak256(inner))
+	odd := initVal.Bit(255) == 1
 
-	var result [32]byte
-	parentBytes := parentCollectionID.Bytes()
-	hashBytes := h.Bytes()
-	for i := range result {
-		result[i] = parentBytes[i] ^ hashBytes[i]
+	one := big.NewInt(1)
+	x1 := new(big.Int).Set(initVal)
+	var y1 *big.Int
+	for {
+		x1.Add(x1, one)
+		x1.Mod(x1, bn254FieldPrime)
+		yy := bn254RHS(x1)
+		cand := new(big.Int).Exp(yy, bn254SqrtExp, bn254FieldPrime)
+		check := new(big.Int).Mul(cand, cand)
+		check.Mod(check, bn254FieldPrime)
+		if check.Cmp(yy) == 0 {
+			y1 = cand
+			break
+		}
 	}
-	return common.BytesToHash(result[:])
+	if (odd && y1.Bit(0) == 0) || (!odd && y1.Bit(0) == 1) {
+		y1.Sub(bn254FieldPrime, y1)
+	}
+
+	parentInt := new(big.Int).SetBytes(parentCollectionID.Bytes())
+	if parentInt.Sign() != 0 {
+		odd2 := parentInt.Bit(254) == 1
+		x2 := new(big.Int).And(parentInt, bn254Mask254)
+		yy2 := bn254RHS(x2)
+		y2 := new(big.Int).Exp(yy2, bn254SqrtExp, bn254FieldPrime)
+		check2 := new(big.Int).Mul(y2, y2)
+		check2.Mod(check2, bn254FieldPrime)
+		if check2.Cmp(yy2) != 0 {
+			return common.Hash{}
+		}
+		if (odd2 && y2.Bit(0) == 0) || (!odd2 && y2.Bit(0) == 1) {
+			y2.Sub(bn254FieldPrime, y2)
+		}
+		x1, y1 = bn254AddAffine(x1, y1, x2, y2)
+		if x1 == nil {
+			return common.Hash{}
+		}
+	}
+
+	out := new(big.Int).Set(x1)
+	if y1.Bit(0) == 1 {
+		out.Xor(out, bn254Bit254)
+	}
+	var res [32]byte
+	out.FillBytes(res[:])
+	return common.BytesToHash(res[:])
+}
+
+func bn254RHS(x *big.Int) *big.Int {
+	x2 := new(big.Int).Mul(x, x)
+	x2.Mod(x2, bn254FieldPrime)
+	x3 := new(big.Int).Mul(x2, x)
+	x3.Mod(x3, bn254FieldPrime)
+	x3.Add(x3, bn254CurveB)
+	x3.Mod(x3, bn254FieldPrime)
+	return x3
+}
+
+func bn254AddAffine(x1, y1, x2, y2 *big.Int) (*big.Int, *big.Int) {
+	if x1.Cmp(x2) == 0 {
+		sumY := new(big.Int).Add(y1, y2)
+		sumY.Mod(sumY, bn254FieldPrime)
+		if sumY.Sign() == 0 {
+			return nil, nil // point at infinity
+		}
+		// Point doubling: lambda = (3 * x1^2) / (2 * y1) mod P
+		num := new(big.Int).Mul(x1, x1)
+		num.Mod(num, bn254FieldPrime)
+		num.Mul(num, bn254CurveB)
+		num.Mod(num, bn254FieldPrime)
+		den := new(big.Int).Lsh(y1, 1)
+		den.Mod(den, bn254FieldPrime)
+		inv := new(big.Int).ModInverse(den, bn254FieldPrime)
+		if inv == nil {
+			return nil, nil
+		}
+		lambda := new(big.Int).Mul(num, inv)
+		lambda.Mod(lambda, bn254FieldPrime)
+		return bn254FinishAdd(x1, y1, x2, lambda)
+	}
+	// Distinct points: lambda = (y2 - y1) / (x2 - x1) mod P
+	num := new(big.Int).Sub(y2, y1)
+	num.Mod(num, bn254FieldPrime)
+	den := new(big.Int).Sub(x2, x1)
+	den.Mod(den, bn254FieldPrime)
+	inv := new(big.Int).ModInverse(den, bn254FieldPrime)
+	if inv == nil {
+		return nil, nil
+	}
+	lambda := new(big.Int).Mul(num, inv)
+	lambda.Mod(lambda, bn254FieldPrime)
+	return bn254FinishAdd(x1, y1, x2, lambda)
+}
+
+func bn254FinishAdd(x1, y1, x2, lambda *big.Int) (*big.Int, *big.Int) {
+	x3 := new(big.Int).Mul(lambda, lambda)
+	x3.Sub(x3, x1)
+	x3.Sub(x3, x2)
+	x3.Mod(x3, bn254FieldPrime)
+
+	y3 := new(big.Int).Sub(x1, x3)
+	y3.Mul(y3, lambda)
+	y3.Sub(y3, y1)
+	y3.Mod(y3, bn254FieldPrime)
+	return x3, y3
 }
 
 // PositionID computes the CTF ERC1155 position ID for a collateral token and collection.
@@ -317,6 +442,12 @@ func (c *Client) contractAddress(field func(ContractConfig) common.Address) (com
 }
 
 func (c *Client) sendCTFTxAndWait(ctx context.Context, txRequest *CTFTransaction, out *TxReceipt) error {
+	if out == nil {
+		return errors.New("ctf: receipt output is required")
+	}
+	if txRequest == nil {
+		return errors.New("ctf: transaction request is required")
+	}
 	if c.auth.Signer == nil {
 		return errors.New("ctf: signer is required")
 	}
@@ -345,7 +476,16 @@ func (c *Client) sendCTFTxAndWait(ctx context.Context, txRequest *CTFTransaction
 	if err != nil {
 		return fmt.Errorf("ctf: get latest header: %w", err)
 	}
-	gasFeeCap := new(big.Int).Add(gasTipCap, new(big.Int).Mul(head.BaseFee, big.NewInt(2)))
+	var gasFeeCap *big.Int
+	if head != nil && head.BaseFee != nil {
+		gasFeeCap = new(big.Int).Add(gasTipCap, new(big.Int).Mul(head.BaseFee, big.NewInt(2)))
+	} else {
+		gasPrice, gpErr := ec.SuggestGasPrice(ctx)
+		if gpErr != nil {
+			return fmt.Errorf("ctf: suggest gas price: %w", gpErr)
+		}
+		gasFeeCap = gasPrice
+	}
 	msg := ethereum.CallMsg{From: from, To: &txRequest.To, Data: txRequest.Data, GasFeeCap: gasFeeCap, GasTipCap: gasTipCap}
 	gasLimit, err := ec.EstimateGas(ctx, msg)
 	if err != nil {
@@ -375,7 +515,11 @@ func (c *Client) sendCTFTxAndWait(ctx context.Context, txRequest *CTFTransaction
 	if receipt.Status == types.ReceiptStatusFailed {
 		return fmt.Errorf("ctf: transaction %s reverted", signed.Hash().Hex())
 	}
-	*out = TxReceipt{Hash: receipt.TxHash, BlockNumber: receipt.BlockNumber.Uint64()}
+	var blockNumber uint64
+	if receipt.BlockNumber != nil {
+		blockNumber = receipt.BlockNumber.Uint64()
+	}
+	*out = TxReceipt{Hash: receipt.TxHash, BlockNumber: blockNumber}
 	return nil
 }
 
@@ -419,6 +563,9 @@ func validateBigIntRequired(name string, v *big.Int) error {
 	if v.Sign() <= 0 {
 		return fmt.Errorf("polymarket: %s must be positive", name)
 	}
+	if v.BitLen() > 256 {
+		return fmt.Errorf("polymarket: %s overflows uint256", name)
+	}
 	return nil
 }
 
@@ -432,6 +579,9 @@ func validateBigIntSliceRequired(name string, values []*big.Int) error {
 		}
 		if v.Sign() <= 0 {
 			return fmt.Errorf("polymarket: %s[%d] must be positive", name, i)
+		}
+		if v.BitLen() > 256 {
+			return fmt.Errorf("polymarket: %s[%d] overflows uint256", name, i)
 		}
 	}
 	return nil

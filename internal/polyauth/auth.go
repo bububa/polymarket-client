@@ -1,7 +1,6 @@
 package polyauth
 
 import (
-	"bytes"
 	"crypto/ecdsa"
 	"crypto/hmac"
 	"crypto/sha256"
@@ -77,6 +76,9 @@ func SignHash(signer *Signer, digest []byte) (string, error) {
 
 // L1Headers returns Polymarket L1 headers for API-key creation and derivation.
 func L1Headers(signer *Signer, chainID, timestamp, nonce int64) (map[string]string, error) {
+	if signer == nil {
+		return nil, fmt.Errorf("signer is nil")
+	}
 	signature, err := signer.signClobAuth(chainID, timestamp, nonce)
 	if err != nil {
 		return nil, err
@@ -91,6 +93,9 @@ func L1Headers(signer *Signer, chainID, timestamp, nonce int64) (map[string]stri
 
 // L2Headers returns Polymarket L2 headers for API-key authenticated requests.
 func L2Headers(signer *Signer, key string, secret []byte, passphrase string, timestamp int64, method, path string, body []byte) (map[string]string, error) {
+	if signer == nil {
+		return nil, fmt.Errorf("signer is nil")
+	}
 	signature := HMACSignatureBytes(secret, timestamp, method, path, body)
 	return map[string]string{
 		"POLY_ADDRESS":    signer.address.Hex(),
@@ -167,7 +172,7 @@ func HMACSignatureBytes(secret []byte, timestamp int64, method, requestPath stri
 	_, _ = io.WriteString(mac, method)
 	_, _ = io.WriteString(mac, requestPath)
 	if len(body) > 0 {
-		_, _ = mac.Write(bytes.ReplaceAll(body, []byte("'"), []byte("\"")))
+		_, _ = mac.Write(body)
 	}
 	return base64.URLEncoding.EncodeToString(mac.Sum(nil))
 }

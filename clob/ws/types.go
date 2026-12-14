@@ -1,8 +1,10 @@
 package ws
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	"github.com/bububa/polymarket-client/clob"
 )
@@ -65,6 +67,8 @@ type MarketSubscription struct {
 	AssetIDs []string `json:"assets_ids,omitempty"`
 	// InitialDump requests a full order book on subscribe.
 	InitialDump bool `json:"initial_dump,omitempty"`
+	// Level selects the market-channel subscription level (1, 2, or 3; defaults to 2 on server).
+	Level int `json:"level,omitempty"`
 	// CustomFeatureEnabled enables extended features.
 	CustomFeatureEnabled bool `json:"custom_feature_enabled,omitempty"`
 }
@@ -78,15 +82,17 @@ type BaseEvent struct {
 // Event is the discriminated-union interface for WebSocket events.
 type Event interface{ isEvent() }
 
-func (*BookEvent) isEvent()           {}
-func (*PriceChangeEvent) isEvent()    {}
-func (*TickSizeChangeEvent) isEvent() {}
-func (*LastTradePriceEvent) isEvent() {}
-func (*OrderEvent) isEvent()          {}
-func (*TradeEvent) isEvent()          {}
-func (*BestBidAskEvent) isEvent()     {}
-func (*NewMarketEvent) isEvent()      {}
-func (*MarketResolvedEvent) isEvent() {}
+func (*BookEvent) isEvent()             {}
+func (*PriceChangeBatchEvent) isEvent() {}
+func (*PriceChangeEvent) isEvent()      {}
+func (*TickSizeChangeEvent) isEvent()   {}
+func (*LastTradePriceEvent) isEvent()   {}
+func (*OrderEvent) isEvent()            {}
+func (*TradeEvent) isEvent()            {}
+func (*BestBidAskEvent) isEvent()       {}
+func (*NewMarketEvent) isEvent()        {}
+func (*MarketResolvedEvent) isEvent()   {}
+func (*SportsResultUpdate) isEvent()    {}
 
 // BookEvent carries an order book update.
 type BookEvent struct {
@@ -103,6 +109,14 @@ type BookEvent struct {
 	Timestamp clob.Time `json:"timestamp"`
 	// Hash of the orderbook content
 	Hash string `json:"hash"`
+	// MinOrderSize is the minimum order size for the asset when provided by CLOB.
+	MinOrderSize clob.Float64 `json:"min_order_size,omitempty"`
+	// TickSize is the asset's minimum price increment when provided by CLOB.
+	TickSize clob.TickSize `json:"tick_size,omitempty"`
+	// NegRisk reports whether the market uses neg-risk when provided by CLOB.
+	NegRisk *bool `json:"neg_risk,omitempty"`
+	// LastTradePrice is the most recent trade price when provided by CLOB.
+	LastTradePrice clob.Float64 `json:"last_trade_price,omitempty"`
 }
 
 // PriceChangeBatchEvent carries batch trade price update.
@@ -196,15 +210,13 @@ type OrderEvent struct {
 	SizeMatched clob.Float64 `json:"size_matched"`
 	// Side is the order direction.
 	Side clob.Side `json:"side"`
-	// AssociateTrades lists trade IDs associated with this order.
-	AssociateTrades []string `json:"associate_trades"`
 	// Outcome is the outcome label.
 	Outcome string `json:"outcome"`
 	// Type identifies the order event action, such as PLACEMENT.
 	Type string `json:"type"`
 	// CreatedAt is when the order was created.
 	CreatedAt clob.Time `json:"created_at"`
-	// Expiration is the order expiry time.
+	// Expiration is the order expiry time (zero for GTC / "0" expiration).
 	Expiration clob.Time `json:"expiration"`
 	// OrderType is the order execution type.
 	OrderType clob.OrderType `json:"order_type"`
@@ -214,6 +226,30 @@ type OrderEvent struct {
 	MakerAddress string `json:"maker_address"`
 	// Timestamp is the event time.
 	Timestamp clob.Time `json:"timestamp"`
+}
+
+// UnmarshalJSON decodes OrderEvent, treating "expiration": "0" or 0 as zero time (no expiration)
+// while properly decoding non-zero GTD expiration timestamps.
+func (e *OrderEvent) UnmarshalJSON(data []byte) error {
+	type alias OrderEvent
+	var aux struct {
+		alias
+		RawExpiration json.RawMessage `json:"expiration"`
+	}
+	if err := json.Unmarshal(data, &aux); err != nil {
+		return err
+	}
+	*e = OrderEvent(aux.alias)
+	raw := bytes.TrimSpace(aux.RawExpiration)
+	switch {
+	case len(raw) == 0 || bytes.Equal(raw, []byte("null")) || bytes.Equal(raw, []byte("0")) || bytes.Equal(raw, []byte(`"0"`)):
+		e.Expiration = clob.Time{}
+	default:
+		if err := json.Unmarshal(raw, &e.Expiration); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // TradeEvent carries a matched trade notification.
@@ -239,8 +275,8 @@ type TradeEvent struct {
 	FeeRateBps clob.Float64 `json:"fee_rate_bps"`
 	// Status is the trade processing status.
 	Status TradeStatus `json:"status"`
-	// MatchTime is when the trade matched. The user-channel field is matchtime.
-	MatchTime clob.Time `json:"matchtime"`
+	// MatchTime is when the trade matched. Accepts both match_time and matchtime.
+	MatchTime clob.Time `json:"match_time"`
 	// LastUpdate is the last status update time.
 	LastUpdate clob.Time `json:"last_update"`
 	// Outcome is the outcome label.
@@ -261,6 +297,22 @@ type TradeEvent struct {
 	TraderSide string `json:"trader_side"`
 	// Timestamp is the event time.
 	Timestamp clob.Time `json:"timestamp"`
+}
+
+func (t *TradeEvent) UnmarshalJSON(data []byte) error {
+	type alias TradeEvent
+	var aux struct {
+		alias
+		MatchTimeLegacy clob.Time `json:"matchtime"`
+	}
+	if err := json.Unmarshal(data, &aux); err != nil {
+		return err
+	}
+	*t = TradeEvent(aux.alias)
+	if t.MatchTime.IsZero() && !aux.MatchTimeLegacy.IsZero() {
+		t.MatchTime = aux.MatchTimeLegacy
+	}
+	return nil
 }
 
 // BestBidAskEvent carries top-of-book bid/ask update.
@@ -316,16 +368,19 @@ type NewMarketEvent struct {
 	// EventMessage is optional embedded event metadata.
 	EventMessage *EventMessage `json:"event_message,omitempty"`
 	// Timestamp is the event time.
-	Timestamp             clob.Time     `json:"timestamp"`
-	Tags                  []string      `json:"tags,omitempty"`
-	ConditionID           string        `json:"condition_id,omitempty"`
-	Active                *bool         `json:"active,omitempty"`
-	CLOBTokenIDs          []string      `json:"clob_token_ids,omitempty"`
-	SportsMarketType      string        `json:"sports_market_type,omitempty"`
-	Line                  string        `json:"line,omitempty"`
-	GameStartTime         clob.Time     `json:"game_start_time,omitzero"` // 如果可能为空字符串，可能要用 string 更稳
-	OrderPriceMinTickSize clob.TickSize `json:"order_price_min_tick_size,omitempty"`
-	GroupItemTitle        string        `json:"group_item_title,omitempty"`
+	Timestamp             clob.Time       `json:"timestamp"`
+	Tags                  []string        `json:"tags,omitempty"`
+	ConditionID           string          `json:"condition_id,omitempty"`
+	Active                *bool           `json:"active,omitempty"`
+	CLOBTokenIDs          []string        `json:"clob_token_ids,omitempty"`
+	SportsMarketType      string          `json:"sports_market_type,omitempty"`
+	Line                  clob.String     `json:"line,omitempty"`
+	GameStartTime         clob.Time       `json:"game_start_time,omitzero"`
+	OrderPriceMinTickSize clob.TickSize   `json:"order_price_min_tick_size,omitempty"`
+	GroupItemTitle        string          `json:"group_item_title,omitempty"`
+	TakerBaseFee          clob.Float64    `json:"taker_base_fee,omitempty"`
+	FeesEnabled           *bool           `json:"fees_enabled,omitempty"`
+	FeeSchedule           json.RawMessage `json:"fee_schedule,omitempty"`
 }
 
 // MarketResolvedEvent signals a market has been resolved.
@@ -368,10 +423,16 @@ const (
 	OrderStatusOpen OrderStatus = "OPEN"
 	// OrderStatusMatched has been matched by the matching engine.
 	OrderStatusMatched OrderStatus = "MATCHED"
+	// OrderStatusDelayed is queued while the market applies a matching delay.
+	OrderStatusDelayed OrderStatus = "DELAYED"
+	// OrderStatusUnmatched could not be matched.
+	OrderStatusUnmatched OrderStatus = "UNMATCHED"
 	// OrderStatusConfirmed has been confirmed on-chain.
 	OrderStatusConfirmed OrderStatus = "CONFIRMED"
 	// OrderStatusCanceled has been canceled by the user.
 	OrderStatusCanceled OrderStatus = "CANCELED"
+	// OrderStatusInvalid was rejected as invalid.
+	OrderStatusInvalid OrderStatus = "INVALID"
 	// OrderStatusFilled is fully matched.
 	OrderStatusFilled OrderStatus = "FILLED"
 	// OrderStatusExpired has passed its expiry time.
@@ -382,22 +443,59 @@ const (
 	OrderStatusFailed OrderStatus = "FAILED"
 )
 
+// IsCanceled reports whether the status represents a cancellation, including
+// reason-qualified statuses such as CANCELED_MARKET_RESOLVED.
+func (s OrderStatus) IsCanceled() bool {
+	return s == OrderStatusCanceled || strings.HasPrefix(string(s), "CANCELED_")
+}
+
 // TradeStatus identifies the processing state of a trade.
 type TradeStatus string
 
 const (
 	// TradeStatusMatched is a matched user-channel trade.
 	TradeStatusMatched TradeStatus = "MATCHED"
+	// TradeStatusMined has been mined on-chain.
+	TradeStatusMined TradeStatus = "MINED"
+	// TradeStatusConfirmed has reached final on-chain confirmation.
+	TradeStatusConfirmed TradeStatus = "CONFIRMED"
 	// TradeStatusRetrying is being re-submitted.
 	TradeStatusRetrying TradeStatus = "RETRYING"
 	// TradeStatusFailed was rejected or failed processing.
 	TradeStatusFailed TradeStatus = "FAILED"
 )
 
+// Normalize strips an optional "TRADE_STATUS_" wire prefix (e.g. "TRADE_STATUS_CONFIRMED" -> "CONFIRMED").
+func (s TradeStatus) Normalize() TradeStatus {
+	return TradeStatus(strings.TrimPrefix(string(s), "TRADE_STATUS_"))
+}
+
+// UnmarshalJSON normalizes optional "TRADE_STATUS_" prefixes emitted on CLOB v2 feeds.
+func (s *TradeStatus) UnmarshalJSON(data []byte) error {
+	var raw string
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	*s = TradeStatus(raw).Normalize()
+	return nil
+}
+
 // SportsResultUpdate is a real-time sports match update from the sports channel.
 type SportsResultUpdate struct {
+	// GameID is the Polymarket numeric game identifier.
+	GameID clob.Int `json:"gameId"`
+	// SportradarGameID is the external Sportradar game identifier when present.
+	SportradarGameID string `json:"sportradarGameId,omitempty"`
 	// Slug is the sports match slug.
-	Slug string `json:"slug"`
+	Slug string `json:"slug,omitempty"`
+	// LeagueAbbreviation identifies the sports league (e.g. "nba", "nfl").
+	LeagueAbbreviation string `json:"leagueAbbreviation"`
+	// HomeTeam is the home team name or abbreviation.
+	HomeTeam string `json:"homeTeam,omitempty"`
+	// AwayTeam is the away team name or abbreviation.
+	AwayTeam string `json:"awayTeam,omitempty"`
+	// Status is the match lifecycle status.
+	Status string `json:"status"`
 	// Live is true when the match is live.
 	Live bool `json:"live"`
 	// Ended is true when the match has ended.
@@ -405,11 +503,31 @@ type SportsResultUpdate struct {
 	// Score is the current score.
 	Score string `json:"score"`
 	// Period is the current match period.
-	Period string `json:"period"`
+	Period string `json:"period,omitempty"`
 	// Elapsed is the elapsed match time.
-	Elapsed string `json:"elapsed"`
-	// LastUpdate is the last update timestamp.
-	LastUpdate clob.Time `json:"last_update"`
+	Elapsed string `json:"elapsed,omitempty"`
+	// FinishedTimestamp is the completion timestamp (accepts both finishedTimestamp and finished_timestamp).
+	FinishedTimestamp *clob.Time `json:"finishedTimestamp,omitempty"`
+	// Turn indicates whose turn/possession it is when applicable.
+	Turn string `json:"turn,omitempty"`
+	// LastUpdate is the last update timestamp when present.
+	LastUpdate clob.Time `json:"last_update,omitempty"`
+}
+
+func (s *SportsResultUpdate) UnmarshalJSON(data []byte) error {
+	type alias SportsResultUpdate
+	var aux struct {
+		alias
+		FinishedTimestampSnake *clob.Time `json:"finished_timestamp,omitempty"`
+	}
+	if err := json.Unmarshal(data, &aux); err != nil {
+		return err
+	}
+	*s = SportsResultUpdate(aux.alias)
+	if s.FinishedTimestamp == nil && aux.FinishedTimestampSnake != nil {
+		s.FinishedTimestamp = aux.FinishedTimestampSnake
+	}
+	return nil
 }
 
 // DecodeEvent decodes a raw CLOB WebSocket event payload into a typed Event.
@@ -423,6 +541,25 @@ func DecodeEvent(data []byte) (Event, error) {
 	case EventTypeBook:
 		out = &BookEvent{}
 	case EventTypePriceChange:
+		var probe struct {
+			PriceChanges *[]PriceChangeEvent `json:"price_changes"`
+		}
+		if err := json.Unmarshal(data, &probe); err == nil && probe.PriceChanges != nil {
+			batch := &PriceChangeBatchEvent{}
+			if err := json.Unmarshal(data, batch); err != nil {
+				return nil, err
+			}
+			for i := range batch.PriceChanges {
+				batch.PriceChanges[i].BaseEvent = batch.BaseEvent
+				if batch.PriceChanges[i].Market == "" {
+					batch.PriceChanges[i].Market = batch.Market
+				}
+				if batch.PriceChanges[i].Timestamp.IsZero() {
+					batch.PriceChanges[i].Timestamp = batch.Timestamp
+				}
+			}
+			return batch, nil
+		}
 		out = &PriceChangeEvent{}
 	case EventTypeTickSizeChange:
 		out = &TickSizeChangeEvent{}
@@ -452,6 +589,26 @@ func DecodeEvent(data []byte) (Event, error) {
 	case *MarketResolvedEvent:
 		if len(ev.AssetIDs) == 0 && len(ev.AssetIDsAlt) > 0 {
 			ev.AssetIDs = ev.AssetIDsAlt
+		}
+	}
+	return out, nil
+}
+
+// DecodeEvents decodes a raw CLOB WebSocket frame (single object, JSON array, or
+// batch price_change envelope) into one or more typed Event values.
+func DecodeEvents(data []byte) ([]Event, error) {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 {
+		return nil, nil
+	}
+	decoded := decodeEvents(trimmed)
+	out := make([]Event, 0, len(decoded))
+	for _, item := range decoded {
+		if item.err != nil {
+			return nil, item.err
+		}
+		if item.event != nil {
+			out = append(out, item.event)
 		}
 	}
 	return out, nil

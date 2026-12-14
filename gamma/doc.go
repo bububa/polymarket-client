@@ -12,7 +12,7 @@
 //
 //	// Search markets, events, profiles
 //	var results gamma.SearchResults
-//	client.Search(ctx, "election", &results)
+//	client.Search(ctx, gamma.SearchParams{Q: "election"}, &results)
 //
 //	// Get events and markets
 //	events, _ := client.GetEvents(ctx, gamma.EventFilterParams{Active: truePtr})

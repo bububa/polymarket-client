@@ -159,3 +159,29 @@ func TestQuoteBuilderLegacySignatureTypes(t *testing.T) {
 		})
 	}
 }
+
+func TestQuoteBuilderSessionSignerERC6492(t *testing.T) {
+	signer, _ := clob.ParsePrivateKey("4f3edf983ac636a65a842ce7c78d9aa706d3b113bce036f06f60d7fd4d0d0d01")
+	wallet := "0x2222222222222222222222222222222222222222"
+	request := QuoteRequest{ConditionID: "0x03aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", YesPositionID: "11", NoPositionID: "22", Direction: DirectionSell, Side: SideYes, RequestedSize: RequestedSize{Unit: RequestedSizeShares, ValueE6: "1000000"}}
+
+	polyIdentity := Identity{SignerAddress: wallet, MakerAddress: wallet, SignatureType: clob.SignatureTypePoly1271}
+	quote, err := NewQuoteBuilder(NewClient("", WithSigner(signer), WithIdentity(polyIdentity))).BuildAndSign(request, QuoteOptions{Price: "0.45", SessionSigner: true})
+	if err != nil {
+		t.Fatalf("BuildAndSign(SessionSigner): %v", err)
+	}
+	const erc6492Magic = "6492649264926492649264926492649264926492649264926492649264926492"
+	if !strings.HasSuffix(strings.ToLower(quote.SignedOrder.Signature), erc6492Magic) {
+		t.Fatalf("expected ERC-6492 magic suffix, got %q", quote.SignedOrder.Signature)
+	}
+	if err := validateSubmitQuote(SubmitQuoteRequest{
+		RFQID: "r1", QuoteID: "q1", Identity: polyIdentity, PriceE6: quote.PriceE6, SizeE6: quote.SizeE6, SignedOrder: quote.SignedOrder,
+	}); err != nil {
+		t.Fatalf("validateSubmitQuote rejected ERC-6492 session signer quote: %v", err)
+	}
+
+	eoaIdentity := Identity{SignerAddress: signer.Address().Hex(), MakerAddress: signer.Address().Hex(), SignatureType: clob.SignatureTypeEOA}
+	if _, err := NewQuoteBuilder(NewClient("", WithSigner(signer), WithIdentity(eoaIdentity))).BuildAndSign(request, QuoteOptions{Price: "0.45", SessionSigner: true}); err == nil {
+		t.Fatal("expected error when SessionSigner=true with non-POLY_1271 identity")
+	}
+}

@@ -10,10 +10,22 @@ const (
 	NonceTypeProxy NonceType = "PROXY"
 	// NonceTypeSafe selects the Safe-wallet nonce.
 	NonceTypeSafe NonceType = "SAFE"
+	// NonceTypeSafeCreate selects Gnosis Safe deployment.
+	NonceTypeSafeCreate NonceType = "SAFE-CREATE"
 	// NonceTypeWallet selects the deposit-wallet batch nonce.
 	NonceTypeWallet NonceType = "WALLET"
 	// NonceTypeWalletCreate selects deposit-wallet deployment.
 	NonceTypeWalletCreate NonceType = "WALLET-CREATE"
+)
+
+// Documented Relayer transaction lifecycle states.
+const (
+	StateNew       = "STATE_NEW"
+	StateExecuted  = "STATE_EXECUTED"
+	StateMined     = "STATE_MINED"
+	StateConfirmed = "STATE_CONFIRMED"
+	StateFailed    = "STATE_FAILED"
+	StateInvalid   = "STATE_INVALID"
 )
 
 type CallType string
@@ -70,6 +82,11 @@ type SignatureParams struct {
 	RelayerFee string `json:"relayerFee,omitempty"`
 	RelayHub   string `json:"relayHub,omitempty"`
 	Relay      string `json:"relay,omitempty"`
+
+	// SAFE-CREATE fields.
+	PaymentToken    string `json:"paymentToken,omitempty"`
+	Payment         string `json:"payment,omitempty"`
+	PaymentReceiver string `json:"paymentReceiver,omitempty"`
 }
 
 // DepositWalletCall is one call in a deposit-wallet batch.
@@ -126,6 +143,8 @@ type SubmitTransactionResponse struct {
 	TransactionID string `json:"transactionID"`
 	// State is the current relayer state.
 	State string `json:"state"`
+	// TransactionHash is the on-chain transaction hash when available.
+	TransactionHash string `json:"transactionHash,omitempty"`
 }
 
 // Transaction describes a relayer transaction.
@@ -140,8 +159,8 @@ type Transaction struct {
 	From string `json:"from"`
 	// To is the target contract address.
 	To string `json:"to"`
-	// ProxyWallet is the user's Polymarket proxy wallet.
-	ProxyWallet string `json:"proxyWallet"`
+	// ProxyAddress is the user's Polymarket proxy wallet address.
+	ProxyAddress string `json:"proxyAddress"`
 	// Data is the 0x-prefixed calldata submitted to the relayer.
 	Data string `json:"data"`
 	// Nonce is the transaction nonce.
@@ -170,11 +189,11 @@ type NonceResponse struct {
 	Address string `json:"address,omitempty"`
 }
 
-// SafeDeployedResponse reports whether a Safe wallet is deployed.
+// SafeDeployedResponse reports whether a Safe or Deposit Wallet is deployed.
 type SafeDeployedResponse struct {
-	// Address is the Safe wallet address queried.
+	// Address is the wallet address queried.
 	Address string `json:"address,omitempty"`
-	// Deployed is true when the Safe is deployed.
+	// Deployed is true when the wallet is deployed.
 	Deployed bool `json:"deployed"`
 }
 
@@ -201,7 +220,7 @@ type ProxySubmitTransactionArgs struct {
 	// From is the EOA signer address. If empty, signer.Address() is used.
 	From string
 	// ProxyWallet is the user's Polymarket proxy wallet / funder address.
-	// Required. Do not derive it unless the official CREATE2 formula is fully verified.
+	// If empty, it is derived from From via DeriveProxyWalletAddress.
 	ProxyWallet string
 	// Data is encoded proxy transaction batch calldata.
 	Data string
@@ -232,9 +251,29 @@ type SafeSubmitTransactionArgs struct {
 	Metadata string
 }
 
+// SafeCreateSubmitTransactionArgs contains input for building a signed SAFE-CREATE request.
+type SafeCreateSubmitTransactionArgs struct {
+	// From is the EOA signer address. If empty, signer.Address() is used.
+	From string
+	// ChainID is the EIP-712 chain id (e.g. 137 for Polygon mainnet).
+	ChainID int64
+	// SafeFactory optionally overrides the default Safe proxy factory for ChainID.
+	SafeFactory string
+	// PaymentToken is the ERC-20 token used to pay deployment fees. Defaults to zero address.
+	PaymentToken string
+	// Payment is the deployment payment amount in base units. Defaults to "0".
+	Payment string
+	// PaymentReceiver is the address receiving deployment payment. Defaults to zero address.
+	PaymentReceiver string
+	// Metadata is optional caller-provided relayer metadata.
+	Metadata string
+}
+
 type WalletCreateSubmitTransactionArgs struct {
 	// From is the owner address. If empty, signer.Address() is used.
 	From string
-	// Factory is the deposit wallet factory address. If empty, PolygonDepositWalletFactory is used.
+	// Factory is the deposit wallet factory address (required).
 	Factory string
+	// Metadata is optional caller-provided relayer metadata.
+	Metadata string
 }

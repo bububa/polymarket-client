@@ -1,134 +1,58 @@
-# clob/ws Package
+# clob/ws & clob/ws/polybolt Packages
+
+## `clob/ws` — Order Book & User Streams
 
 WebSocket client for live order book and order notification streams with automatic reconnection.
 
 **Default Host:** `wss://ws-subscriptions-clob.polymarket.com`  
-**Auth:** None (market channels) / L2 (user channel)
+**Auth:** None (market channel) / L2 (user channel)
 
-## Creating a Client
-
-```go
-import "github.com/bububa/polymarket-client/clob/ws"
-
-// Read-only — market-channel only
-client := ws.New(
-    ws.WithHost(ws.DefaultHost),
-)
-
-// With authentication — enables user-channel subscriptions
-client := ws.New(
-    ws.WithCredentials(&clob.Credentials{
-        Key:        "your-api-key",
-        Secret:     "your-api-secret",
-        Passphrase: "your-passphrase",
-    }),
-)
-```
-
-## Options
+### Options
 
 | Option | Description |
 |---|---|
 | `WithHost(host)` | Set the WebSocket host (default: `wss://ws-subscriptions-clob.polymarket.com`) |
-| `WithDialOptions(opts)` | Pass custom `*websocket.DialOptions` (headers, subprotocols, etc.) |
+| `WithSportsHost(host)` | Set the Sports WebSocket host (default: `wss://sports-api.polymarket.com`) |
+| `WithReadLimit(limit)` | Set max message read limit in bytes (default: `16 MiB`) |
+| `WithBetaEndpoint(bool)` | Select CLOB WS v2 beta paths (`/beta/ws/market` and `/beta/ws/user`) |
+| `WithMarketLevel(level)` | Set market subscription `level` (`1`, `2`, or `3`; defaults to `2` on server) |
+| `WithMaxConnectionLifetime(d)` | Proactively rotate the connection (make-before-break) before server lifetime limits (e.g. `23*time.Hour` ahead of the 24h CLOB WS v2 limit) |
+| `WithOrderBookInitialDump(bool)` | Control `initial_dump` on order book subscriptions (default: `true`) |
+| `WithDialOptions(opts)` | Pass custom `*websocket.DialOptions` |
 | `WithCredentials(creds)` | Set L2 API credentials for user-channel subscriptions |
 | `WithAutoReconnect(bool)` | Enable/disable automatic reconnect on read error (default: `true`) |
-| `WithHeartbeatInterval(interval)` | Set client text `PING` interval for CLOB WebSocket channels (default: `10s`; `<=0` disables it) |
-| `WithStaleTimeout(timeout)` | Force reconnect when no WebSocket message is received for `timeout` (default: disabled) |
+| `WithHeartbeatInterval(interval)` | Set client text `PING` interval (default: `10s`; `<=0` disables it) |
+| `WithStaleTimeout(timeout)` | Force reconnect when no message arrives for `timeout` (default: disabled) |
 | `WithStaleCheckInterval(interval)` | Set how often stale detection checks the active connection |
-| `WithOnConnected(fn)` | Callback fired once on first successful connection |
-| `WithOnReconnected(fn)` | Callback fired on each successful reconnect |
-| `WithOnDisconnected(fn)` | Callback fired when connection drops with no reconnect pending |
+| `WithOnConnected(fn)` / `WithOnReconnected(fn)` / `WithOnDisconnected(fn)` | Lifecycle callbacks |
 
-## Connecting
-
-Three channel URLs are available:
-
-```go
-ctx := context.Background()
-
-client.ConnectMarket(ctx)   // wss://.../ws/market  – order book, prices, etc.
-client.ConnectUser(ctx)     // wss://.../ws/user    – order fills, trade events
-client.ConnectSports(ctx)   // wss://.../ws         – public sports feed
-```
-
-## Market Subscriptions (no auth)
-
-| Method | Description |
-|---|---|
-| `SubscribeOrderBook(ctx, assetIDs)` | Order book snapshots and deltas |
-| `SubscribeLastTradePrice(ctx, assetIDs)` | Last-trade price updates |
-| `SubscribePrices(ctx, assetIDs)` | Price change events |
-| `SubscribeTickSizeChange(ctx, assetIDs)` | Tick size change notifications |
-| `SubscribeMidpoints(ctx, assetIDs)` | Midpoint updates |
-| `SubscribeBestBidAsk(ctx, assetIDs)` | Top-of-book bid/ask updates |
-| `SubscribeNewMarkets(ctx, assetIDs)` | New market listing events |
-| `SubscribeMarketResolutions(ctx, assetIDs)` | Market resolution events |
-
-Each subscribe method has a matching `Unsubscribe...` variant.
-
-Market subscriptions share one connection-level canonical asset set. On an open market connection, subscribing new asset IDs sends a Polymarket subscription update instead of opening a new socket. Order book subscriptions request `initial_dump` when order book ownership is first added for an asset. Asset IDs are trimmed, blank entries are ignored, and duplicates are de-duped by the client.
-
-## User Subscriptions (requires credentials)
-
-| Method | Description |
-|---|---|
-| `SubscribeUserEvents(ctx, markets)` | All user order and trade events |
-| `SubscribeOrders(ctx, markets)` | Order status updates (alias for `SubscribeUserEvents`) |
-| `SubscribeTrades(ctx, markets)` | Trade execution confirmations |
-
-## Reading Events
-
-```go
-for event := range client.Events() {
-    switch e := event.(type) {
-    case *ws.BookEvent:
-        // Order book snapshot: e.Bids, e.Asks
-    case *ws.PriceChangeEvent:
-        // Price update: e.AssetID, e.Price
-    case *ws.OrderEvent:
-        // Order fill or status change
-    }
-}
-```
-
-## Connection Lifecycle Callbacks
+### Connecting & Subscribing
 
 ```go
 client := ws.New(
-    ws.WithOnConnected(func() {
-        log.Println("first connection established")
-    }),
-    ws.WithOnReconnected(func() {
-        log.Println("reconnected after disconnect")
-    }),
-    ws.WithOnDisconnected(func() {
-        log.Println("connection lost, no more reconnects")
-    }),
+    ws.WithBetaEndpoint(true),
+    ws.WithMarketLevel(2),
+    ws.WithMaxConnectionLifetime(23 * time.Hour),
 )
+defer client.Close()
+
+_ = client.ConnectMarket(ctx)
+_ = client.SubscribeOrderBook(ctx, []string{"asset-id"})
 ```
 
-## Reconnection
+### Event Decoding & Subscription Sync
 
-The client auto-reconnects with exponential backoff (1 s → 2 s → 4 s → ... → 60 s cap).
+- **`DecodeEvent` / `DecodeEvents`**: standard batch `price_change` payloads decode losslessly into `*ws.PriceChangeBatchEvent` (or expand to per-asset `*ws.PriceChangeEvent` entries via `DecodeEvents`).
+- **Rich event metadata**: `BookEvent` exposes `MinOrderSize`, `TickSize`, `NegRisk`, and `LastTradePrice`; `NewMarketEvent` exposes `TakerBaseFee`, `FeesEnabled`, and `FeeSchedule`; `OrderStatus` includes `OrderStatusDelayed`, `OrderStatusUnmatched`, `OrderStatusInvalid`, and `IsCanceled()`.
+- **User & market sync**: market custom features emit explicit `custom_feature_enabled: false` when toggling off while assets remain subscribed, and user-channel all-markets vs. market-scoped transitions stay in sync without narrowing active all-markets streams.
 
-Market reconnect replay sends one current canonical asset subscription. User-channel reconnect replay keeps the stored user subscriptions.
+## `clob/ws/polybolt` — Live Reference Prices & Esports
 
-## Stale Connection Detection
+Replaces the retired `clob/ws/rtds` package. Connects to `wss://ws-live-v2.polymarket.com/ws`.
 
-Some WebSocket failures leave the socket open but stop delivering messages. Stale detection is disabled by default; enable it when your application prefers forced reconnect over waiting indefinitely:
-
-```go
-client := ws.New(
-    ws.WithStaleTimeout(2*time.Minute),
-    ws.WithStaleCheckInterval(10*time.Second),
-)
-```
-
-Any successfully read non-empty WebSocket message, including heartbeat messages, refreshes the stale timer. If no message is received for the configured timeout, the client closes the current connection, reconnects if auto-reconnect is enabled, and replays the current subscriptions.
-
-## Closing
-
-```go
-client.Close() // idempotent — safe to call multiple times
-```
+- **Channels**: `price.crypto`, `price.equity`, `price.crypto.twap`, `price.equity.twap`, `price.polymarket`, `esports.series`.
+- **Auth**: CLOB API credentials (or Identity Provider Access Token) + `ChainlinkAPIKey` for Chainlink/TWAP feeds.
+- **Provider pin required**: every price subscription must specify `provider` (`chainlink`, `pyth`, or `binance` — with `binance` restricted to `price.crypto` spot) and canonical lowercase `usd` symbols for crypto (e.g. `btcusd`).
+- **Framing & pacing**: large control payloads are automatically split under the 60 KB frame limit and paced at ~110 ms intervals to stay within the 10 msg/s control-frame limit.
+- **No client text PING loop**: server sends standard WebSocket pings every 25s; optional `client.Ping(ctx)` sends `{"op":"ping"}`.
+- **Close codes**: `4003` (draining) reconnects after uniform random 0–10s delay; `4001`, `4008`, `1008` stop auto-reconnect and emit `*polybolt.CloseError` (after `1008`, call `SetAccessToken` then `Connect` to resume with tracked subscriptions intact). Non-closing errors `4010` (`chainlink_key_required`) and `4011` (`provider_required`) return `*polybolt.ErrorAck` while keeping the socket open.

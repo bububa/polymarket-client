@@ -21,7 +21,7 @@
 //
 //	// Submit a signed transaction
 //	var resp relayer.SubmitTransactionResponse
-//	err := client.SubmitTransaction(ctx, relayer.SubmitTransactionRequest{...}, &resp)
+//	err := client.SubmitTransaction(ctx, &relayer.SubmitTransactionRequest{...}, &resp)
 //
 //	// Check transaction status
 //	tx := relayer.Transaction{TransactionID: "tx-id"}

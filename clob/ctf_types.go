@@ -27,6 +27,8 @@ type SplitPositionRequest struct {
 	Partition []*big.Int
 	// Amount is the pUSD amount, in base units, to split into a full outcome set.
 	Amount *big.Int
+	// NegRisk routes the split through NegRiskCTFCollateralAdapter instead of CTFCollateralAdapter.
+	NegRisk bool
 }
 
 // SplitBinary returns a splitPosition request for a standard binary Polymarket market.
@@ -52,6 +54,8 @@ type MergePositionsRequest struct {
 	Partition []*big.Int
 	// Amount is the number of full outcome sets to merge, in base units.
 	Amount *big.Int
+	// NegRisk routes the merge through NegRiskCTFCollateralAdapter instead of CTFCollateralAdapter.
+	NegRisk bool
 }
 
 // MergeBinary returns a mergePositions request for a standard binary Polymarket market.

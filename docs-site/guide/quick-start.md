@@ -21,67 +21,67 @@ func main() {
     if err := client.GetClobMarketInfo(context.Background(), &info); err != nil {
         panic(err)
     }
-    fmt.Printf("Market: %s\n", info.ConditionID)
-    fmt.Printf("NegRisk: %v\n", info.NegRisk)
+    negRisk := info.NegRisk != nil && *info.NegRisk
+    fmt.Printf("Market: %s (version=%s, negRisk=%v)\n", info.ConditionID, info.Version, negRisk)
 
-    // Get order book
-    book, err := client.GetOrderBook(context.Background(), "token-id")
-    if err != nil {
+    // Get order book (use BestBid()/BestAsk() instead of Bids[0]/Asks[0])
+    book := clob.OrderBookSummary{AssetID: clob.String("token-id")}
+    if err := client.GetOrderBook(context.Background(), &book); err != nil {
         panic(err)
     }
-    if len(book.Bids) > 0 {
-        fmt.Printf("Best bid: %v\n", book.Bids[0].Price)
+    if bestBid, ok := book.BestBid(); ok {
+        fmt.Printf("Best bid: %v\n", bestBid.Price)
     }
-    if len(book.Asks) > 0 {
-        fmt.Printf("Best ask: %v\n", book.Asks[0].Price)
+    if bestAsk, ok := book.BestAsk(); ok {
+        fmt.Printf("Best ask: %v\n", bestAsk.Price)
     }
 }
 ```
 
-## 2. Look Up Positions
+## 2. Look Up Positions (Data API v2)
 
 ```go
 import "github.com/bububa/polymarket-client/data"
 
 dataClient := data.New(data.Config{})
-positions, err := dataClient.GetPositions(ctx, data.PositionParams{
-    User: "0xYourWalletAddress",
+page, err := dataClient.GetPositions(ctx, data.PositionParams{
+    User:   "0xYourWalletAddress",
+    Status: data.PositionStatusOpen,
+    Limit:  50,
 })
 ```
 
-## 3. Search Markets
+## 3. Search Markets (Gamma API)
 
 ```go
 import "github.com/bububa/polymarket-client/gamma"
 
 gammaClient := gamma.New(gamma.Config{})
 var results gamma.SearchResults
-err := gammaClient.Search(ctx, "election 2024", &results)
+err := gammaClient.Search(ctx, gamma.SearchParams{Q: "election"}, &results)
 
 // Get a specific market by ID (pre-allocation)
-market := gamma.Market{ID: "123"}
+market := gamma.Market{ID: 123}
 err = gammaClient.GetMarket(ctx, &market)
-
-// Or by slug (leave ID empty)
-market = gamma.Market{Slug: "election-2024"}
-err = gammaClient.GetMarket(ctx, &market)
+assetIDs, err := market.OutcomeAssetIDs() // handles both v1 clobTokenIds and v2 positionIds
 ```
 
 ## 4. Place an Order (Auth Required)
 
-See [L2 Auth](/guide/auth-l2) for the full setup. Once configured:
+See [L2 Auth](/guide/auth-l2) for full setup. Use `OrderBuilder`:
 
 ```go
-resp, err := client.PostOrder(ctx, clob.PostOrderRequest{
-    TokenID: "0xtoken...",
-    Price:   clob.Float64{Value: 0.65},
-    Size:    clob.Float64{Value: 50.0},
-    Side:    clob.SideBuy,
-})
+b := clob.NewOrderBuilder(client)
+resp, err := b.CreateAndPostOrderForToken(ctx, clob.OrderArgsV2{
+    TokenID: "12345678901234567890", // base-10 outcome token / position ID
+    Price:   "0.65",
+    Size:    "50.0",
+    Side:    clob.Buy,
+}, clob.GTC, nil)
 ```
 
 ## Next Steps
 
 - Understand the [Authentication system](/guide/auth-levels)
 - Learn about [custom types](/guide/types) (String, Int, Float64, Time)
-- Set up [WebSocket streams](/guide/websocket)
+- Set up [WebSocket & PolyBolt streams](/guide/websocket)

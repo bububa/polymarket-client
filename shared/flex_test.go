@@ -2,6 +2,7 @@ package shared
 
 import (
 	"encoding/json"
+	"math"
 	"testing"
 	"time"
 )
@@ -178,5 +179,94 @@ func TestFlexibleDateType(t *testing.T) {
 	want := time.Date(2026, 4, 25, 0, 0, 0, 0, time.UTC)
 	if !got.Time().Equal(want) {
 		t.Fatalf("date = %s, want %s", got.Time().Format("2006-01-02"), want.Format("2006-01-02"))
+	}
+}
+
+func TestFlexibleScalarEdgeCases(t *testing.T) {
+	// Float64 rejects NaN / Inf on both marshal and unmarshal
+	for _, raw := range []string{`"NaN"`, `"Inf"`, `"-Inf"`, `"Infinity"`} {
+		var f Float64
+		if err := json.Unmarshal([]byte(raw), &f); err == nil {
+			t.Fatalf("expected Float64.UnmarshalJSON(%s) to fail", raw)
+		}
+	}
+	for _, v := range []Float64{Float64(math.NaN()), Float64(math.Inf(1)), Float64(math.Inf(-1))} {
+		if _, err := v.MarshalJSON(); err == nil {
+			t.Fatalf("expected Float64.MarshalJSON(%v) to fail", v)
+		}
+	}
+
+	// Whitespace-only quoted strings decode to zero across numeric and Date types
+	var ws struct {
+		I Int     `json:"i"`
+		J Int64   `json:"j"`
+		U Uint64  `json:"u"`
+		F Float64 `json:"f"`
+		D Date    `json:"d"`
+	}
+	if err := json.Unmarshal([]byte(`{"i":"   ","j":" ","u":" ","f":"  ","d":"  "}`), &ws); err != nil {
+		t.Fatalf("whitespace unmarshal failed: %v", err)
+	}
+	if ws.I != 0 || ws.J != 0 || ws.U != 0 || ws.F != 0 || !ws.D.IsZero() {
+		t.Fatalf("expected all zero values, got %+v", ws)
+	}
+
+	// Integral decimal & scientific notation for Int64 / Uint64
+	var sci struct {
+		A Int64  `json:"a"`
+		B Uint64 `json:"b"`
+	}
+	if err := json.Unmarshal([]byte(`{"a":1e5,"b":1757531217339.0}`), &sci); err != nil {
+		t.Fatalf("scientific integer unmarshal failed: %v", err)
+	}
+	if sci.A != 100000 || sci.B != 1757531217339 {
+		t.Fatalf("unexpected scientific integers: %+v", sci)
+	}
+	var badInt Int64
+	if err := json.Unmarshal([]byte(`12.5`), &badInt); err == nil {
+		t.Fatal("expected fractional Int64 to fail")
+	}
+
+	// String rejects non-scalar objects/arrays
+	var s String
+	if err := json.Unmarshal([]byte(`{"k":"v"}`), &s); err == nil {
+		t.Fatal("expected String.UnmarshalJSON on object to fail")
+	}
+
+	// StringSlice rejects malformed JSON array string instead of splitting on comma
+	var ss StringSlice
+	if err := json.Unmarshal([]byte(`"[1, 2]"`), &ss); err == nil {
+		t.Fatalf("expected malformed StringSlice JSON array to fail, got %#v", ss)
+	}
+
+	// ParseTime supports space-separated UTC Z and microseconds
+	tmZ, err := ParseTime("2024-01-08 22:29:46Z")
+	if err != nil || !tmZ.Equal(time.Date(2024, 1, 8, 22, 29, 46, 0, time.UTC)) {
+		t.Fatalf("space-Z time = %v, err = %v", tmZ, err)
+	}
+	tmMicro, err := ParseTime("1713398400123456")
+	if err != nil || !tmMicro.Equal(time.UnixMicro(1713398400123456).UTC()) {
+		t.Fatalf("microsecond time = %v, err = %v", tmMicro, err)
+	}
+
+	// Int64 / Uint64 reject non-decimal big.Rat forms and DoS exponents
+	for _, bad := range []string{`"6/3"`, `"0x10"`, `"0b10"`, `"0o10"`, `"1_000"`, `"1p10"`, `"1e100000"`} {
+		var bi Int64
+		if err := json.Unmarshal([]byte(bad), &bi); err == nil {
+			t.Fatalf("expected Int64.UnmarshalJSON(%s) to fail, got %d", bad, bi)
+		}
+		var bu Uint64
+		if err := json.Unmarshal([]byte(bad), &bu); err == nil {
+			t.Fatalf("expected Uint64.UnmarshalJSON(%s) to fail, got %d", bad, bu)
+		}
+	}
+
+	// Date accepts ISO-8601 datetime and epoch ms in addition to YYYY-MM-DD
+	var dISO, dMs Date
+	if err := json.Unmarshal([]byte(`"2026-12-10T15:30:00Z"`), &dISO); err != nil || dISO.IsZero() {
+		t.Fatalf("Date(ISO) = %v, err=%v", dISO, err)
+	}
+	if err := json.Unmarshal([]byte(`1765324800000`), &dMs); err != nil || dMs.IsZero() {
+		t.Fatalf("Date(epoch ms) = %v, err=%v", dMs, err)
 	}
 }

@@ -43,17 +43,22 @@ func TestSubmitQuoteUsesComboHMACHeaders(t *testing.T) {
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			t.Fatal(err)
 		}
-		if body.QuoteID != "q" {
+		if body.QuoteID != "q" || body.ValidUntil != 1780575200000 {
 			t.Fatalf("body = %+v", body)
 		}
-		_, _ = w.Write([]byte(`{"rfq_id":"r","quote_id":"q","success":true}`))
+		_, _ = w.Write([]byte(`{"request":{"rfq_id":"r","leg_position_ids":["1","2"],"direction":"BUY","side":"YES"},"status":"COLLECTING_QUOTES","competition_started_at":1780575100000,"competition_ends_at":1780575190000,"quote_id":"q"}`))
 	}))
 	defer server.Close()
 	client := NewClient(server.URL, WithCredentials(clob.Credentials{Key: "key", Secret: "c2VjcmV0", Passphrase: "pass"}), WithAuthAddress(identity.SignerAddress), WithIdentity(identity))
-	var out QuoteResponse
-	err := client.SubmitQuote(context.Background(), validSubmitQuoteRequest(identity), &out)
+	req := validSubmitQuoteRequest(identity)
+	req.ValidUntil = 1780575200000
+	var out RFQSnapshot
+	err := client.SubmitQuote(context.Background(), req, &out)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if out.Request.RFQID != "r" || out.Status != RFQStatusCollectingQuotes || out.QuoteID != "q" {
+		t.Fatalf("snapshot = %+v", out)
 	}
 }
 
@@ -86,14 +91,14 @@ func TestAuthenticatedAddressIsSeparateFromOrderIdentity(t *testing.T) {
 				if body.Identity != tt.identity {
 					t.Errorf("identity = %+v, want %+v", body.Identity, tt.identity)
 				}
-				_, _ = w.Write([]byte(`{"rfq_id":"r","quote_id":"q","success":true}`))
+				_, _ = w.Write([]byte(`{"request":{"rfq_id":"r","leg_position_ids":["1","2"],"direction":"BUY","side":"YES"},"status":"COLLECTING_QUOTES","quote_id":"q"}`))
 			}))
 			defer server.Close()
 			client := NewClient(server.URL, WithCredentials(clob.Credentials{Key: "key", Secret: "c2VjcmV0", Passphrase: "pass"}), WithSigner(signer), WithIdentity(tt.identity))
 			if !strings.EqualFold(client.AuthAddress(), signer.Address().Hex()) {
 				t.Fatalf("AuthAddress = %q", client.AuthAddress())
 			}
-			var out QuoteResponse
+			var out RFQSnapshot
 			err := client.SubmitQuote(context.Background(), validSubmitQuoteRequest(tt.identity), &out)
 			if err != nil {
 				t.Fatal(err)
@@ -111,7 +116,7 @@ func TestAuthenticatedAddressMustMatchSigner(t *testing.T) {
 		WithCredentials(clob.Credentials{Key: "key", Secret: "c2VjcmV0", Passphrase: "pass"}),
 		WithSigner(signer), WithAuthAddress("0x2222222222222222222222222222222222222222"), WithIdentity(identity),
 	)
-	var out QuoteResponse
+	var out RFQSnapshot
 	err := client.SubmitQuote(context.Background(), validSubmitQuoteRequest(identity), &out)
 	if err == nil || !strings.Contains(err.Error(), "does not match signer") {
 		t.Fatalf("error = %v", err)
@@ -140,7 +145,7 @@ func TestRespondLastLookRejectsMissingIDsBeforeSending(t *testing.T) {
 				})}),
 				WithIdentity(identity),
 			)
-			var out LastLookResponse
+			var out MakerConfirmationResult
 			err := client.RespondLastLook(context.Background(), tt.req, &out)
 			if err == nil || !strings.Contains(err.Error(), "quote id and rfq id are required") {
 				t.Fatalf("error = %v", err)
@@ -176,12 +181,69 @@ func TestSubmitQuoteRejectsInvalidPayload(t *testing.T) {
 			req := validSubmitQuoteRequest(identity)
 			tt.mutate(&req)
 			client := NewClient("https://example.invalid", WithIdentity(identity), WithAuthAddress(identity.SignerAddress), WithCredentials(clob.Credentials{Key: "key", Secret: "c2VjcmV0", Passphrase: "pass"}))
-			var out QuoteResponse
+			var out RFQSnapshot
 			err := client.SubmitQuote(context.Background(), req, &out)
 			if err == nil || !strings.Contains(err.Error(), tt.want) {
 				t.Fatalf("error = %v, want %q", err, tt.want)
 			}
 		})
+	}
+}
+
+func TestCancelQuoteAndRespondLastLookDecodeFullSchemas(t *testing.T) {
+	identity := Identity{SignerAddress: "0x1111111111111111111111111111111111111111", MakerAddress: "0x1111111111111111111111111111111111111111", SignatureType: clob.SignatureTypeEOA}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/maker/quotes/cancel":
+			_, _ = w.Write([]byte(`{"request":{"rfq_id":"r1","leg_position_ids":["10","20"],"direction":"BUY","side":"YES"},"status":"CANCELED","quote_id":"q1"}`))
+		case "/v1/maker/confirmations":
+			_, _ = w.Write([]byte(`{
+				"snapshot": {
+					"request": {"rfq_id":"r1","leg_position_ids":["10","20"],"direction":"BUY","side":"YES"},
+					"status": "EXECUTING",
+					"quote_id": "q1",
+					"bundle": {
+						"requested_shares_e6": "1000000",
+						"blended_price_e6": "450000",
+						"allocations": [{"maker_quote_id":"q1","signer_address":"0x1111111111111111111111111111111111111111","maker_address":"0x1111111111111111111111111111111111111111","size_e6":"1000000","price_e6":"450000"}]
+					},
+					"maker_confirmations": [{"quote_id":"q1","signer_address":"0x1111111111111111111111111111111111111111","maker_address":"0x1111111111111111111111111111111111111111","decision":"CONFIRM","responded_at":1780575200000}]
+				},
+				"execution": {
+					"execution_id": "exec-1",
+					"request": {"rfq_id":"r1","leg_position_ids":["10","20"],"direction":"BUY","side":"YES"},
+					"quote_id": "q1",
+					"bundle": {"requested_shares_e6":"1000000","blended_price_e6":"450000","allocations":[]},
+					"requester_acceptance": {"rfq_id":"r1","quote_id":"q1","signed_order":{"salt":"1","maker":"0x2222222222222222222222222222222222222222","signer":"0x2222222222222222222222222222222222222222","tokenId":"11","makerAmount":"450000","takerAmount":"1000000","side":0,"signatureType":0,"timestamp":"1780575184","signature":"0x11"}},
+					"maker_quotes": [{"quote_id":"q1","rfq_id":"r1","signer_address":"0x1111111111111111111111111111111111111111","maker_address":"0x1111111111111111111111111111111111111111","signature_type":0,"price_e6":"450000","size_e6":"1000000","signed_order":{"salt":"1","maker":"0x1111111111111111111111111111111111111111","signer":"0x1111111111111111111111111111111111111111","tokenId":"11","makerAmount":"450000","takerAmount":"1000000","side":0,"signatureType":0,"timestamp":"1780575184","signature":"0x11"}}],
+					"reservations": [{"action_id":"act-1","user":"0x1111111111111111111111111111111111111111","wallet_nonce":3,"deltas":[{"asset":"pUSD","asset_id":"0","amount":"450000"}]}],
+					"ready_at": 1780575200001
+				}
+			}`))
+		default:
+			t.Fatalf("unexpected path %s", r.URL.Path)
+		}
+	}))
+	defer server.Close()
+	client := NewClient(server.URL, WithCredentials(clob.Credentials{Key: "key", Secret: "c2VjcmV0", Passphrase: "pass"}), WithAuthAddress(identity.SignerAddress), WithIdentity(identity))
+
+	var cancelOut RFQSnapshot
+	if err := client.CancelQuote(context.Background(), CancelQuoteRequest{RFQID: "r1", QuoteID: "q1", Identity: identity}, &cancelOut); err != nil {
+		t.Fatal(err)
+	}
+	if cancelOut.Status != RFQStatusCanceled || cancelOut.Request.RFQID != "r1" {
+		t.Fatalf("cancel snapshot = %+v", cancelOut)
+	}
+
+	var confirmOut MakerConfirmationResult
+	if err := client.RespondLastLook(context.Background(), LastLookRequest{RFQID: "r1", QuoteID: "q1", Identity: identity, Decision: ConfirmationConfirm}, &confirmOut); err != nil {
+		t.Fatal(err)
+	}
+	if confirmOut.Snapshot == nil || confirmOut.Snapshot.Status != RFQStatusExecuting || confirmOut.Snapshot.Bundle == nil || len(confirmOut.Snapshot.Bundle.Allocations) != 1 {
+		t.Fatalf("confirm snapshot = %+v", confirmOut.Snapshot)
+	}
+	if confirmOut.Execution == nil || confirmOut.Execution.ExecutionID != "exec-1" || len(confirmOut.Execution.Reservations) != 1 || confirmOut.Execution.Reservations[0].WalletNonce != 3 {
+		t.Fatalf("confirm execution = %+v", confirmOut.Execution)
 	}
 }
 
@@ -197,5 +259,36 @@ func validSubmitQuoteRequest(identity Identity) SubmitQuoteRequest {
 			MakerAmount: "450000", TakerAmount: "1000000", Side: 0, SignatureType: identity.SignatureType,
 			Timestamp: "1780575184", Metadata: ZeroBytes32, Builder: ZeroBytes32, Signature: signature,
 		},
+	}
+}
+
+func TestComboRemediationRobustness(t *testing.T) {
+	// Optional metadata/builder are allowed when omitted.
+	identity := Identity{SignerAddress: "0x1111111111111111111111111111111111111111", MakerAddress: "0x1111111111111111111111111111111111111111", SignatureType: clob.SignatureTypeEOA}
+	req := validSubmitQuoteRequest(identity)
+	req.SignedOrder.Metadata = ""
+	req.SignedOrder.Builder = ""
+	if err := validateSubmitQuote(req); err != nil {
+		t.Fatalf("empty metadata/builder should be allowed, got %v", err)
+	}
+
+	// decimalToE6 rejects malformed fractional parts.
+	for _, bad := range []string{"1.abc", "1.-5", "1.+5", "+1.2", "-0.5", "1.1234567"} {
+		if _, err := decimalToE6(bad); err == nil {
+			t.Fatalf("decimalToE6(%q) succeeded, expected error", bad)
+		}
+	}
+	v, err := decimalToE6("0.45")
+	if err != nil || v.String() != "450000" {
+		t.Fatalf("decimalToE6(0.45) = %v, err=%v", v, err)
+	}
+
+	// Market.Pending unmarshals cleanly.
+	var m Market
+	if err := json.Unmarshal([]byte(`{"id":"1","condition_id":"0x03aa","position_ids":["10","20"],"slug":"s","title":"t","outcomes":["Yes","No"],"outcome_prices":["0.5","0.5"],"pending":true}`), &m); err != nil {
+		t.Fatal(err)
+	}
+	if !m.Pending {
+		t.Fatal("expected Market.Pending to be true")
 	}
 }

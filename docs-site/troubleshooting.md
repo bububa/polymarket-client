@@ -2,24 +2,28 @@
 
 ## Authentication Errors
 
-### "signer is required for authenticated request"
+### "polymarket: signer is required for authenticated request"
 
 You're trying to access an L1 or L2 endpoint without setting a signer.
 
 ```go
+signer, err := clob.ParsePrivateKey("your-hex-private-key")
+if err != nil {
+    panic(err)
+}
 client := clob.NewClient("",
-    clob.WithSigner(polyauth.NewSigner(privateKey)),
+    clob.WithSigner(signer),
 )
 ```
 
-### "api credentials are required for level 2 authenticated request"
+### "polymarket: api credentials are required for level 2 authenticated request"
 
 L2 endpoints need both signer AND credentials:
 
 ```go
 client := clob.NewClient("",
     clob.WithCredentials(clob.Credentials{Key: "...", Secret: "...", Passphrase: "..."}),
-    clob.WithSigner(polyauth.NewSigner(privateKey)),
+    clob.WithSigner(signer),
 )
 ```
 
@@ -41,7 +45,7 @@ client := clob.NewClient("",
 
 ## JSON Parsing
 
-### "cannot parse server time from map[string]any"
+### "polymarket: cannot parse server time from map[string]any"
 
 The `/time` endpoint response format changed. Update to the latest version.
 
@@ -76,9 +80,9 @@ Any non-empty message, including heartbeat messages, refreshes the stale timer.
 
 ## Build Issues
 
-### "go.mod requires 1.22 but I'm using 1.21"
+### "go.mod requires 1.26.0"
 
-The CI uses Go 1.23+. Upgrade your Go toolchain.
+Upgrade your Go toolchain to Go 1.26 or newer.
 
 ### Import not found
 

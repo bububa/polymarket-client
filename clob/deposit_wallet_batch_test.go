@@ -580,3 +580,104 @@ func assertDepositWalletBatchSubmitRequest(
 		t.Fatalf("call target = %s, want %s", req.DepositWalletParams.Calls[0].Target, expectedCallTarget)
 	}
 }
+
+type captureAccountParamsDepositWalletRelayer struct {
+	captureDepositWalletBatchRelayer
+	paramsCalled bool
+	paramsAddr   string
+	paramsType   relayer.NonceType
+	paramsNonce  string
+}
+
+func (m *captureAccountParamsDepositWalletRelayer) GetAccountTransactionParams(_ context.Context, out *relayer.NonceResponse, nonceType relayer.NonceType) error {
+	m.paramsCalled = true
+	m.paramsType = nonceType
+	if out != nil {
+		m.paramsAddr = out.Address
+		out.Nonce = String(m.paramsNonce)
+	}
+	return nil
+}
+
+func TestBuildDepositWalletBatchRelayerRequestPrefersAccountTransactionParams(t *testing.T) {
+	signer, err := ParsePrivateKey(depositWalletTestPrivateKey)
+	if err != nil {
+		t.Fatalf("ParsePrivateKey: %v", err)
+	}
+
+	mock := &captureAccountParamsDepositWalletRelayer{paramsNonce: "42"}
+	client := NewClient(
+		"",
+		WithSigner(signer),
+		WithChainID(PolygonChainID),
+		WithRelayerSubmitter(mock),
+	)
+
+	var req relayer.SubmitTransactionRequest
+	err = client.DepositWalletBatchRelayerRequest(context.Background(), &DepositWalletBatchArgs{
+		DepositWallet: "0x0000000000000000000000000000000000000002",
+		Deadline:      "1760000000",
+		Calls: []relayer.DepositWalletCall{
+			{Target: "0x0000000000000000000000000000000000000003", Value: "0", Data: "0x01020304"},
+		},
+	}, &req)
+	if err != nil {
+		t.Fatalf("DepositWalletBatchRelayerRequest: %v", err)
+	}
+	if !mock.paramsCalled {
+		t.Fatal("expected GetAccountTransactionParams to be called")
+	}
+	if mock.nonceAddress != "" {
+		t.Fatalf("legacy GetNonce should not be called when GetAccountTransactionParams is available")
+	}
+	if mock.paramsType != relayer.NonceTypeWallet {
+		t.Fatalf("params type = %s, want WALLET", mock.paramsType)
+	}
+	if req.Nonce != "42" {
+		t.Fatalf("nonce = %s, want 42", req.Nonce)
+	}
+}
+
+func TestBuildDepositWalletBatchRelayerRequestSessionSignerERC6492(t *testing.T) {
+	signer, err := ParsePrivateKey(depositWalletTestPrivateKey)
+	if err != nil {
+		t.Fatalf("ParsePrivateKey: %v", err)
+	}
+
+	client := NewClient(
+		"",
+		WithSigner(signer),
+		WithChainID(PolygonChainID),
+	)
+
+	args := &DepositWalletBatchArgs{
+		DepositWallet: "0x0000000000000000000000000000000000000002",
+		Nonce:         "9",
+		Deadline:      "1760000000",
+		Calls: []relayer.DepositWalletCall{
+			{Target: "0x0000000000000000000000000000000000000003", Value: "0", Data: "0x01020304"},
+		},
+	}
+
+	var ownerReq relayer.SubmitTransactionRequest
+	if err := client.DepositWalletBatchRelayerRequest(context.Background(), args, &ownerReq); err != nil {
+		t.Fatalf("owner batch request: %v", err)
+	}
+
+	args.SessionSigner = true
+	var sessionReq relayer.SubmitTransactionRequest
+	if err := client.DepositWalletBatchRelayerRequest(context.Background(), args, &sessionReq); err != nil {
+		t.Fatalf("session batch request: %v", err)
+	}
+
+	const erc6492Magic = "6492649264926492649264926492649264926492649264926492649264926492"
+	if strings.HasSuffix(strings.ToLower(ownerReq.Signature), erc6492Magic) {
+		t.Fatalf("owner signature should not have ERC-6492 suffix")
+	}
+	if !strings.HasSuffix(strings.ToLower(sessionReq.Signature), erc6492Magic) {
+		t.Fatalf("session signature missing ERC-6492 suffix: %s", sessionReq.Signature)
+	}
+	if len(sessionReq.Signature) <= len(ownerReq.Signature) {
+		t.Fatalf("expected wrapped session signature longer than owner signature")
+	}
+}

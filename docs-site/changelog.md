@@ -8,43 +8,26 @@ outline: deep
 
 ### Breaking Changes
 
-- **Pre-allocation API**: All single-entity getters now accept an output pointer and return `error` only. Methods no longer allocate and return `*T`.
-
-  ```go
-  // Before
-  market, err := client.GetMarket(ctx, "market-id")
-
-  // After
-  var market gamma.Market
-  market.ID = "market-id"
-  err := client.GetMarket(ctx, &market)
-  ```
-
-- **Gamma ID type**: `Market.ID`, `Event.ID`, `Series.ID`, and `Tag.ID` are now `shared.String` instead of `shared.Int`. Use string values in struct literals.
-
-- **CTF helpers**: `BuildSplitPositionTx`, `BuildMergePositionsTx`, `BuildRedeemPositionsTx`, and `BuildRedeemNegRiskTx` now accept an output `*CTFTransaction` pointer.
-
-- **Relayer SubmitTransaction**: Now accepts `*SubmitTransactionResponse` as third argument and returns only `error`.
-
-- **RelayerSubmitter interface**: Method signature changed to `SubmitTransaction(ctx, req, *SubmitTransactionResponse) error`.
+- **Removed deprecated CLOB APIs**: deleted `GetPreMigrationOrders`, `GetPricesHistory`, `GetMarkets`, `GetMarket`, `GetBuilderFeeRate`, legacy single-market `/rfq/*` methods, legacy `POST /heartbeats`, `OpenOrder.AssociateTrades`, `ws.OrderEvent.AssociateTrades`, `RewardsMarketsMultiParams.EventIDs`, `V2Host`, and `AmoyHost`.
+- **CLOB API fixes**: `UpdateBalanceAllowance` now uses `GET /balance-allowance/update` with query params and supports `CONDITIONAL-V2`; `PostOrderRequest` separates `postOnly` and `deferExec`; `PostOrders` enforces max 15 orders and removes query flags; `CancelOrders` and `CancelWalletOrders` both enforce max 1000; `PostOrderResponse.TradeIDs` uses `tradeIDs`; `SendHeartbeat` targets `POST /v1/heartbeats` with rotating `heartbeat_id`; `RewardsMarketsMultiParams.EventID` is `[]int`; `ClobMarketInfo.NegRisk` and nullable `FeeInfo` fields use pointers; `clob.APIError` is now an alias of `polyhttp.APIError` so `errors.As` matches errors across all 6 HTTP packages.
+- **Deposit Wallet Beacon default**: `DeriveDepositWalletAddress` now defaults to ERC-1967 Beacon derivation (`DeriveBeaconDepositWalletAddress`); legacy UUPS derivation remains available via `DeriveUupsDepositWalletAddress` and on-chain auto-detection via `ResolveDepositWalletAddress`.
+- **Data API v2 rewrite**: removed all retired v1 endpoints (`GetHealth`, `GetClosedPositions`, `GetMarketPositions`, `GetTraded`, `DownloadAccountingSnapshot`, `/v1/*`) and implemented all 22 `/v2/*` endpoints with `condition`, cursor pagination (`Page[T]`), and `snake_case` fields.
+- **Replaced RTDS with PolyBolt**: deleted `clob/ws/rtds/` and added `clob/ws/polybolt/` (`wss://ws-live-v2.polymarket.com/ws`).
+- **Combos RFQ, Relayer & Gamma fixes**: `combo.SubmitQuote`/`CancelQuote` write full `*RFQSnapshot` into their pre-allocated output; `combo.RespondLastLook` writes `*MakerConfirmationResult`; `relayer.Transaction.ProxyAddress` (`json:"proxyAddress"`) replaces `ProxyWallet`; `gamma.GetPublicProfile` uses `GET /public-profile?address=...` and `gamma.GetCommentsByUserAddress` uses `GET /comments/user_address/{user_address}`.
 
 ### Additions
 
-- **WebSocket stale detection** — `ws.WithStaleTimeout` and
-  `ws.WithStaleCheckInterval` can force reconnect when a socket remains open
-  but stops receiving messages
-- **`clob.OrderBuilder`** — high-level API for constructing and posting V2 orders
-  with automatic tick-size validation, price-range checks, and neg-risk detection
-- **`BuildOrderForToken` / `CreateAndPostOrderForToken`** — convenience methods
-  that auto-fetch `tickSize` and `negRisk` from the CLOB API
-- **`BuildMarketOrderForToken` / `CreateAndPostMarketOrderForToken`** — same for
-  FOK/FAK market orders (amount = USDC for BUY, shares for SELL)
-- Limit order price invariants: BUY implied price ≤ limit, SELL implied price ≥ limit
-- Market order worst-price protection via ceiling takerAmount
-- GTD expiration validation (must be ≥ now + 60s)
-- `deferExec` + `FOK`/`FAK` local rejection (post-only only valid with GTC/GTD)
-- `ValidateBytes32Hex` for builder code and metadata format validation
-- Full Go doc comments on all exported types, fields, and methods
-- VitePress documentation site with API reference for all packages
-- API reference pages: relayer, data, gamma, bridge, types
-- Gamma pre-allocation test coverage
+- **Protocol V2**: Polygon Exchange V3 contracts, domain `"3"` order signing (`WithSignOrderProtocolV2`), ERC-6492 session signer wrapping (`WithOrderBuilderSessionSigner` & `DepositWalletBatchArgs.SessionSigner`), V2 position helpers (`clob/v2_positions.go`), and V2 NegRisk Router helpers (`clob/v2_neg_risk.go`: `convert`, `horizontalSplit`, `horizontalMerge`).
+- **Deposit Wallet Session Keys**: relayer authorization/revocation endpoints and CLOB `GetSessionSigners` / `AuthorizeSessionSigner` / `RevokeSessionSigner`.
+- **CLOB additions**: `GetWalletOpenOrders`, `CancelWalletOrders`, `GetMarketsLiveActivity`, typed `NotificationType` 1..11 + `Notification.DecodePayload()`, `WithReadonlyAPIKey`, `GetGeoblock`, `GetRateLimitTier`, GET batch market-data endpoints, `OrderBookSummary.BestBid()`/`BestAsk()`, strict 180s GTD minimum expiration, and non-GTD expiration rejection.
+- **Gamma additions**: `Market.Version`, `Market.PositionIDs`, `Market.OutcomeAssetIDs()`, `GetStatus`, `GetMarketTags`, `ListMarketClarifications`, `GetTakerTiers`, `GetMakerTiers`, full search & sports metadata.
+- **Relayer, Combos & Bridge additions**: `relayer.DeploySafe` (`SAFE-CREATE`), `relayer.IsDeployed` (`SAFE` | `WALLET`), `/v1/account/transactions/params` preference with `/relay-payload` fallback, `combo.CollateralReturnClient`, `combo.BuilderRFQClient`, `bridge` `X-Builder-Code` header, `Tron` addresses, and `/status` cursor pagination (`StatusParams`, `NextCursor`).
+- **CLOB WebSocket & PolyBolt additions**: `WithMarketLevel`, `WithBetaEndpoint`, `WithMaxConnectionLifetime`, lossless `DecodeEvent` (`*PriceChangeBatchEvent`) / `DecodeEvents`, `BookEvent`/`NewMarketEvent` metadata, `OrderStatus.IsCanceled()`, full all-markets/scoped user-channel sync, and PolyBolt 60 KB frame auto-splitting + 110 ms control-frame pacing.
+- **Structured `APIError` & Rate-Limit Telemetry**: exposes `Code`, `Parameter`, `Retryable`, `TraceID`, `RetryAfter`, `RetryAfterSeconds`, and `ExpectedHeartbeatID` (including Gateway `{"code","message"}` envelopes), plus opt-in `clob.WithRateLimitHandler` for `Poly-RateLimit-*` headers.
+- **Parity & Validation Hardening**: dual string/`SportsMetadata` decoding on `gamma.Event.Sport`, Type 6 `ChildCommentNotificationPayload`, `combo` ERC-6492 `SessionSigner` support (`QuoteOptions` & `SignTakerOrderOptions`), `relayer.ErrTransactionNotFound` retry in `WaitTransaction`, `PROXY` `/relay-payload` fallback & `ProxyWallet` auto-derivation, `clob/ws` atomic replay-before-swap, PolyBolt `SetAccessToken` & lifecycle/pacing hardening, and strict scalar/parameter validation across `shared`, `data`, `gamma`, and `bridge`.
+
+## v1.0.1 – v1.3.7
+
+- Pre-allocation getter API (`GetMarket`, `GetOrderBook`, `GetClobMarketInfo`, `SubmitTransaction`, CTF builders).
+- Gamma `Market.ID`, `Event.ID`, `Series.ID`, and `Tag.ID` standardized as `shared.Int` (accepting JSON numbers or quoted numeric strings).
+- `clob.OrderBuilder`, deposit wallet `POLY_1271` signing, `WALLET-CREATE`/`WALLET` relayer support, CTF & neg-risk `ConvertPositions` helpers, `combo` / `combo/ws` packages, Gamma keyset pagination, and `clob/ws` stale detection + `WithOrderBookInitialDump`.

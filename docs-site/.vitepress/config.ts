@@ -3,10 +3,9 @@ import { defineConfig } from 'vitepress'
 export default defineConfig({
   lang: 'en-US',
   title: 'Polymarket Go Client',
-  description: 'Go SDK for Polymarket — CLOB v2, Relayer, Data, Gamma, and Bridge APIs',
+  description: 'Go SDK for Polymarket — CLOB v2, Combo RFQ, Relayer, Data v2, Gamma, and Bridge APIs',
   base: '/polymarket-client/',
   themeConfig: {
-    logo: '/logo.svg',
     nav: [
       { text: 'Guide', link: '/guide/what-is' },
       { text: 'API Reference', link: '/api/' },
@@ -44,7 +43,8 @@ export default defineConfig({
         text: 'API Reference',
         items: [
           { text: 'clob', link: '/api/clob' },
-          { text: 'clob/ws', link: '/api/ws' },
+          { text: 'clob/ws & polybolt', link: '/api/ws' },
+          { text: 'combo & combo/ws', link: '/api/combo' },
           { text: 'relayer', link: '/api/relayer' },
           { text: 'data', link: '/api/data' },
           { text: 'gamma', link: '/api/gamma' },
@@ -56,6 +56,7 @@ export default defineConfig({
         text: 'Resources',
         items: [
           { text: 'Architecture', link: '/architecture' },
+          { text: 'Error Handling', link: '/error-handling' },
           { text: 'Troubleshooting', link: '/troubleshooting' },
           { text: 'Changelog', link: '/changelog' },
         ],

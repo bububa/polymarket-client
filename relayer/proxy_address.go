@@ -1,21 +1,33 @@
 package relayer
 
 import (
+	"encoding/hex"
+	"strings"
+
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/crypto"
 )
 
-const proxyImplementationPolygon = "0x1f5e5d53ea693e7e60761fd565bbf1eb7fe77032"
+const (
+	// proxyImplementationPolygon is the official Polymarket Polygon proxy wallet implementation.
+	proxyImplementationPolygon = "0x44e999d5c2F66Ef0861317f9A4805AC2e90aEB4f"
+
+	// proxyBytecodeTemplate is Polymarket's CloneFactory creation bytecode template:
+	// first %s = proxyFactory (lowercase hex without 0x), second %s = proxyImplementation.
+	// On Polygon mainnet this hashes to 0xd21df8dc65880a8606f09fe0ce3df9b8869287ab0b058be05aa9e8af6330a00b.
+	proxyBytecodeTemplate = "3d3d606380380380913d393d73%s5af4602a57600080fd5b602d8060366000396000f3363d3d373d3d3d363d73%s5af43d82803e903d91602b57fd5bf352e831dd00000000000000000000000000000000000000000000000000000000000000200000000000000000000000000000000000000000000000000000000000000000"
+)
 
 // DeriveProxyWalletAddress derives the Polymarket proxy wallet address for a signer.
 //
-// This mirrors the proxy-wallet flow used by Polymarket Magic users.
+// This mirrors the proxy-wallet flow used by Polymarket Magic users and matches
+// ts-sdk / builder-relayer-client CREATE2 derivation.
 func DeriveProxyWalletAddress(owner common.Address) common.Address {
 	factory := common.HexToAddress(proxyFactoryPolygon)
 	implementation := common.HexToAddress(proxyImplementationPolygon)
 
 	salt := crypto.Keccak256Hash(owner.Bytes())
-	initCodeHash := proxyMinimalProxyInitCodeHash(implementation)
+	initCodeHash := proxyCloneFactoryInitCodeHash(factory, implementation)
 
 	var buf []byte
 	buf = append(buf, 0xff)
@@ -26,20 +38,14 @@ func DeriveProxyWalletAddress(owner common.Address) common.Address {
 	return common.BytesToAddress(crypto.Keccak256(buf)[12:])
 }
 
-func proxyMinimalProxyInitCodeHash(implementation common.Address) common.Hash {
-	// EIP-1167 minimal proxy creation code:
-	// 0x3d602d80600a3d3981f3
-	// runtime:
-	// 0x363d3d373d3d3d363d73 <implementation> 0x5af43d82803e903d91602b57fd5bf3
-	code := []byte{
-		0x3d, 0x60, 0x2d, 0x80, 0x60, 0x0a, 0x3d, 0x39, 0x81, 0xf3,
-		0x36, 0x3d, 0x3d, 0x37, 0x3d, 0x3d, 0x3d, 0x36, 0x3d, 0x73,
+func proxyCloneFactoryInitCodeHash(factory, implementation common.Address) common.Hash {
+	factoryHex := strings.ToLower(hex.EncodeToString(factory.Bytes()))
+	implHex := strings.ToLower(hex.EncodeToString(implementation.Bytes()))
+	rawHex := strings.Replace(proxyBytecodeTemplate, "%s", factoryHex, 1)
+	rawHex = strings.Replace(rawHex, "%s", implHex, 1)
+	code, err := hex.DecodeString(rawHex)
+	if err != nil {
+		panic("relayer: invalid proxy bytecode template: " + err.Error())
 	}
-	code = append(code, implementation.Bytes()...)
-	code = append(code, []byte{
-		0x5a, 0xf4, 0x3d, 0x82, 0x80, 0x3e, 0x90, 0x3d, 0x91, 0x60,
-		0x2b, 0x57, 0xfd, 0x5b, 0xf3,
-	}...)
-
 	return crypto.Keccak256Hash(code)
 }

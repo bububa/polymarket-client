@@ -96,7 +96,7 @@ func (c *Client) GetMarkets(ctx context.Context, params MarketParams, out *Marke
 	return c.do(ctx, http.MethodGet, "/v1/rfq/combo-markets", q, nil, false, out)
 }
 
-func (c *Client) SubmitQuote(ctx context.Context, req SubmitQuoteRequest, out *QuoteResponse) error {
+func (c *Client) SubmitQuote(ctx context.Context, req SubmitQuoteRequest, out *RFQSnapshot) error {
 	if out == nil {
 		return errors.New("combo: output is required")
 	}
@@ -154,11 +154,15 @@ func validateSubmitQuote(req SubmitQuoteRequest) error {
 	if order.Side != 0 && order.Side != 1 {
 		return errors.New("combo: signed order side must be 0 or 1")
 	}
-	if err := validateBytes32Field("metadata", order.Metadata); err != nil {
-		return err
+	if order.Metadata != "" {
+		if err := validateBytes32Field("metadata", order.Metadata); err != nil {
+			return err
+		}
 	}
-	if err := validateBytes32Field("builder", order.Builder); err != nil {
-		return err
+	if order.Builder != "" {
+		if err := validateBytes32Field("builder", order.Builder); err != nil {
+			return err
+		}
 	}
 	signature, err := hexutil.Decode(order.Signature)
 	if err != nil {
@@ -180,8 +184,17 @@ func validateSubmitQuote(req SubmitQuoteRequest) error {
 		if !strings.EqualFold(order.Signer, order.Maker) {
 			return errors.New("combo: POLY_1271 signed order signer and maker must match")
 		}
+		// Standard Deposit Wallet owner quotes use an ERC-7739 wrapper; also allow an
+		// ERC-6492 envelope suffix for forward compatibility if session signers are enabled.
 		const wrapperFixedLength = 65 + 32 + 32 + 2
-		if len(signature) != wrapperFixedLength+len(orderType) {
+		erc6492Magic := []byte{
+			0x64, 0x92, 0x64, 0x92, 0x64, 0x92, 0x64, 0x92,
+			0x64, 0x92, 0x64, 0x92, 0x64, 0x92, 0x64, 0x92,
+			0x64, 0x92, 0x64, 0x92, 0x64, 0x92, 0x64, 0x92,
+			0x64, 0x92, 0x64, 0x92, 0x64, 0x92, 0x64, 0x92,
+		}
+		hasERC6492Suffix := len(signature) > len(erc6492Magic) && bytes.HasSuffix(signature, erc6492Magic)
+		if len(signature) != wrapperFixedLength+len(orderType) && !hasERC6492Suffix {
 			return errors.New("combo: POLY_1271 signed order signature has invalid wrapper length")
 		}
 	default:
@@ -206,7 +219,7 @@ func validateBytes32Field(name, value string) error {
 	return nil
 }
 
-func (c *Client) CancelQuote(ctx context.Context, req CancelQuoteRequest, out *CancelQuoteResponse) error {
+func (c *Client) CancelQuote(ctx context.Context, req CancelQuoteRequest, out *RFQSnapshot) error {
 	if out == nil {
 		return errors.New("combo: output is required")
 	}
@@ -219,7 +232,7 @@ func (c *Client) CancelQuote(ctx context.Context, req CancelQuoteRequest, out *C
 	return c.do(ctx, http.MethodPost, "/v1/maker/quotes/cancel", nil, req, true, out)
 }
 
-func (c *Client) RespondLastLook(ctx context.Context, req LastLookRequest, out *LastLookResponse) error {
+func (c *Client) RespondLastLook(ctx context.Context, req LastLookRequest, out *MakerConfirmationResult) error {
 	if out == nil {
 		return errors.New("combo: output is required")
 	}
@@ -314,7 +327,7 @@ func (c *Client) do(ctx context.Context, method, path string, query url.Values, 
 		return fmt.Errorf("combo: read response: %w", err)
 	}
 	if resp.StatusCode >= 400 {
-		return &polyhttp.APIError{StatusCode: resp.StatusCode, Message: string(bytes.TrimSpace(data)), Body: data, RequestBody: payload}
+		return polyhttp.NewAPIError(resp, data, payload)
 	}
 	if out == nil || len(bytes.TrimSpace(data)) == 0 {
 		return nil

@@ -15,49 +15,45 @@ client := gamma.New(gamma.Config{})
 
 | Method | Description |
 |---|---|
-| `GetMarket` | Market by ID or slug (pre-allocation) |
-| `GetMarketBySlug` | Market by slug (pre-allocation) |
-| `GetMarkets` | Filtered market list |
-| `ListMarketsKeyset` | Cursor-paginated market list (`GET /markets/keyset`) |
-| `GetEvent` | Event by ID or slug (pre-allocation) |
-| `GetEventBySlug` | Event by slug (pre-allocation) |
-| `GetEvents` | Filtered event list |
-| `ListEventsKeyset` | Cursor-paginated event list (`GET /events/keyset`) |
-| `Search` | Full-text search across markets, events, series, tags |
+| `GetStatus` | Health status (`GET /status`) |
+| `GetMarket` / `GetMarketBySlug` | Market by ID or slug (pre-allocation) |
+| `GetMarkets` / `ListMarketsKeyset` | Filtered or cursor-paginated markets |
+| `GetMarketTags` | Tags for a market (`GET /markets/{id}/tags`) |
+| `ListMarketClarifications` | Market clarifications (`GET /market-clarifications`) |
+| `GetEvent` / `GetEventBySlug` | Event by ID or slug (pre-allocation) |
+| `GetEvents` / `ListEventsKeyset` | Filtered or cursor-paginated events (`EventFilterParams`) |
+| `GetEventTags` | Tags for an event (`GET /events/{id}/tags`) |
+| `Search` / `PublicSearch` | Full-text search across markets, events, tags, and profiles (`SearchParams`) |
 | `ListSeries` / `GetSeries` | Series listing and detail |
-| `GetTags` / `GetTag` / `GetTagBySlug` / `GetEventTags` | Tag management |
-| `GetRelatedTags` / `GetRelatedTagRelationships` | Related tag discovery |
-| `GetSports` / `GetValidSportsMarketTypes` | Sports market metadata |
-| `GetTeams` | Sports teams |
-| `GetComments` / `GetComment` / `GetCommentsByUserAddress` | Comments |
-| `GetPublicProfile` | Public user profile by wallet address |
+| `GetTags` / `GetTag` / `GetTagBySlug` / `GetRelatedTags` / `GetRelatedTagsBySlug` / `GetRelatedTagRelationships` / `GetRelatedTagRelationshipsBySlug` | Tag management & discovery |
+| `GetSports` / `GetValidSportsMarketTypes` / `GetTeams` | Sports metadata & teams |
+| `GetComments` / `ListCommentsKeyset` / `GetComment` / `GetCommentsByUserAddress` | Comments (`GET /comments/user_address/{user_address}`, keyset pagination) |
+| `GetPublicProfile` | Public user profile (`GET /public-profile?address=...`) |
+| `GetTakerTiers` / `GetMakerTiers` | Taker (`POST /tiers`) and Maker (`POST /v1/maker-tier/tiers`) rebate tiers |
 
-## Pre-Allocation Pattern
+## Protocol V2 Market IDs
 
-Single-entity getters accept an output pointer:
+Protocol V2 markets set `Market.Version == "v2"` and populate `PositionIDs` instead of `ClobTokenIDs`. Always use `market.OutcomeAssetIDs()` (which checks `Version` first) to select the correct asset IDs.
+
+## Pre-Allocation & Usage Examples
 
 ```go
 // Get by ID
-market := gamma.Market{ID: "123"}
+market := gamma.Market{ID: 123}
 err := client.GetMarket(ctx, &market)
+assetIDs, err := market.OutcomeAssetIDs()
 
-// Get by slug (ID left empty)
-market := gamma.Market{Slug: "election-2024"}
-err := client.GetMarket(ctx, &market)
-```
-
-## Usage Example
-
-```go
-// Search across all content
+// Search with filters and pagination
+searchProfiles := true
 var results gamma.SearchResults
-err := client.Search(ctx, "election", &results)
+err = client.Search(ctx, gamma.SearchParams{
+    Q:              "election",
+    LimitPerType:   10,
+    SearchProfiles: &searchProfiles,
+}, &results)
 
-// Get tags
-tags, err := client.GetTags(ctx)
-
-// Get public profile
+// Get public profile (GET /public-profile?address=...)
 var profile gamma.PublicProfile
 profile.Address = "0xYourAddress"
-err := client.GetPublicProfile(ctx, &profile)
+err = client.GetPublicProfile(ctx, &profile)
 ```

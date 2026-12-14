@@ -24,9 +24,10 @@ import (
 const comboOrderProtocolVersion = "3"
 
 type QuoteOptions struct {
-	Price  string
-	Size   string
-	Source QuoteSource
+	Price         string
+	Size          string
+	Source        QuoteSource
+	SessionSigner bool
 }
 
 type BuiltQuote struct {
@@ -85,8 +86,8 @@ func (b *QuoteBuilder) BuildAndSign(request QuoteRequest, opts QuoteOptions) (*B
 			return nil, fmt.Errorf("combo: invalid size: %w", err)
 		}
 	}
-	if size.Sign() <= 0 || size.Cmp(maxSize) > 0 {
-		return nil, errors.New("combo: quote size must be positive and not exceed the request")
+	if size.Sign() <= 0 {
+		return nil, errors.New("combo: quote size must be positive")
 	}
 	source := opts.Source
 	if source == "" {
@@ -148,9 +149,12 @@ func (b *QuoteBuilder) BuildAndSign(request QuoteRequest, opts QuoteOptions) (*B
 		Side: orderSide, SignatureType: identity.SignatureType, Timestamp: pmtypes.String(strconv.FormatInt(b.now().Unix(), 10)),
 		Metadata: ZeroBytes32, Builder: ZeroBytes32,
 	}
+	if opts.SessionSigner && identity.SignatureType != clob.SignatureTypePoly1271 {
+		return nil, errors.New("combo: session signer wrapping requires SignatureTypePoly1271")
+	}
 	if identity.SignatureType == clob.SignatureTypePoly1271 {
 		order.Signer = identity.MakerAddress
-		order.Signature, err = signPoly1271(b.client.signer, b.client.chainID, exchange, common.HexToAddress(identity.MakerAddress), order)
+		order.Signature, err = signPoly1271WithSession(b.client.signer, b.client.chainID, exchange, common.HexToAddress(identity.MakerAddress), order, opts.SessionSigner)
 	} else {
 		typed := buildTypedData(b.client.chainID, exchange, order)
 		order.Signature, err = polyauth.SignTypedData(b.client.signer, typed)
@@ -193,11 +197,13 @@ func validateOrderIdentity(identity Identity, signer *polyauth.Signer) error {
 func decimalToE6(value string) (*big.Int, error) {
 	value = strings.TrimSpace(value)
 	parts := strings.Split(value, ".")
-	if len(parts) > 2 || parts[0] == "" || strings.HasPrefix(value, "-") {
+	if len(parts) > 2 || parts[0] == "" || !allASCIIDigits(parts[0]) {
 		return nil, errors.New("value must be a positive decimal")
 	}
 	if len(parts) == 1 {
 		parts = append(parts, "")
+	} else if !allASCIIDigits(parts[1]) {
+		return nil, errors.New("value must be a positive decimal")
 	}
 	if len(parts[1]) > 6 {
 		return nil, errors.New("value must have at most 6 decimal places")
@@ -209,9 +215,18 @@ func decimalToE6(value string) (*big.Int, error) {
 	fraction := parts[1] + strings.Repeat("0", 6-len(parts[1]))
 	frac, ok := new(big.Int).SetString(fraction, 10)
 	if !ok {
-		frac = new(big.Int)
+		return nil, errors.New("invalid decimal")
 	}
 	return whole.Mul(whole, big.NewInt(1_000_000)).Add(whole, frac), nil
+}
+
+func allASCIIDigits(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 func positiveBigInt(value string) (*big.Int, error) {
@@ -243,6 +258,10 @@ const orderType = "Order(uint256 salt,address maker,address signer,uint256 token
 const typedSignType = "TypedDataSign(Order contents,string name,string version,uint256 chainId,address verifyingContract,bytes32 salt)" + orderType
 
 func signPoly1271(signer *polyauth.Signer, chainID int64, exchange, wallet common.Address, order SignedOrder) (string, error) {
+	return signPoly1271WithSession(signer, chainID, exchange, wallet, order, false)
+}
+
+func signPoly1271WithSession(signer *polyauth.Signer, chainID int64, exchange, wallet common.Address, order SignedOrder, wrapSessionSigner bool) (string, error) {
 	contents, err := orderContentsHash(order)
 	if err != nil {
 		return "", err
@@ -271,6 +290,9 @@ func signPoly1271(signer *polyauth.Signer, chainID int64, exchange, wallet commo
 	}
 	wrapped := append(append(append(append([]byte{}, inner...), domainSeparator...), contents.Bytes()...), []byte(orderType)...)
 	wrapped = append(wrapped, byte(len(orderType)>>8), byte(len(orderType)))
+	if wrapSessionSigner {
+		return clob.WrapSessionSignerOrderSignature(signer.Address(), wrapped)
+	}
 	return "0x" + hex.EncodeToString(wrapped), nil
 }
 

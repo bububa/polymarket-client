@@ -354,7 +354,7 @@ func TestBuildRedeemNegRiskTxUsesNegRiskCTFCollateralAdapter(t *testing.T) {
 		t.Fatalf("unpack neg-risk adapter redeemPositions calldata: %v", err)
 	}
 
-	assertAddressEqualCTF(t, "ignored collateral token", common.Address{}, values[0].(common.Address))
+	assertAddressEqualCTF(t, "collateral token", contracts.Collateral, values[0].(common.Address))
 	assertHashEqualCTF(t, "ignored parent collection", common.Hash{}, values[1].([32]byte))
 	assertHashEqualCTF(t, "condition id", ctfSafetyConditionID, values[2].([32]byte))
 	assertBigIntSliceEqualCTF(t, "index sets placeholder", BinaryPartition(), values[3].([]*big.Int))

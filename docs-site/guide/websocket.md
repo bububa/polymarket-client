@@ -81,7 +81,7 @@ By default the client reconnects with exponential backoff:
 | 2 | 2 s |
 | 3 | 4 s |
 | 4 | 8 s |
-| n | min(2ⁿ⁻¹ s, 60 s) |
+| n | min(2ⁿ⁻¹ s, 64 s) |
 
 After each reconnect, market subscriptions replay as one current canonical asset subscription. User-channel subscriptions replay from the stored user subscription list.
 
@@ -137,6 +137,38 @@ for err := range client.Errors() {
 ```
 
 Subscribe to this channel in a separate goroutine so errors don't block the read loop.
+
+## Proactive 24-Hour Rotation & Beta Endpoints
+
+For CLOB WebSocket v2 beta endpoints (`/beta/ws/market`, `/beta/ws/user`) and subscription depth levels (`1`, `2`, `3`), configure:
+
+```go
+client := ws.New(
+    ws.WithBetaEndpoint(true),
+    ws.WithMarketLevel(2),
+    ws.WithMaxConnectionLifetime(23 * time.Hour), // rotates before the 24h limit
+)
+```
+
+## PolyBolt Reference Price & Esports Streams (`clob/ws/polybolt`)
+
+For real-time crypto, equity, TWAP, Polymarket BBA, and esports series feeds, use `clob/ws/polybolt` (`wss://ws-live-v2.polymarket.com/ws`), which replaces the retired RTDS package:
+
+```go
+import "github.com/bububa/polymarket-client/clob/ws/polybolt"
+
+pb := polybolt.New(polybolt.Config{
+    Credentials:     &creds,
+    ChainlinkAPIKey: "your-chainlink-username",
+})
+defer pb.Close()
+
+_ = pb.Connect(ctx)
+_, _ = pb.Subscribe(ctx,
+    polybolt.CryptoPriceSubscription("btcusd", polybolt.ProviderChainlink),
+    polybolt.EquityPriceSubscription("aapl", polybolt.ProviderPyth),
+)
+```
 
 ## Closing
 

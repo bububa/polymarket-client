@@ -408,9 +408,24 @@ func TestCreateAndPostMarketOrder_RejectGTD(t *testing.T) {
 	}
 }
 
-func TestCreateAndPostMarketOrder_RejectDeferExec(t *testing.T) {
+func TestCreateAndPostMarketOrder_RejectPostOnlyAllowDeferExec(t *testing.T) {
 	signer := testKey()
-	client := NewClient("", WithSigner(signer))
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req PostOrderRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, err.Error(), 400)
+			return
+		}
+		if req.DeferExec == nil || !*req.DeferExec {
+			http.Error(w, "missing deferExec", 400)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"success":true,"orderID":"mkt-789","status":"matched","tradeIDs":["tr-1","tr-2"]}`))
+	}))
+	defer srv.Close()
+
+	client := NewClient(srv.URL, WithSigner(signer), WithChainID(PolygonChainID), WithCredentials(Credentials{Key: "test-key", Secret: "c2VjcmV0", Passphrase: "pass"}))
 	b := NewOrderBuilder(client)
 
 	yes := true
@@ -419,9 +434,9 @@ func TestCreateAndPostMarketOrder_RejectDeferExec(t *testing.T) {
 		Price:   "0.50",
 		Amount:  "100",
 		Side:    Buy,
-	}, CreateOrderOptions{}, FOK, &yes)
+	}, CreateOrderOptions{}, FOK, &PostOrderOptions{PostOnly: &yes})
 	if err == nil {
-		t.Fatal("expected error for deferExec=true + FOK")
+		t.Fatal("expected error for postOnly=true + FOK")
 	}
 
 	_, err = b.CreateAndPostMarketOrder(context.Background(), MarketOrderArgsV2{
@@ -429,9 +444,23 @@ func TestCreateAndPostMarketOrder_RejectDeferExec(t *testing.T) {
 		Price:   "0.50",
 		Amount:  "100",
 		Side:    Buy,
-	}, CreateOrderOptions{}, FAK, &yes)
+	}, CreateOrderOptions{}, FAK, &PostOrderOptions{PostOnly: &yes})
 	if err == nil {
-		t.Fatal("expected error for deferExec=true + FAK")
+		t.Fatal("expected error for postOnly=true + FAK")
+	}
+
+	// deferExec=true must be allowed on FAK/FOK (it is separate from postOnly).
+	resp, err := b.CreateAndPostMarketOrder(context.Background(), MarketOrderArgsV2{
+		TokenID: "123456",
+		Price:   "0.50",
+		Amount:  "100",
+		Side:    Buy,
+	}, CreateOrderOptions{}, FAK, &PostOrderOptions{DeferExec: &yes})
+	if err != nil {
+		t.Fatalf("deferExec=true on FAK should succeed, got: %v", err)
+	}
+	if len(resp.TradeIDs) != 2 || resp.TradeIDs[0] != "tr-1" {
+		t.Fatalf("TradeIDs = %v, want [tr-1 tr-2]", resp.TradeIDs)
 	}
 }
 

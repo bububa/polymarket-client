@@ -8,13 +8,29 @@ import (
 
 const (
 	MainnetHost = "https://clob.polymarket.com"
-	V2Host      = "https://clob-v2.polymarket.com"
-	AmoyHost    = "https://clob-v2.polymarket.com"
+	StagingHost = "https://clob-staging.polymarket.com"
 
 	// PolygonChainID is Polygon mainnet, the only chain currently listed by
 	// Polymarket's official contract-address documentation.
 	PolygonChainID = 137
 	AmoyChainID    = 80002
+
+	// MaxBatchOrders is the maximum number of orders allowed in POST /orders.
+	MaxBatchOrders = 15
+	// MaxBatchCancelOrders is the maximum number of order IDs allowed in DELETE /orders.
+	MaxBatchCancelOrders = 1000
+	// MaxWalletCancelOrders is the maximum number of order IDs allowed in DELETE /cancel-wallet-orders.
+	MaxWalletCancelOrders = 1000
+	// MaxBatchLastTradePrices is the maximum number of token IDs allowed in GET/POST /last-trades-prices.
+	MaxBatchLastTradePrices = 500
+	// MaxBatchPriceHistoryMarkets is the maximum number of market asset IDs allowed in POST /batch-prices-history.
+	MaxBatchPriceHistoryMarkets = 20
+	// MaxWalletOpenOrderSessionKeys is the maximum number of signer addresses in GET /data/wallet-open-orders session_keys.
+	MaxWalletOpenOrderSessionKeys = 50
+	// MaxSafeOrderSalt is the maximum IEEE-754 safe integer (2^53 - 1) accepted as a JSON number order salt.
+	MaxSafeOrderSalt int64 = (1 << 53) - 1
+	// MinGTDExpirationSeconds is the minimum lead time (seconds) required for GTD order expiration.
+	MinGTDExpirationSeconds int64 = 180
 
 	ZeroBytes32 = "0x0000000000000000000000000000000000000000000000000000000000000000"
 	ZeroAddress = "0x0000000000000000000000000000000000000000"
@@ -51,8 +67,9 @@ const (
 type AssetType string
 
 const (
-	AssetCollateral  AssetType = "COLLATERAL"
-	AssetConditional AssetType = "CONDITIONAL"
+	AssetCollateral    AssetType = "COLLATERAL"
+	AssetConditional   AssetType = "CONDITIONAL"
+	AssetConditionalV2 AssetType = "CONDITIONAL-V2"
 )
 
 type TickSize string
@@ -70,11 +87,14 @@ func (t *TickSize) UnmarshalJSON(data []byte) error {
 const (
 	TickSizeTenth       TickSize = "0.1"
 	TickSizeHundredth   TickSize = "0.01"
+	TickSizeHalfCent    TickSize = "0.005"
+	TickSizeQuarterCent TickSize = "0.0025"
 	TickSizeThousandth  TickSize = "0.001"
 	TickSizeTenThousand TickSize = "0.0001"
 )
 
-// Credentials holds Polymarket API authentication material returned by CreateAPIKey.
+// Credentials holds Polymarket API authentication material returned by CreateAPIKey
+// or CreateBuilderAPIKey. UnmarshalJSON accepts both "apiKey" and "key".
 type Credentials struct {
 	// Key is the API key identifier.
 	Key string `json:"apiKey"`
@@ -82,6 +102,25 @@ type Credentials struct {
 	Secret string `json:"secret"`
 	// Passphrase protects the API key secret.
 	Passphrase string `json:"passphrase"`
+}
+
+func (c *Credentials) UnmarshalJSON(data []byte) error {
+	var raw struct {
+		APIKey     string `json:"apiKey"`
+		Key        string `json:"key"`
+		Secret     string `json:"secret"`
+		Passphrase string `json:"passphrase"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	c.Key = raw.APIKey
+	if c.Key == "" {
+		c.Key = raw.Key
+	}
+	c.Secret = raw.Secret
+	c.Passphrase = raw.Passphrase
+	return nil
 }
 
 // WSAuth holds WebSocket authentication material.
@@ -96,7 +135,7 @@ type WSAuth struct {
 
 // apiKeysResponse is the envelope returned by GET /auth/api-keys.
 type apiKeysResponse struct {
-	APIKeys []Credentials `json:"apiKeys"`
+	APIKeys []string `json:"apiKeys"`
 }
 
 type openOrdersResponse struct {
@@ -199,9 +238,13 @@ type OrderBookSummary struct {
 	AssetID String `json:"asset_id"`
 	// Timestamp is when the snapshot was taken.
 	Timestamp Time `json:"timestamp"`
-	// Bids are buy orders sorted best-first.
+	// Bids are buy order levels returned by the CLOB.
+	// Note: Polymarket does not guarantee best-first ordering (live responses
+	// commonly return bids ascending from 0.01). Use BestBid() to get the highest bid.
 	Bids []OrderSummary `json:"bids"`
-	// Asks are sell orders sorted best-first.
+	// Asks are sell order levels returned by the CLOB.
+	// Note: Polymarket does not guarantee best-first ordering (live responses
+	// commonly return asks descending from 0.99). Use BestAsk() to get the lowest ask.
 	Asks []OrderSummary `json:"asks"`
 	// MinOrderSize is the minimum order quantity.
 	MinOrderSize Float64 `json:"min_order_size"`
@@ -213,6 +256,34 @@ type OrderBookSummary struct {
 	LastTradePrice Float64 `json:"last_trade_price"`
 	// Hash is the order book snapshot hash.
 	Hash string `json:"hash"`
+}
+
+// BestBid returns the highest-priced bid level in the order book.
+func (b OrderBookSummary) BestBid() (OrderSummary, bool) {
+	if len(b.Bids) == 0 {
+		return OrderSummary{}, false
+	}
+	best := b.Bids[0]
+	for _, lvl := range b.Bids[1:] {
+		if lvl.Price > best.Price {
+			best = lvl
+		}
+	}
+	return best, true
+}
+
+// BestAsk returns the lowest-priced ask level in the order book.
+func (b OrderBookSummary) BestAsk() (OrderSummary, bool) {
+	if len(b.Asks) == 0 {
+		return OrderSummary{}, false
+	}
+	best := b.Asks[0]
+	for _, lvl := range b.Asks[1:] {
+		if lvl.Price < best.Price {
+			best = lvl
+		}
+	}
+	return best, true
 }
 
 // Token represents a conditional outcome token.
@@ -335,14 +406,15 @@ type MarketByToken struct {
 	SecondaryTokenID String `json:"secondary_token_id"`
 }
 
-// FeeInfo describes the fee structure for a CLOB market.
+// FeeInfo describes the fee curve parameters for a CLOB market.
+// Fields are pointers so JSON null / absent values are not collapsed to zero.
 type FeeInfo struct {
 	// Rate is the fee rate.
-	Rate Float64 `json:"r"`
-	// Exponent is the fee exponent.
-	Exponent Float64 `json:"e"`
+	Rate *Float64 `json:"r,omitempty"`
+	// Exponent is the fee curve exponent.
+	Exponent *Float64 `json:"e,omitempty"`
 	// TakerOnly is true when fees apply only to takers.
-	TakerOnly bool `json:"to"`
+	TakerOnly *bool `json:"to,omitempty"`
 }
 
 // ClobMarketToken is a lightweight token in ClobMarketInfo.
@@ -353,32 +425,71 @@ type ClobMarketToken struct {
 	Outcome string `json:"o"`
 }
 
-// ClobMarketInfo is the compact market info from GET /clob-markets.
+// ClobMarketInfo is the compact market info from GET /clob-markets/{condition_id}.
 type ClobMarketInfo struct {
-	// ConditionID is the CTF condition identifier.
+	// ConditionID is the CTF or Protocol V2 condition identifier.
 	ConditionID string `json:"c"`
+	// GameStartTime is the sports game start time (ISO 8601) or nil.
+	GameStartTime *Time `json:"gst,omitempty"`
+	// Rewards contains rewards configuration for the market when present.
+	Rewards map[string]any `json:"r,omitempty"`
 	// MinimumTickSize is the price increment granularity.
 	MinimumTickSize Float64 `json:"mts"`
 	// MinimumOrderSize is the smallest allowed order.
 	MinimumOrderSize Float64 `json:"mos"`
-	// NegRisk indicates a negative-risk market resolution.
-	NegRisk bool `json:"nr"`
-	// FeeDetails describes the fee structure.
-	FeeDetails FeeInfo `json:"fd"`
+	// NegRisk indicates a negative-risk market resolution when present in the payload.
+	NegRisk *bool `json:"nr,omitempty"`
+	// FeeDetails describes the fee curve parameters.
+	FeeDetails *FeeInfo `json:"fd,omitempty"`
 	// Tokens lists the conditional outcome tokens.
 	Tokens []ClobMarketToken `json:"t"`
 	// RFQEnabled indicates request-for-quote is active.
 	RFQEnabled bool `json:"rfqe"`
-	// MakerBaseFee is the maker fee rate.
-	MakerBaseFee Float64 `json:"mbf"`
-	// TakerBaseFee is the taker fee rate.
-	TakerBaseFee Float64 `json:"tbf"`
+	// TakerOrderDelayEnabled indicates taker order delay is active for this market.
+	TakerOrderDelayEnabled bool `json:"itode"`
+	// BlockaidCheckEnabled indicates Blockaid check is enabled.
+	BlockaidCheckEnabled bool `json:"ibce"`
+	// MinOrderAgeSeconds is the minimum order age in seconds, when present.
+	MinOrderAgeSeconds *Int `json:"oas,omitempty"`
+	// MakerBaseFee is the maker base fee in basis points.
+	MakerBaseFee Int64 `json:"mbf"`
+	// TakerBaseFee is the taker base fee in basis points.
+	TakerBaseFee Int64 `json:"tbf"`
+	// Version is the market protocol version returned by live CLOB (e.g. "v1" or "v2").
+	Version string `json:"v,omitempty"`
+	// AcceptingOrders indicates whether the market is currently accepting orders.
+	AcceptingOrders *bool `json:"ao,omitempty"`
+	// AcceptingOrderTimestamp is when the market began accepting orders.
+	AcceptingOrderTimestamp *Time `json:"aot,omitempty"`
+	// SecondsDelay is the market taker delay in seconds when present.
+	SecondsDelay *Int `json:"sd,omitempty"`
+	// ClearBookOnStart indicates whether the book clears on start.
+	ClearBookOnStart *bool `json:"cbos,omitempty"`
 }
 
 // MidpointResponse contains the order book midpoint price.
+// Live CLOB and official SDKs use "mid"; UnmarshalJSON also accepts "mid_price"
+// from clob-openapi.yaml as a fallback.
 type MidpointResponse struct {
 	// Mid is the midpoint between best bid and best ask.
 	Mid Float64 `json:"mid"`
+}
+
+func (m *MidpointResponse) UnmarshalJSON(data []byte) error {
+	var raw struct {
+		Mid      *Float64 `json:"mid"`
+		MidPrice *Float64 `json:"mid_price"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	switch {
+	case raw.Mid != nil:
+		m.Mid = *raw.Mid
+	case raw.MidPrice != nil:
+		m.Mid = *raw.MidPrice
+	}
+	return nil
 }
 
 // PriceResponse contains the current price for a token/side.
@@ -417,12 +528,6 @@ type PricePoint struct {
 	T Int64 `json:"t"`
 	// P is the price at time T.
 	P Float64 `json:"p"`
-}
-
-// PriceHistoryResponse contains a time series of price points.
-type PriceHistoryResponse struct {
-	// History is the ordered list of price points.
-	History []PricePoint `json:"history"`
 }
 
 // BatchPriceHistoryResponse contains historical price points keyed by market asset ID.
@@ -497,16 +602,19 @@ type SignedOrder struct {
 	Signature string `json:"signature"`
 }
 
-// PostOrderRequest wraps a SignedOrder for POST /order.
+// PostOrderRequest wraps a SignedOrder for POST /order and POST /orders.
 type PostOrderRequest struct {
 	// Order is the signed order payload.
 	Order SignedOrder `json:"order"`
-	// Owner is the order owner address.
+	// Owner is the UUID of the API key owner.
 	Owner string `json:"owner"`
-	// OrderType is the execution type (GTC, FOK, GTD).
+	// OrderType is the execution type (GTC, FOK, GTD, FAK).
 	OrderType OrderType `json:"orderType"`
 	// DeferExec defers order execution for later processing.
 	DeferExec *bool `json:"deferExec,omitempty"`
+	// PostOnly ensures the order rests on the book instead of matching immediately.
+	// Only supported for GTC and GTD orders.
+	PostOnly *bool `json:"postOnly,omitempty"`
 }
 
 // PostOrderResponse is returned after order submission.
@@ -517,16 +625,16 @@ type PostOrderResponse struct {
 	ErrorMsg string `json:"errorMsg"`
 	// OrderID is the assigned order identifier.
 	OrderID string `json:"orderID"`
-	// TransactionHashes lists on-chain transaction hashes.
+	// TransactionHashes lists on-chain transaction hashes (omitted on async FAK/FOK fills; use TradeIDs).
 	TransactionHashes []string `json:"transactionsHashes"`
-	// Status is the order processing status.
+	// Status is the order processing status ("live", "matched", or "delayed").
 	Status string `json:"status"`
 	// TakingAmount is the amount filled from the order.
 	TakingAmount Float64 `json:"takingAmount"`
 	// MakingAmount is the remaining order amount.
 	MakingAmount Float64 `json:"makingAmount"`
-	// TradeIDs lists the resulting trade identifiers.
-	TradeIDs []string `json:"trade_ids"`
+	// TradeIDs lists the resulting trade identifiers (official field name: tradeIDs).
+	TradeIDs []string `json:"tradeIDs"`
 }
 
 // OpenOrder represents an active order returned by GET /data/orders.
@@ -551,8 +659,6 @@ type OpenOrder struct {
 	SizeMatched Float64 `json:"size_matched"`
 	// Price is the limit price.
 	Price Float64 `json:"price"`
-	// AssociateTrades lists the trade IDs from fills.
-	AssociateTrades []string `json:"associate_trades"`
 	// Outcome is the outcome label.
 	Outcome string `json:"outcome"`
 	// CreatedAt is when the order was placed.
@@ -561,6 +667,68 @@ type OpenOrder struct {
 	Expiration Time `json:"expiration"`
 	// OrderType is the execution type.
 	OrderType OrderType `json:"order_type"`
+}
+
+// WalletOpenOrder represents a live order on a Deposit Wallet returned by GET /data/wallet-open-orders.
+type WalletOpenOrder struct {
+	// ID is the order identifier (order hash).
+	ID string `json:"id"`
+	// Status is the current order status ("LIVE").
+	Status string `json:"status"`
+	// Owner is the API key identifier; empty/null when placed by another key.
+	Owner string `json:"owner,omitempty"`
+	// SignerAddress is the EOA whose key placed the order (wallet owner or session signer).
+	SignerAddress string `json:"signer_address"`
+	// MakerAddress is the Deposit Wallet address.
+	MakerAddress string `json:"maker_address"`
+	// Market is the condition ID.
+	Market string `json:"market"`
+	// AssetID is the outcome token / position ID.
+	AssetID String `json:"asset_id"`
+	// Side is the order direction.
+	Side Side `json:"side"`
+	// OriginalSize is the initial order quantity.
+	OriginalSize Float64 `json:"original_size"`
+	// SizeMatched is the quantity already filled.
+	SizeMatched Float64 `json:"size_matched"`
+	// Price is the limit price.
+	Price Float64 `json:"price"`
+	// Outcome is the outcome label.
+	Outcome string `json:"outcome"`
+	// CreatedAt is when the order was placed.
+	CreatedAt Time `json:"created_at"`
+	// Expiration is the order expiry time.
+	Expiration Time `json:"expiration"`
+	// OrderType is the execution type.
+	OrderType OrderType `json:"order_type"`
+}
+
+// WalletOpenOrdersPage is a cursor-paginated response from GET /data/wallet-open-orders.
+type WalletOpenOrdersPage struct {
+	// Data contains orders on this page (may be empty while NextCursor is non-empty).
+	Data []WalletOpenOrder `json:"data"`
+	// NextCursor is passed as cursor on the next request until empty.
+	NextCursor string `json:"next_cursor"`
+}
+
+// RateLimitTierDetails describes token-bucket rates and bursts for a trading tier.
+type RateLimitTierDetails struct {
+	Name             string `json:"name"`
+	VolumeThreshold  Int64  `json:"volume_threshold"`
+	CancelRatePerSec Int    `json:"cancel_rate_per_sec"`
+	OrderRatePerSec  Int    `json:"order_rate_per_sec"`
+	OrderBurst       Int    `json:"order_burst"`
+	CancelBurst      Int    `json:"cancel_burst"`
+	AllowNegative    bool   `json:"allow_negative"`
+}
+
+// RateLimitTierResponse is returned by GET /v1/user/rate-limit-tier.
+type RateLimitTierResponse struct {
+	Tier              string               `json:"tier"`
+	USDCVolume        *Float64             `json:"usdc_volume,omitempty"`
+	NextTierThreshold *Int64               `json:"next_tier_threshold,omitempty"`
+	Period            Int                  `json:"period"`
+	TierDetails       RateLimitTierDetails `json:"tier_details"`
 }
 
 // MakerOrder represents a single maker fill in a trade.
@@ -581,6 +749,8 @@ type MakerOrder struct {
 	AssetID String `json:"asset_id"`
 	// Outcome is the outcome label.
 	Outcome string `json:"outcome"`
+	// OutcomeIndex is the zero-based outcome index when provided by the API.
+	OutcomeIndex Int `json:"outcome_index,omitempty"`
 	// Side is the order direction.
 	Side Side `json:"side"`
 	// BuilderFee is the builder fee for attributed orders.
@@ -755,18 +925,18 @@ type CancelOrdersResponse struct {
 }
 
 // BalanceAllowanceParams identifies the asset whose balance/allowance cache
-// should be refreshed by CLOB.
+// should be read or refreshed by CLOB.
 //
 // For deposit wallet / POLY_1271, set SignatureType to SignatureTypePoly1271.
-// CONDITIONAL assets require TokenID.
+// CONDITIONAL and CONDITIONAL-V2 assets require TokenID.
 type BalanceAllowanceParams struct {
-	// AssetType specifies collateral or conditional.
+	// AssetType specifies COLLATERAL, CONDITIONAL, or CONDITIONAL-V2.
 	AssetType AssetType `json:"asset_type" url:"asset_type"`
-	// TokenID is the conditional token (required for conditional assets).
+	// TokenID is the conditional token / V2 position ID (required for CONDITIONAL and CONDITIONAL-V2).
 	TokenID string `json:"token_id,omitempty" url:"token_id,omitempty"`
-	// SignatureType selects the wallet/funder type for balance/allowance lookup/update.
-	// For deposit wallet / POLY_1271, set SignatureTypePoly1271.
-	SignatureType SignatureType `json:"signature_type,omitempty" url:"signature_type,omitempty"`
+	// SignatureType selects the wallet/funder type (0=EOA, 1=POLY_PROXY, 2=POLY_GNOSIS_SAFE, 3=POLY_1271).
+	// Encoded without omitempty so explicit SignatureTypeEOA (0) is always sent.
+	SignatureType SignatureType `json:"signature_type" url:"signature_type"`
 }
 
 // BalanceAllowanceResponse contains user balance and allowance info.
@@ -779,14 +949,169 @@ type BalanceAllowanceResponse struct {
 	Allowances map[string]string `json:"allowances,omitempty"`
 }
 
+// NotificationType identifies the category discriminant on Notification.Type.
+type NotificationType int
+
+const (
+	NotificationTypeOrderCancellation   NotificationType = 1
+	NotificationTypeOrderFill           NotificationType = 2
+	NotificationTypeMarketRegistered    NotificationType = 3
+	NotificationTypeMarketResolved      NotificationType = 4
+	NotificationTypeRewardPayout        NotificationType = 5
+	NotificationTypeChildCommentCreated NotificationType = 6
+	NotificationTypeYieldPayout         NotificationType = 7
+	NotificationTypeOrderFillFailed     NotificationType = 8
+	NotificationTypeAutoRedeemed        NotificationType = 9
+	NotificationTypeComboAutoRedeemed   NotificationType = 10
+	NotificationTypeTakerTierUpgraded   NotificationType = 11
+)
+
 // Notification is a user notification from the CLOB.
 type Notification struct {
-	// Type identifies the notification category.
+	// ID is the notification identifier (used with DropNotifications).
+	ID String `json:"id,omitempty"`
+	// Type identifies the notification category (see NotificationType constants).
 	Type Int `json:"type"`
 	// Owner is the recipient address.
 	Owner string `json:"owner"`
 	// Payload contains the notification data.
 	Payload jsonRawObject `json:"payload"`
+	// Timestamp is when the notification was created.
+	Timestamp Time `json:"timestamp,omitempty"`
+}
+
+// DecodePayload decodes n.Payload into a typed notification payload struct.
+func (n Notification) DecodePayload(dst any) error {
+	raw, err := json.Marshal(n.Payload)
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(raw, dst)
+}
+
+// OrderNotificationPayload is the payload for ORDER_CANCELLATION (1), ORDER_FILL (2), and ORDER_FILL_FAILED (8).
+type OrderNotificationPayload struct {
+	AssetID         string    `json:"asset_id"`
+	Market          string    `json:"market"`
+	OrderID         string    `json:"order_id"`
+	OrderType       OrderType `json:"type,omitempty"`
+	Side            Side      `json:"side"`
+	Price           String    `json:"price"`
+	OriginalSize    String    `json:"original_size"`
+	MatchedSize     String    `json:"matched_size"`
+	RemainingSize   String    `json:"remaining_size"`
+	Outcome         string    `json:"outcome"`
+	OutcomeIndex    Int       `json:"outcome_index"`
+	Question        string    `json:"question,omitempty"`
+	MarketSlug      string    `json:"market_slug,omitempty"`
+	EventSlug       string    `json:"eventSlug,omitempty"`
+	SeriesSlug      string    `json:"seriesSlug,omitempty"`
+	Icon            string    `json:"icon,omitempty"`
+	Image           string    `json:"image,omitempty"`
+	TradeID         string    `json:"trade_id,omitempty"`
+	TransactionHash string    `json:"transaction_hash,omitempty"`
+}
+
+// MarketNotificationToken describes one outcome token in a market notification.
+type MarketNotificationToken struct {
+	Outcome string `json:"outcome"`
+	Price   String `json:"price,omitempty"`
+	TokenID string `json:"token_id"`
+	Winner  bool   `json:"winner"`
+}
+
+// MarketNotificationPayload is the payload for MARKET_REGISTERED (3) and MARKET_RESOLVED (4).
+type MarketNotificationPayload struct {
+	ConditionID             string                    `json:"condition_id,omitempty"`
+	Market                  string                    `json:"market,omitempty"`
+	Question                string                    `json:"question,omitempty"`
+	QuestionID              string                    `json:"question_id,omitempty"`
+	Description             string                    `json:"description,omitempty"`
+	MarketSlug              string                    `json:"market_slug,omitempty"`
+	EventSlug               string                    `json:"eventSlug,omitempty"`
+	EventTitle              string                    `json:"eventTitle,omitempty"`
+	SeriesSlug              string                    `json:"seriesSlug,omitempty"`
+	SeriesTitle             string                    `json:"seriesTitle,omitempty"`
+	Icon                    string                    `json:"icon,omitempty"`
+	Image                   string                    `json:"image,omitempty"`
+	FPMM                    string                    `json:"fpmm,omitempty"`
+	Active                  *bool                     `json:"active,omitempty"`
+	Closed                  *bool                     `json:"closed,omitempty"`
+	Archived                *bool                     `json:"archived,omitempty"`
+	AcceptingOrders         *bool                     `json:"accepting_orders,omitempty"`
+	AcceptingOrderTimestamp String                    `json:"accepting_order_timestamp,omitempty"`
+	EnableOrderBook         *bool                     `json:"enable_order_book,omitempty"`
+	NotificationsEnabled    *bool                     `json:"notifications_enabled,omitempty"`
+	Is5050Outcome           *bool                     `json:"is_50_50_outcome,omitempty"`
+	NegRisk                 *bool                     `json:"neg_risk,omitempty"`
+	NegRiskMarketID         string                    `json:"neg_risk_market_id,omitempty"`
+	NegRiskRequestID        string                    `json:"neg_risk_request_id,omitempty"`
+	MinimumOrderSize        String                    `json:"minimum_order_size,omitempty"`
+	MinimumTickSize         String                    `json:"minimum_tick_size,omitempty"`
+	MakerBaseFee            *Float64                  `json:"maker_base_fee,omitempty"`
+	TakerBaseFee            *Float64                  `json:"taker_base_fee,omitempty"`
+	SecondsDelay            Int                       `json:"seconds_delay,omitempty"`
+	EndDateISO              String                    `json:"end_date_iso,omitempty"`
+	GameStartTime           String                    `json:"game_start_time,omitempty"`
+	Rewards                 json.RawMessage           `json:"rewards,omitempty"`
+	Tags                    []string                  `json:"tags,omitempty"`
+	Tokens                  []MarketNotificationToken `json:"tokens,omitempty"`
+}
+
+// ChildCommentNotificationPayload is the payload for CHILD_COMMENT_CREATED (6).
+type ChildCommentNotificationPayload struct {
+	ID               String          `json:"id"`
+	Body             string          `json:"body,omitempty"`
+	CreatedAt        String          `json:"createdAt,omitempty"`
+	EventSlug        string          `json:"eventSlug,omitempty"`
+	EventTitle       string          `json:"eventTitle,omitempty"`
+	Image            string          `json:"image,omitempty"`
+	ParentCommentID  String          `json:"parentCommentID,omitempty"`
+	ParentEntityID   *Int            `json:"parentEntityID,omitempty"`
+	ParentEntityType string          `json:"parentEntityType,omitempty"`
+	Profile          json.RawMessage `json:"profile,omitempty"`
+	SeriesSlug       string          `json:"seriesSlug,omitempty"`
+	SeriesTitle      string          `json:"seriesTitle,omitempty"`
+	UserAddress      string          `json:"userAddress,omitempty"`
+}
+
+// RewardNotificationPayload is the payload for REWARD_PAYOUT (5) and YIELD_PAYOUT (7).
+type RewardNotificationPayload struct {
+	Amount          String `json:"amount,omitempty"`
+	Reward          String `json:"reward,omitempty"`
+	TransactionHash string `json:"txnHash,omitempty"`
+	ProxyWallet     string `json:"proxyWallet,omitempty"`
+	UserAddress     string `json:"userAddress,omitempty"`
+	MarketURL       string `json:"marketUrl,omitempty"`
+	PortfolioURL    string `json:"portfolioUrl,omitempty"`
+}
+
+// AutoRedeemedNotificationPayload is the payload for AUTO_REDEEMED (9) and COMBO_AUTO_REDEEMED (10).
+type AutoRedeemedNotificationPayload struct {
+	ConditionID     string `json:"conditionId,omitempty"`
+	PositionID      string `json:"positionId,omitempty"`
+	Position        string `json:"position,omitempty"`
+	Amount          String `json:"amount,omitempty"`
+	TransactionHash string `json:"txnHash,omitempty"`
+	Legs            Int    `json:"legs,omitempty"`
+	OutcomeIndex    Int    `json:"outcomeIndex,omitempty"`
+	ProxyWallet     string `json:"proxyWallet,omitempty"`
+	Question        string `json:"question,omitempty"`
+	Slug            string `json:"slug,omitempty"`
+	Image           string `json:"image,omitempty"`
+	NegRisk         *bool  `json:"negRisk,omitempty"`
+	MarketURL       string `json:"marketUrl,omitempty"`
+	PortfolioURL    string `json:"portfolioUrl,omitempty"`
+	EventSlug       string `json:"eventSlug,omitempty"`
+	EventTitle      string `json:"eventTitle,omitempty"`
+}
+
+// TakerTierUpgradedNotificationPayload is the payload for TAKER_TIER_UPGRADED (11).
+type TakerTierUpgradedNotificationPayload struct {
+	PreviousTier Int    `json:"previous_tier,omitempty"`
+	Tier         Int    `json:"tier,omitempty"`
+	RebateBps    Int    `json:"rebate_bps,omitempty"`
+	SnapshotDate string `json:"snapshot_date,omitempty"`
 }
 
 type jsonRawObject map[string]any
@@ -841,6 +1166,10 @@ type TotalUserEarning struct {
 	MakerAddress string `json:"maker_address"`
 	// Earnings is the total reward amount.
 	Earnings Float64 `json:"earnings"`
+	// NativeEarnings is the native rewards included in the total, when returned.
+	NativeEarnings *Float64 `json:"native_earnings,omitempty"`
+	// SponsoredEarnings is the sponsored rewards included in the total, when returned.
+	SponsoredEarnings *Float64 `json:"sponsored_earnings,omitempty"`
 	// AssetRate is the reward asset exchange rate.
 	AssetRate Float64 `json:"asset_rate"`
 }
@@ -866,13 +1195,14 @@ type UserRewardsEarning struct {
 }
 
 type RewardsConfig struct {
-	ID           Int     `json:"id"`
-	AssetAddress string  `json:"asset_address"`
-	StartDate    Date    `json:"start_date"`
-	EndDate      Date    `json:"end_date"`
-	RatePerDay   Float64 `json:"rate_per_day"`
-	TotalRewards Float64 `json:"total_rewards"`
-	TotalDays    Float64 `json:"total_days"`
+	ID                    Int     `json:"id"`
+	AssetAddress          string  `json:"asset_address"`
+	StartDate             Date    `json:"start_date"`
+	EndDate               Date    `json:"end_date"`
+	RatePerDay            Float64 `json:"rate_per_day"`
+	TotalRewards          Float64 `json:"total_rewards"`
+	RemainingRewardAmount Float64 `json:"remaining_reward_amount,omitempty"`
+	TotalDays             Float64 `json:"total_days"`
 }
 
 // MarketRewardsConfig describes the reward period for one market asset.
@@ -889,6 +1219,8 @@ type MarketRewardsConfig struct {
 	RatePerDay Float64 `json:"rate_per_day"`
 	// TotalRewards is the total reward pool.
 	TotalRewards Float64 `json:"total_rewards"`
+	// RemainingRewardAmount is the remaining reward pool amount.
+	RemainingRewardAmount Float64 `json:"remaining_reward_amount,omitempty"`
 	// TotalDays is the duration in days.
 	TotalDays Float64 `json:"total_days"`
 }
@@ -991,7 +1323,8 @@ type MarketReward struct {
 	RewardsConfig []MarketRewardsConfig `json:"rewards_config"`
 }
 
-// BuilderAPIKey describes a builder API key.
+// BuilderAPIKey describes a builder API key returned by GET /auth/builder-api-key.
+// UnmarshalJSON accepts both object entries and bare key strings.
 type BuilderAPIKey struct {
 	// Key is the API key value.
 	Key string `json:"key"`
@@ -999,6 +1332,31 @@ type BuilderAPIKey struct {
 	CreatedAt Time `json:"createdAt"`
 	// RevokedAt is when the key was revoked, zero if active.
 	RevokedAt Time `json:"revokedAt"`
+}
+
+func (b *BuilderAPIKey) UnmarshalJSON(data []byte) error {
+	var bare string
+	if err := json.Unmarshal(data, &bare); err == nil {
+		b.Key = bare
+		b.CreatedAt = Time{}
+		b.RevokedAt = Time{}
+		return nil
+	}
+	type alias BuilderAPIKey
+	var out alias
+	if err := json.Unmarshal(data, &out); err != nil {
+		return err
+	}
+	*b = BuilderAPIKey(out)
+	return nil
+}
+
+// BuilderFeeRates describes maker and taker fee rates from GET /fees/builder-fees/{builderCode}.
+type BuilderFeeRates struct {
+	// MakerFeeRateBps is the builder maker fee rate in basis points.
+	MakerFeeRateBps Float64 `json:"builder_maker_fee_rate_bps"`
+	// TakerFeeRateBps is the builder taker fee rate in basis points.
+	TakerFeeRateBps Float64 `json:"builder_taker_fee_rate_bps"`
 }
 
 // BuilderTrade represents a trade attributed to a builder.
@@ -1009,8 +1367,12 @@ type BuilderTrade struct {
 	TradeType string `json:"tradeType"`
 	// TakerOrderHash is the taker order hash.
 	TakerOrderHash string `json:"takerOrderHash"`
-	// Builder is the builder code.
+	// Builder is the builder address or identifier.
 	Builder string `json:"builder"`
+	// BuilderCode is the builder attribution code when present.
+	BuilderCode string `json:"builderCode,omitempty"`
+	// BuilderFee is the builder fee amount when present.
+	BuilderFee Float64 `json:"builderFee,omitempty"`
 	// Market is the condition ID.
 	Market string `json:"market"`
 	// AssetID is the conditional token identifier.
@@ -1043,86 +1405,46 @@ type BuilderTrade struct {
 	Fee Float64 `json:"fee"`
 	// FeeUSDC is the fee in USDC.
 	FeeUSDC Float64 `json:"feeUsdc"`
-	// ErrMsg contains error details on failure.
-	ErrMsg string `json:"errMsg"`
+	// ErrMsg contains error details on failure (accepts both err_msg and errMsg).
+	ErrMsg string `json:"err_msg,omitempty"`
 	// CreatedAt is when the trade record was created.
 	CreatedAt Time `json:"createdAt"`
 	// UpdatedAt is the last record update.
 	UpdatedAt Time `json:"updatedAt"`
 }
 
-// BuilderFeeRate contains the fee rates for a builder.
-type BuilderFeeRate struct {
-	// BuilderMakerFeeRateBps is the maker fee in basis points.
-	BuilderMakerFeeRateBps Int `json:"builderMakerFeeRateBps"`
-	// BuilderTakerFeeRateBps is the taker fee in basis points.
-	BuilderTakerFeeRateBps Int `json:"builderTakerFeeRateBps"`
+func (bt *BuilderTrade) UnmarshalJSON(data []byte) error {
+	type alias BuilderTrade
+	var aux struct {
+		alias
+		ErrMsgCamel string `json:"errMsg"`
+	}
+	if err := json.Unmarshal(data, &aux); err != nil {
+		return err
+	}
+	*bt = BuilderTrade(aux.alias)
+	if bt.ErrMsg == "" && aux.ErrMsgCamel != "" {
+		bt.ErrMsg = aux.ErrMsgCamel
+	}
+	return nil
 }
 
-// HeartbeatResponse is returned by the heartbeat endpoint.
+// HeartbeatRequest is the request body for POST /v1/heartbeats.
+type HeartbeatRequest struct {
+	// HeartbeatID is the rotating heartbeat ID from the previous response (empty string on first send).
+	HeartbeatID string `json:"heartbeat_id"`
+}
+
+// HeartbeatResponse is returned by POST /v1/heartbeats.
 type HeartbeatResponse struct {
-	// Status is the heartbeat acknowledgement status.
-	Status string `json:"status"`
-	// Error contains error details on failure.
-	Error string `json:"error"`
+	// HeartbeatID is the new rotating UUID to send on the next heartbeat request.
+	HeartbeatID string `json:"heartbeat_id"`
 }
 
 // ReadonlyAPIKey describes a read-only API key.
 type ReadonlyAPIKey struct {
 	// APIKey is the read-only key value.
 	APIKey string `json:"apiKey"`
-}
-
-// RfqRequest represents an RFQ (request for quote) submission.
-type RfqRequest struct {
-	// RequestID is the unique request identifier.
-	RequestID string `json:"requestId"`
-	// UserAddress is the requester wallet address.
-	UserAddress string `json:"userAddress"`
-	// ProxyAddress is the proxy wallet address.
-	ProxyAddress string `json:"proxyAddress"`
-	// Condition is the condition the request applies to.
-	Condition string `json:"condition"`
-	// Token is the asset being offered.
-	Token String `json:"token"`
-	// Complement is the complementary asset.
-	Complement String `json:"complement"`
-	// Side is the requested trade direction.
-	Side Side `json:"side"`
-	// SizeIn is the input quantity.
-	SizeIn Float64 `json:"sizeIn"`
-	// SizeOut is the output quantity.
-	SizeOut Float64 `json:"sizeOut"`
-	// Price is the requested price.
-	Price Float64 `json:"price"`
-	// Expiry is the request expiry Unix timestamp.
-	Expiry Int64 `json:"expiry"`
-}
-
-// RfqQuote represents a quote generated in response to an RFQ.
-type RfqQuote struct {
-	// QuoteID is the unique quote identifier.
-	QuoteID string `json:"quoteId"`
-	// RequestID references the original RFQ request.
-	RequestID string `json:"requestId"`
-	// UserAddress is the requester wallet address.
-	UserAddress string `json:"userAddress"`
-	// ProxyAddress is the proxy wallet address.
-	ProxyAddress string `json:"proxyAddress"`
-	// Condition is the condition the quote applies to.
-	Condition string `json:"condition"`
-	// Token is the asset being offered.
-	Token String `json:"token"`
-	// Complement is the complementary asset.
-	Complement String `json:"complement"`
-	// Side is the trade direction.
-	Side Side `json:"side"`
-	// SizeIn is the input quantity.
-	SizeIn Float64 `json:"sizeIn"`
-	// SizeOut is the output quantity.
-	SizeOut Float64 `json:"sizeOut"`
-	// Price is the quoted price.
-	Price Float64 `json:"price"`
 }
 
 // DepositWalletBatchArgs contains input for building a signed WALLET batch relayer request.
@@ -1146,6 +1468,9 @@ type DepositWalletBatchArgs struct {
 	Calls []relayer.DepositWalletCall
 	// Metadata is optional caller-provided relayer metadata.
 	Metadata string
+	// SessionSigner wraps the EIP-712 Batch signature in the Deposit Wallet
+	// session-signer ERC-6492 envelope when signing with an authorized session key.
+	SessionSigner bool
 }
 
 // DepositWalletCTFArgs contains deposit-wallet WALLET batch options for a CTF transaction.
@@ -1162,4 +1487,7 @@ type DepositWalletCTFArgs struct {
 	Deadline string
 	// Metadata is optional caller-provided relayer metadata.
 	Metadata string
+	// SessionSigner wraps the EIP-712 Batch signature in the Deposit Wallet
+	// session-signer ERC-6492 envelope when signing with an authorized session key.
+	SessionSigner bool
 }

@@ -102,6 +102,16 @@ func (c *Client) DepositWalletBatchRelayerRequest(
 	if err != nil {
 		return fmt.Errorf("polymarket: sign deposit wallet batch: %w", err)
 	}
+	if args.SessionSigner {
+		rawSig, err := hexutil.Decode(signature)
+		if err != nil {
+			return fmt.Errorf("polymarket: decode deposit wallet batch signature: %w", err)
+		}
+		signature, err = WrapSessionSignerOrderSignature(c.auth.Signer.Address(), rawSig)
+		if err != nil {
+			return err
+		}
+	}
 
 	*out = relayer.SubmitTransactionRequest{
 		Type:      relayer.NonceTypeWallet,
@@ -237,14 +247,17 @@ func (c *Client) fetchDepositWalletBatchNonce(ctx context.Context, from string) 
 		return "", errors.New("polymarket: relayer client is not configured")
 	}
 
-	nonceGetter, ok := c.relayerClient.(RelayerNonceGetter)
-	if !ok {
-		return "", errors.New("polymarket: relayer client does not support nonce lookup")
-	}
-
 	nonceResp := relayer.NonceResponse{Address: from}
-	if err := nonceGetter.GetNonce(ctx, &nonceResp, relayer.NonceTypeWallet); err != nil {
-		return "", err
+	if paramsGetter, ok := c.relayerClient.(RelayerAccountParamsGetter); ok {
+		if err := paramsGetter.GetAccountTransactionParams(ctx, &nonceResp, relayer.NonceTypeWallet); err != nil {
+			return "", err
+		}
+	} else if nonceGetter, ok := c.relayerClient.(RelayerNonceGetter); ok {
+		if err := nonceGetter.GetNonce(ctx, &nonceResp, relayer.NonceTypeWallet); err != nil {
+			return "", err
+		}
+	} else {
+		return "", errors.New("polymarket: relayer client does not support nonce lookup")
 	}
 
 	nonce := strings.TrimSpace(nonceResp.Nonce.String())

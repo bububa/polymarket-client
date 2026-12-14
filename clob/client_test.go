@@ -3,7 +3,6 @@ package clob
 import (
 	"context"
 	"encoding/json"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -31,10 +30,10 @@ func TestGetClobMarketInfoUsesV2EndpointAndFlexibleFields(t *testing.T) {
 	if err := client.GetClobMarketInfo(context.Background(), &got); err != nil {
 		t.Fatal(err)
 	}
-	if got.ConditionID != "0xabc" || !got.NegRisk || !got.RFQEnabled {
+	if got.ConditionID != "0xabc" || got.NegRisk == nil || !*got.NegRisk || !got.RFQEnabled {
 		t.Fatalf("unexpected market info: %+v", got)
 	}
-	if got.Tokens[0].TokenID.String() != "123" || float64(got.FeeDetails.Exponent) != 2 {
+	if got.Tokens[0].TokenID.String() != "123" || got.FeeDetails == nil || got.FeeDetails.Exponent == nil || float64(*got.FeeDetails.Exponent) != 2 {
 		t.Fatalf("unexpected token/fee details: %+v", got)
 	}
 }
@@ -498,22 +497,22 @@ func TestGetMarketTradesEventsDecodesEventArray(t *testing.T) {
 	}
 }
 
-func TestSendHeartbeatUsesCurrentEndpointWithoutBody(t *testing.T) {
+func TestSendHeartbeatUsesV1EndpointWithRotatingID(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost || r.URL.Path != "/heartbeats" {
+		if r.Method != http.MethodPost || r.URL.Path != "/v1/heartbeats" {
 			t.Fatalf("unexpected request: %s %s", r.Method, r.URL.String())
 		}
-		body, err := io.ReadAll(r.Body)
-		if err != nil {
+		var req HeartbeatRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			t.Fatal(err)
 		}
-		if len(body) != 0 {
-			t.Fatalf("body = %q, want empty", string(body))
+		if req.HeartbeatID != "hb-prev" {
+			t.Fatalf("heartbeat_id = %q, want hb-prev", req.HeartbeatID)
 		}
 		if r.Header.Get("POLY_API_KEY") != "test-key" {
 			t.Fatalf("missing L2 auth headers: %#v", r.Header)
 		}
-		_, _ = w.Write([]byte(`{"status":"ok"}`))
+		_, _ = w.Write([]byte(`{"heartbeat_id":"hb-next"}`))
 	}))
 	defer srv.Close()
 
@@ -528,11 +527,11 @@ func TestSendHeartbeatUsesCurrentEndpointWithoutBody(t *testing.T) {
 	)
 
 	var out HeartbeatResponse
-	if err := client.SendHeartbeat(context.Background(), &out); err != nil {
+	if err := client.SendHeartbeat(context.Background(), "hb-prev", &out); err != nil {
 		t.Fatal(err)
 	}
-	if out.Status != "ok" {
-		t.Fatalf("status = %q, want ok", out.Status)
+	if out.HeartbeatID != "hb-next" {
+		t.Fatalf("heartbeat_id = %q, want hb-next", out.HeartbeatID)
 	}
 }
 
@@ -716,27 +715,57 @@ func TestBuildMarketOrder_ExplicitSignatureTypeOverridesDefault(t *testing.T) {
 	}
 }
 
-func TestUpdateBalanceAllowanceSendsPoly1271SignatureType(t *testing.T) {
+func TestUpdateBalanceAllowanceSendsGetQueryWithPoly1271AndConditionalV2(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost || r.URL.Path != "/balance-allowance/update" {
+		if r.Method != http.MethodGet || r.URL.Path != "/balance-allowance/update" {
 			t.Fatalf("unexpected request: %s %s", r.Method, r.URL.String())
 		}
+		q := r.URL.Query()
+		if q.Get("asset_type") != string(AssetConditionalV2) {
+			t.Fatalf("asset_type = %q, want %q", q.Get("asset_type"), AssetConditionalV2)
+		}
+		if q.Get("token_id") != "895257453734540292493143124621755605615887197499956109032745153687078305792" {
+			t.Fatalf("token_id = %q", q.Get("token_id"))
+		}
+		if q.Get("signature_type") != "3" {
+			t.Fatalf("signature_type = %q, want 3", q.Get("signature_type"))
+		}
+		_, _ = w.Write([]byte(`{"balance":"100","allowances":{"0xe3333700cA9d93003F00f0F71f8515005F6c00Aa":"100"}}`))
+	}))
+	defer srv.Close()
 
-		var body BalanceAllowanceParams
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-			t.Fatalf("decode body: %v", err)
-		}
+	client := NewClient(
+		srv.URL,
+		WithSigner(testKey()),
+		WithCredentials(Credentials{
+			Key:        "test-key",
+			Secret:     "c2VjcmV0",
+			Passphrase: "test-passphrase",
+		}),
+	)
 
-		if body.AssetType != AssetCollateral {
-			t.Fatalf("asset_type = %q, want %q", body.AssetType, AssetCollateral)
-		}
-		if body.TokenID != "" {
-			t.Fatalf("token_id = %q, want empty", body.TokenID)
-		}
-		if body.SignatureType != SignatureTypePoly1271 {
-			t.Fatalf("signature_type = %d, want %d", body.SignatureType, SignatureTypePoly1271)
-		}
+	var out BalanceAllowanceResponse
+	if err := client.UpdateBalanceAllowance(context.Background(), BalanceAllowanceParams{
+		AssetType:     AssetConditionalV2,
+		TokenID:       "895257453734540292493143124621755605615887197499956109032745153687078305792",
+		SignatureType: SignatureTypePoly1271,
+	}, &out); err != nil {
+		t.Fatal(err)
+	}
+}
 
+func TestUpdateBalanceAllowancePreservesExplicitEOASignatureTypeZero(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/balance-allowance/update" {
+			t.Fatalf("unexpected request: %s %s", r.Method, r.URL.String())
+		}
+		q := r.URL.Query()
+		if q.Get("asset_type") != string(AssetCollateral) {
+			t.Fatalf("asset_type = %q, want %q", q.Get("asset_type"), AssetCollateral)
+		}
+		if !q.Has("signature_type") || q.Get("signature_type") != "0" {
+			t.Fatalf("signature_type should be explicitly 0 for EOA, got query %s", r.URL.RawQuery)
+		}
 		_, _ = w.Write([]byte(`{"balance":"100","allowance":"100"}`))
 	}))
 	defer srv.Close()
@@ -754,47 +783,7 @@ func TestUpdateBalanceAllowanceSendsPoly1271SignatureType(t *testing.T) {
 	var out BalanceAllowanceResponse
 	if err := client.UpdateBalanceAllowance(context.Background(), BalanceAllowanceParams{
 		AssetType:     AssetCollateral,
-		SignatureType: SignatureTypePoly1271,
-	}, &out); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func TestUpdateBalanceAllowanceOmitsDefaultSignatureType(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost || r.URL.Path != "/balance-allowance/update" {
-			t.Fatalf("unexpected request: %s %s", r.Method, r.URL.String())
-		}
-
-		var raw map[string]any
-		if err := json.NewDecoder(r.Body).Decode(&raw); err != nil {
-			t.Fatalf("decode body: %v", err)
-		}
-
-		if raw["asset_type"] != string(AssetCollateral) {
-			t.Fatalf("asset_type = %v, want %q", raw["asset_type"], AssetCollateral)
-		}
-		if _, ok := raw["signature_type"]; ok {
-			t.Fatalf("signature_type should be omitted for default EOA, got %v", raw["signature_type"])
-		}
-
-		_, _ = w.Write([]byte(`{"balance":"100","allowance":"100"}`))
-	}))
-	defer srv.Close()
-
-	client := NewClient(
-		srv.URL,
-		WithSigner(testKey()),
-		WithCredentials(Credentials{
-			Key:        "test-key",
-			Secret:     "c2VjcmV0",
-			Passphrase: "test-passphrase",
-		}),
-	)
-
-	var out BalanceAllowanceResponse
-	if err := client.UpdateBalanceAllowance(context.Background(), BalanceAllowanceParams{
-		AssetType: AssetCollateral,
+		SignatureType: SignatureTypeEOA,
 	}, &out); err != nil {
 		t.Fatal(err)
 	}
@@ -968,8 +957,7 @@ func TestRewardsMarketsMultiUsesOfficialParams(t *testing.T) {
 	if err := client.GetRewardsMarketsMulti(context.Background(), RewardsMarketsMultiParams{
 		Q:            "election",
 		TagSlugs:     []string{"sports", "politics"},
-		EventID:      []string{"100", "200"},
-		EventIDs:     []Int{300},
+		EventID:      []int{100, 200, 300},
 		EventTitle:   "US election",
 		OrderBy:      "rate_per_day",
 		Position:     "DESC",

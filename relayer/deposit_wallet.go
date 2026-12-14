@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/ethereum/go-ethereum/common"
 
@@ -28,10 +29,12 @@ func WalletCreateSubmitTransactionRequest(
 
 	var from string
 	var factory string
+	var metadata string
 
 	if args != nil {
-		from = args.From
-		factory = args.Factory
+		from = strings.TrimSpace(args.From)
+		factory = strings.TrimSpace(args.Factory)
+		metadata = args.Metadata
 	}
 	if from == "" {
 		from = signer.Address().Hex()
@@ -48,9 +51,10 @@ func WalletCreateSubmitTransactionRequest(
 	}
 
 	*out = SubmitTransactionRequest{
-		Type: NonceTypeWalletCreate,
-		From: common.HexToAddress(from).Hex(),
-		To:   common.HexToAddress(factory).Hex(),
+		Type:     NonceTypeWalletCreate,
+		From:     common.HexToAddress(from).Hex(),
+		To:       common.HexToAddress(factory).Hex(),
+		Metadata: metadata,
 	}
 	return nil
 }

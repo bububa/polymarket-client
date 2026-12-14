@@ -60,6 +60,79 @@ func computeOrderAmounts(price, size string, side Side) (makerAmount, takerAmoun
 	return takerInt.String(), takerAmountInt.String(), nil
 }
 
+type limitRoundingConfig struct {
+	sizeQuantum   int64
+	amountQuantum int64
+}
+
+func roundingConfigForTickSize(tickSize string) (limitRoundingConfig, bool) {
+	if tickSize == "" {
+		return limitRoundingConfig{}, false
+	}
+	t, err := parseRat(tickSize, "tickSize")
+	if err != nil {
+		return limitRoundingConfig{}, false
+	}
+	switch {
+	case t.Cmp(big.NewRat(1, 10)) == 0:
+		return limitRoundingConfig{sizeQuantum: 10_000, amountQuantum: 1_000}, true // size 2dp, amount 3dp
+	case t.Cmp(big.NewRat(1, 100)) == 0:
+		return limitRoundingConfig{sizeQuantum: 10_000, amountQuantum: 100}, true // size 2dp, amount 4dp
+	case t.Cmp(big.NewRat(5, 1000)) == 0:
+		return limitRoundingConfig{sizeQuantum: 10_000, amountQuantum: 10}, true // size 2dp, amount 5dp
+	case t.Cmp(big.NewRat(25, 10000)) == 0:
+		return limitRoundingConfig{sizeQuantum: 10_000, amountQuantum: 1}, true // size 2dp, amount 6dp
+	case t.Cmp(big.NewRat(1, 1000)) == 0:
+		return limitRoundingConfig{sizeQuantum: 10_000, amountQuantum: 10}, true // size 2dp, amount 5dp
+	case t.Cmp(big.NewRat(1, 10000)) == 0:
+		return limitRoundingConfig{sizeQuantum: 10_000, amountQuantum: 1}, true // size 2dp, amount 6dp
+	default:
+		return limitRoundingConfig{}, false
+	}
+}
+
+// computeLimitOrderAmounts converts limit-order price and size into makerAmount/takerAmount
+// integers at 1e6 scale. When tickSize is one of Polymarket's standard tick sizes, size is
+// quantized down to 2 decimals and monetary amount is quantized down according to Polymarket's
+// official RoundingConfig (matching ts-sdk and clob-client-v2). When tickSize is empty, it
+// falls back to computeOrderAmounts.
+func computeLimitOrderAmounts(price, size string, side Side, tickSize string) (makerAmount, takerAmount string, err error) {
+	cfg, ok := roundingConfigForTickSize(tickSize)
+	if !ok {
+		return computeOrderAmounts(price, size, side)
+	}
+	p, err := parseRat(price, "price")
+	if err != nil {
+		return "", "", err
+	}
+	s, err := parseRat(size, "size")
+	if err != nil {
+		return "", "", err
+	}
+	if side != Buy && side != Sell {
+		return "", "", fmt.Errorf("polymarket: invalid side %q", side)
+	}
+	if p.Sign() < 0 {
+		return "", "", fmt.Errorf("polymarket: price must be >= 0, got %v", price)
+	}
+	if s.Sign() <= 0 {
+		return "", "", fmt.Errorf("polymarket: size must be > 0, got %v", size)
+	}
+
+	scaleRat := big.NewRat(orderScale, 1)
+	sizeScaled := new(big.Rat).Mul(s, scaleRat)
+	sizeInt := truncRatToQuantum(sizeScaled, cfg.sizeQuantum)
+	actualSize := new(big.Rat).Quo(new(big.Rat).SetInt(sizeInt), scaleRat)
+
+	monetaryScaled := new(big.Rat).Mul(new(big.Rat).Mul(actualSize, p), scaleRat)
+	amountInt := truncRatToQuantum(monetaryScaled, cfg.amountQuantum)
+
+	if side == Buy {
+		return amountInt.String(), sizeInt.String(), nil
+	}
+	return sizeInt.String(), amountInt.String(), nil
+}
+
 // computeMarketOrderAmounts computes makerAmount/takerAmount for FOK/FAK market orders.
 //
 // BUY market order: amount is USDC (pUSD) the user wants to spend.

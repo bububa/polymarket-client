@@ -267,6 +267,7 @@ func (c *Client) submitComboDepositWallet(ctx context.Context, txs []CTFTransact
 	return c.DepositWalletBatch(ctx, &DepositWalletBatchArgs{
 		From: args.From, Factory: args.Factory, DepositWallet: args.DepositWallet,
 		Nonce: args.Nonce, Deadline: args.Deadline, Calls: calls, Metadata: args.Metadata,
+		SessionSigner: args.SessionSigner,
 	}, out)
 }
 

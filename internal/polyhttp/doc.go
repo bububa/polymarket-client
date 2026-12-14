@@ -1,5 +1,5 @@
-// Package polyhttp provides the shared HTTP client used by all Polymarket API
-// packages (clob, data, gamma, relayer, bridge).
+// Package polyhttp provides the shared HTTP client and APIError helpers used
+// across Polymarket API packages (data, gamma, bridge, clob, relayer, and combo).
 //
 // # Authentication Levels
 //
@@ -27,7 +27,7 @@
 //
 // # Query Parameters
 //
-// Callers pass url.Values to DoJSON/GetJSON. At the package level, query structs
-// use `url:"param"` tags and are reflected into values by the caller before
-// constructing the final query map.
+// Callers pass url.Values directly to DoJSON/GetJSON. Packages built on
+// polyhttp.Client (data, gamma, bridge) construct url.Values explicitly via
+// helper methods; clob builds its own query maps via `url:"param"` struct tags.
 package polyhttp

@@ -81,7 +81,7 @@ func EncodeProxyTransactionData(txs []ProxyTransaction) (string, error) {
 			return "", err
 		}
 
-		data, err := hexutil.Decode(tx.Data)
+		data, err := hexutil.Decode(normalizeHex(tx.Data))
 		if err != nil {
 			return "", fmt.Errorf("relayer: decode proxy tx data: %w", err)
 		}
@@ -90,9 +90,9 @@ func EncodeProxyTransactionData(txs []ProxyTransaction) (string, error) {
 		if value == "" {
 			value = "0"
 		}
-		valueInt, ok := new(big.Int).SetString(value, 10)
-		if !ok || valueInt.Sign() < 0 {
-			return "", fmt.Errorf("relayer: proxy tx value must be a non-negative decimal integer")
+		valueInt, err := parseDecimalUint256("proxy tx value", value)
+		if err != nil {
+			return "", err
 		}
 
 		values = append(values, proxyTuple{
@@ -126,6 +126,9 @@ func (c *Client) ProxySubmitTransactionRequest(
 	if signer == nil {
 		return errors.New("relayer: signer is required")
 	}
+	if req == nil {
+		return errors.New("relayer: nil proxy transaction args")
+	}
 
 	from := strings.TrimSpace(req.From)
 	if from == "" {
@@ -138,7 +141,7 @@ func (c *Client) ProxySubmitTransactionRequest(
 
 	proxyWallet := strings.TrimSpace(req.ProxyWallet)
 	if proxyWallet == "" {
-		return errors.New("relayer: proxy wallet is required")
+		proxyWallet = DeriveProxyWalletAddress(common.HexToAddress(from)).Hex()
 	}
 	if !common.IsHexAddress(proxyWallet) {
 		return fmt.Errorf("relayer: proxy wallet must be a valid address")
@@ -154,7 +157,7 @@ func (c *Client) ProxySubmitTransactionRequest(
 	}
 
 	relayPayload := NonceResponse{Address: from}
-	if err := c.GetRelayPayload(ctx, &relayPayload, NonceTypeProxy); err != nil {
+	if err := c.getExecuteParams(ctx, &relayPayload, NonceTypeProxy); err != nil {
 		return err
 	}
 	if relayPayload.Address == "" {
@@ -217,7 +220,6 @@ func (c *Client) ProxySubmitTransactionRequest(
 		},
 		Type:     NonceTypeProxy,
 		Metadata: req.Metadata,
-		Value:    "0",
 	}
 
 	return nil

@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 )
 
 type AuthLevel int
@@ -30,17 +31,30 @@ type Client struct {
 }
 
 type APIError struct {
-	StatusCode  int
-	Message     string
-	Body        []byte
-	RequestBody []byte
+	StatusCode          int
+	Code                string
+	Message             string
+	Parameter           string
+	Retryable           bool
+	TraceID             string
+	RetryAfter          time.Duration
+	RetryAfterSeconds   int
+	ExpectedHeartbeatID string
+	Body                []byte
+	RequestBody         []byte
 }
 
 func (e *APIError) Error() string {
-	if e.Message != "" {
+	switch {
+	case e.Code != "" && e.Message != "":
+		return fmt.Sprintf("polymarket API error: status %d (%s): %s", e.StatusCode, e.Code, e.Message)
+	case e.Message != "":
 		return fmt.Sprintf("polymarket API error: status %d: %s", e.StatusCode, e.Message)
+	case e.Code != "":
+		return fmt.Sprintf("polymarket API error: status %d (%s)", e.StatusCode, e.Code)
+	default:
+		return fmt.Sprintf("polymarket API error: status %d", e.StatusCode)
 	}
-	return fmt.Sprintf("polymarket API error: status %d", e.StatusCode)
 }
 
 func (e *APIError) HTTPStatus() int { return e.StatusCode }
@@ -53,11 +67,19 @@ func (c *Client) PostJSON(ctx context.Context, path string, body any, auth AuthL
 	return c.DoJSON(ctx, http.MethodPost, path, nil, body, auth, nil, out)
 }
 
+func (c *Client) PostJSONWithHeaders(ctx context.Context, path string, body any, extraHeaders map[string]string, auth AuthLevel, out any) error {
+	return c.DoJSONWithHeaders(ctx, http.MethodPost, path, nil, body, extraHeaders, auth, nil, out)
+}
+
 func (c *Client) DeleteJSON(ctx context.Context, path string, body any, auth AuthLevel, out any) error {
 	return c.DoJSON(ctx, http.MethodDelete, path, nil, body, auth, nil, out)
 }
 
 func (c *Client) DoJSON(ctx context.Context, method, path string, query url.Values, body any, auth AuthLevel, nonce *int64, out any) error {
+	return c.DoJSONWithHeaders(ctx, method, path, query, body, nil, auth, nonce, out)
+}
+
+func (c *Client) DoJSONWithHeaders(ctx context.Context, method, path string, query url.Values, body any, extraHeaders map[string]string, auth AuthLevel, nonce *int64, out any) error {
 	requestBody, err := marshalBody(body)
 	if err != nil {
 		return err
@@ -80,6 +102,11 @@ func (c *Client) DoJSON(ctx context.Context, method, path string, query url.Valu
 	if len(requestBody) > 0 {
 		req.Header.Set("Content-Type", "application/json")
 	}
+	for key, value := range extraHeaders {
+		if value != "" {
+			req.Header.Set(key, value)
+		}
+	}
 	if c.Headers != nil {
 		headers, err := c.Headers(ctx, method, path, requestBody, auth, nonce)
 		if err != nil {
@@ -99,7 +126,7 @@ func (c *Client) DoJSON(ctx context.Context, method, path string, query url.Valu
 		return fmt.Errorf("read response: %w", err)
 	}
 	if resp.StatusCode >= http.StatusBadRequest {
-		return newAPIError(resp, payload, requestBody)
+		return NewAPIError(resp, payload, requestBody)
 	}
 	if out == nil || len(bytes.TrimSpace(payload)) == 0 {
 		return nil
@@ -146,15 +173,74 @@ func marshalBody(body any) ([]byte, error) {
 	}
 }
 
-func newAPIError(resp *http.Response, body, requestBody []byte) *APIError {
-	err := &APIError{StatusCode: resp.StatusCode, Body: bytes.Clone(body), RequestBody: bytes.Clone(requestBody)}
+// NewAPIError constructs a structured APIError from an HTTP response, parsing
+// Retry-After headers and standard Polymarket error JSON fields.
+func NewAPIError(resp *http.Response, body, requestBody []byte) *APIError {
+	statusCode := 0
+	var retryAfterHeader string
+	if resp != nil {
+		statusCode = resp.StatusCode
+		retryAfterHeader = strings.TrimSpace(resp.Header.Get("Retry-After"))
+	}
+	err := &APIError{
+		StatusCode:  statusCode,
+		Body:        bytes.Clone(body),
+		RequestBody: bytes.Clone(requestBody),
+	}
+	if retryAfterHeader != "" {
+		if d, secs, ok := parseRetryAfter(retryAfterHeader, time.Now()); ok {
+			err.RetryAfter = d
+			err.RetryAfterSeconds = secs
+		}
+	}
 	var payload struct {
-		Error any `json:"error"`
+		Error             any    `json:"error"`
+		ErrorMsg          string `json:"error_msg"`
+		Message           string `json:"message"`
+		Code              string `json:"code"`
+		Parameter         string `json:"parameter"`
+		Retryable         bool   `json:"retryable"`
+		TraceID           string `json:"trace_id"`
+		RetryAfterSeconds int    `json:"retry_after_seconds"`
+		HeartbeatID       string `json:"heartbeat_id"`
 	}
-	if json.Unmarshal(body, &payload) == nil && payload.Error != nil {
-		err.Message = fmt.Sprint(payload.Error)
-		return err
+	if json.Unmarshal(body, &payload) == nil {
+		err.Code = strings.TrimSpace(payload.Code)
+		err.Parameter = strings.TrimSpace(payload.Parameter)
+		err.Retryable = payload.Retryable
+		err.TraceID = strings.TrimSpace(payload.TraceID)
+		err.ExpectedHeartbeatID = strings.TrimSpace(payload.HeartbeatID)
+		if payload.RetryAfterSeconds > 0 {
+			err.RetryAfterSeconds = payload.RetryAfterSeconds
+			if err.RetryAfter == 0 {
+				err.RetryAfter = time.Duration(payload.RetryAfterSeconds) * time.Second
+			}
+		}
+		switch {
+		case payload.Error != nil:
+			err.Message = strings.TrimSpace(fmt.Sprint(payload.Error))
+		case payload.ErrorMsg != "":
+			err.Message = strings.TrimSpace(payload.ErrorMsg)
+		case payload.Message != "":
+			err.Message = strings.TrimSpace(payload.Message)
+		}
 	}
-	err.Message = strings.TrimSpace(string(body))
+	if err.Message == "" {
+		err.Message = strings.TrimSpace(string(body))
+	}
 	return err
+}
+
+func parseRetryAfter(value string, now time.Time) (time.Duration, int, bool) {
+	if secs, err := strconv.Atoi(value); err == nil && secs >= 0 {
+		return time.Duration(secs) * time.Second, secs, true
+	}
+	if t, err := http.ParseTime(value); err == nil {
+		d := t.Sub(now)
+		if d < 0 {
+			d = 0
+		}
+		return d, int((d + time.Second - 1) / time.Second), true
+	}
+	return 0, 0, false
 }

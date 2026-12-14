@@ -7,68 +7,304 @@ import (
 	"testing"
 )
 
-func TestGetTradesUsesDocumentedCoreParams(t *testing.T) {
-	takerOnly := true
+func TestDataV2AllCoreEndpoints(t *testing.T) {
+	t.Parallel()
+
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet || r.URL.Path != "/trades" {
+		if r.URL.Query().Has("offset") || r.URL.Query().Has("market") || r.URL.Query().Has("market_id") {
+			t.Fatalf("obsolete v1 query param sent on %s: %s", r.URL.Path, r.URL.RawQuery)
+		}
+		switch r.URL.Path {
+		case "/v2/status":
+			_, _ = w.Write([]byte(`{"data":{"age_seconds":2,"computed_at":"2026-12-07T00:00:00Z","ingestion":{"chain_id":137,"cursors":4,"lagging":[]},"serving":{"mechanisms":[]}}}`))
+		case "/v2/positions":
+			if r.URL.Query().Get("condition") != "0xc1" || r.URL.Query().Get("sort_by") != "AVG_PRICE" {
+				t.Fatalf("unexpected /v2/positions query: %s", r.URL.RawQuery)
+			}
+			_, _ = w.Write([]byte(`{"data":[{"proxy_wallet":"0xu","condition_id":"0xc1","token_id":"111","status":"OPEN","current_size":10,"avg_price":0.45,"event_title":"Next CEO?","group_item_title":"Alice","first_entry_at":1760000000,"last_event_at":1760001000,"redeemable":false,"mergeable":true}],"pagination":{"limit":50,"has_more":true,"next_cursor":"cur-2"}}`))
+		case "/v2/positions/snapshot":
+			if r.URL.Query().Get("user") != "0xu" || (r.URL.Query().Get("date") != "2026-12-03" && r.URL.Query().Get("cursor") != "snap-cur-2") {
+				t.Fatalf("unexpected /v2/positions/snapshot query: %s", r.URL.RawQuery)
+			}
+			_, _ = w.Write([]byte(`{"data":[{"asset":"111","avg_price":0.4,"condition_id":"0xc1","cost_basis":4.0,"module":1,"outcome":"Yes","price":0.6,"price_source":"mark","size":10,"value":6.0}],"pagination":{"limit":100,"has_more":false,"next_cursor":null},"summary":{"closed_block":80000000,"cost_basis":4.0,"cut":"2026-12-04T00:00:00Z","date":"2026-12-03","positions":1,"value":6.0,"value_by_source":{"basis":0,"mark":6.0,"settlement":0}}}`))
+		case "/v2/value":
+			_, _ = w.Write([]byte(`{"data":{"proxy_wallet":"0xu","value":123.45}}`))
+		case "/v2/trades":
+			_, _ = w.Write([]byte(`{"data":[{"proxy_wallet":"0xu","condition_id":"0xc1","token_id":"111","side":"BUY","size":5,"price":0.5,"timestamp":1760000000,"transaction_hash":"0xtx"}],"pagination":{"limit":20,"has_more":false,"next_cursor":null}}`))
+		case "/v2/activity":
+			_, _ = w.Write([]byte(`{"data":[{"proxy_wallet":"0xu","condition_id":"0xc1","token_id":"111","type":"REDEEM","size":10,"usdc_size":10,"timestamp":1760000000,"transaction_hash":"0xtx","is_combo":false}],"pagination":{"limit":20,"has_more":false,"next_cursor":null}}`))
+		case "/v2/holders":
+			if r.URL.Query().Get("include_pnl") != "true" {
+				t.Fatalf("expected include_pnl=true, got %s", r.URL.RawQuery)
+			}
+			_, _ = w.Write([]byte(`{"data":[{"token_id":"111","holders":[{"proxy_wallet":"0xh","token_id":"111","amount":500,"outcome_index":0,"avg_price":0.4,"realized_pnl":12.5}]}],"pagination":{"limit":20,"has_more":false,"next_cursor":null}}`))
+		case "/v2/oi":
+			_, _ = w.Write([]byte(`{"data":[{"condition_id":"0xc1","value":9999.5}]}`))
+		case "/v2/live-volume":
+			if got := r.URL.Query().Get("event_id"); got != "99" && got != "99,100" {
+				t.Fatalf("unexpected /v2/live-volume query: %s", r.URL.RawQuery)
+			}
+			_, _ = w.Write([]byte(`{"data":{"taker_volume_total":5000,"conditions":[{"condition_id":"0xc1","taker_volume":5000}]}}`))
+		case "/v2/approvals":
+			_, _ = w.Write([]byte(`{"data":{"address":"0xu","chain_id":137,"checked_at":"2026-12-07T00:00:00Z","contracts":[{"id":"pusd-ex3","feature":"v2_trading","standard":"ERC20","token":"0xpusd","spender":"0xex3","approved":true}]}}`))
+		case "/v2/resolutions":
+			_, _ = w.Write([]byte(`{"data":[{"condition_id":"0xc1","question_id":"0xq1","status":"active","new_version_q":true,"payouts":[1,0],"extended_review":false,"was_disputed":true,"last_update_timestamp":"2026-12-07T00:00:00Z","transaction_hash":"0xtx","log_index":"4","expected_settlement_time":"2026-12-08T00:00:00Z","settlement_time_basis":"proposal_expiration","uma":{"cycle":1,"state":"proposed","requested_at":"2026-12-06T00:00:00Z","proposal_count":1,"dispute_count":0}}]}`))
+		case "/v2/tokens":
+			_, _ = w.Write([]byte(`{"data":[{"token_id":"111","condition_id":"0xc1","module":"binary","outcome":"Yes","outcome_index":0,"resolved":false}]}`))
+		case "/v2/prices-history":
+			if r.URL.Query().Get("bucket_seconds") != "60" && r.URL.Query().Get("as_of") != "1760000000" {
+				t.Fatalf("unexpected /v2/prices-history query: %s", r.URL.RawQuery)
+			}
+			_, _ = w.Write([]byte(`{"data":[{"price":0.52,"resolution_seconds":60,"timestamp":1760000000}],"pagination":{"limit":100,"has_more":false,"next_cursor":null}}`))
+		case "/v2/user-pnl":
+			_, _ = w.Write([]byte(`{"data":{"proxy_wallet":"0xu","interval":"1m","fidelity":"1d","source_fidelity":"1d","points":[{"timestamp":1760000000,"source_block":80000000,"trade_count":5,"volume":100,"volume_usdc":50,"realized_pnl":10,"realized_market_pnl":10,"realized_combo_pnl":0,"realized_lp_pnl":0}]}}`))
+		case "/v2/user-stats":
+			if r.URL.Query().Get("user") == "0xmissing" {
+				_, _ = w.Write([]byte(`{"data":null}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"data":{"proxy_wallet":"0xu","trades":42,"views":10,"biggest_win":250.5,"all_time_pnl":{"timestamp":1760000000,"source_block":80000000,"trade_count":42,"volume":1000,"volume_usdc":500,"realized_pnl":100,"realized_market_pnl":100,"realized_combo_pnl":0,"realized_lp_pnl":0}}}`))
+		case "/v2/user-volume":
+			_, _ = w.Write([]byte(`{"data":{"trade_count":12,"volume":200,"volume_usdc":100}}`))
+		case "/v2/leaderboard":
+			if r.URL.Query().Get("user") != "" {
+				_, _ = w.Write([]byte(`{"data":{"user_id":"0xu","user_name":"alice","pnl":100,"volume":500,"rank_pnl":7,"rank_volume":12}}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"data":[{"rank":1,"user_id":"0xu","user_name":"alice","pnl":100,"volume":500}],"pagination":{"limit":10,"has_more":false,"next_cursor":null}}`))
+		case "/v2/biggest-winners":
+			_, _ = w.Write([]byte(`{"data":[{"win_rank":1,"user_id":"0xu","condition_id":"0xc1","position_id":"111","event_id":99,"pnl":5000,"resolved_at":1760000000}],"pagination":{"limit":10,"has_more":false,"next_cursor":null}}`))
+		case "/v2/builders/leaderboard":
+			_, _ = w.Write([]byte(`{"data":[{"rank":1,"builder_name":"acme","builder_code":"0x01","volume":9000,"active_users":120}],"pagination":{"limit":10,"has_more":false,"next_cursor":null}}`))
+		case "/v2/builders/volume":
+			_, _ = w.Write([]byte(`{"data":[{"date":"2026-12-01","rank":1,"builder_name":"acme","builder_code":"0x01","volume":1000,"active_users":50}]}`))
+		default:
 			t.Fatalf("unexpected request: %s %s", r.Method, r.URL.String())
 		}
-		q := r.URL.Query()
-		if q.Get("user") != "0xuser" ||
-			q.Get("market") != "0xmarket-a,0xmarket-b" ||
-			q.Get("eventId") != "101,202" ||
-			q.Get("limit") != "50" ||
-			q.Get("offset") != "10" ||
-			q.Get("takerOnly") != "true" ||
-			q.Get("side") != "BUY" ||
-			q.Get("filterType") != "CASH" ||
-			q.Get("filterAmount") != "100" {
-			t.Fatalf("trade query = %s", r.URL.RawQuery)
-		}
-
-		_, _ = w.Write([]byte(`[{
-			"proxyWallet":"0xproxy",
-			"user":"0xuser",
-			"name":"Alice",
-			"pseudonym":"alice",
-			"bio":"bio",
-			"profileImage":"https://example.com/p.png",
-			"profileImageOptimized":"https://example.com/op.png",
-			"side":"BUY",
-			"asset":"123",
-			"conditionId":"0xmarket-a",
-			"size":10,
-			"price":0.42,
-			"timestamp":1714564800,
-			"title":"Q",
-			"slug":"q",
-			"eventSlug":"e",
-			"outcome":"Yes",
-			"outcomeIndex":0,
-			"transactionHash":"0xtx"
-		}]`))
 	}))
 	defer srv.Close()
 
 	client := New(Config{Host: srv.URL})
-	trades, err := client.GetTrades(context.Background(), TradeParams{
-		User:         "0xuser",
-		Markets:      []string{"0xmarket-a", "0xmarket-b"},
-		EventIDs:     []int{101, 202},
-		Limit:        50,
-		Offset:       10,
-		TakerOnly:    &takerOnly,
-		Side:         SideBuy,
-		FilterType:   "CASH",
-		FilterAmount: "100",
-	})
-	if err != nil {
-		t.Fatal(err)
+	ctx := context.Background()
+
+	var status ServiceStatus
+	if err := client.GetStatus(ctx, &status); err != nil || status.Ingestion.ChainID != 137 {
+		t.Fatalf("GetStatus = %+v, err=%v", status, err)
 	}
-	if len(trades) != 1 {
-		t.Fatalf("len(trades) = %d, want 1", len(trades))
+
+	// Local validation: sort_by=AVG_PRICE rejected for user-scoped CLOSED and any REDEEMABLE_LOST,
+	// but allowed for market-anchored CLOSED (user=="").
+	if _, err := client.GetPositions(ctx, PositionParams{User: "0xu", Status: PositionStatusClosed, SortBy: "AVG_PRICE"}); err == nil {
+		t.Fatal("expected error for sort_by=AVG_PRICE with user-scoped status=CLOSED")
 	}
-	if trades[0].Name != "Alice" || trades[0].ProfileImageOptimized == "" || len(trades[0].Raw) == 0 {
-		t.Fatalf("unexpected trade: %+v", trades[0])
+	if _, err := client.GetPositions(ctx, PositionParams{Status: PositionStatusRedeemableLost, SortBy: "AVG_PRICE"}); err == nil {
+		t.Fatal("expected error for sort_by=AVG_PRICE with status=REDEEMABLE_LOST")
+	}
+	if _, err := client.GetPositions(ctx, PositionParams{Conditions: []string{"0xc1"}, Status: PositionStatusClosed, SortBy: "AVG_PRICE"}); err != nil {
+		t.Fatalf("expected market-anchored CLOSED + AVG_PRICE to succeed, got %v", err)
+	}
+
+	posPage, err := client.GetPositions(ctx, PositionParams{User: "0xu", Status: PositionStatusOpen, Conditions: []string{"0xc1"}, SortBy: "AVG_PRICE"})
+	if err != nil || len(posPage.Data) != 1 || posPage.Data[0].EventTitle != "Next CEO?" || posPage.Data[0].GroupItemTitle != "Alice" || posPage.Pagination.NextCursor == nil || *posPage.Pagination.NextCursor != "cur-2" {
+		t.Fatalf("GetPositions = %+v, err=%v", posPage, err)
+	}
+
+	if _, err := client.GetPositionsSnapshot(ctx, PositionsSnapshotParams{User: "0xu"}); err == nil {
+		t.Fatal("expected error when both date and cursor are empty")
+	}
+	snapPage, err := client.GetPositionsSnapshot(ctx, PositionsSnapshotParams{User: "0xu", Date: "2026-12-03"})
+	if err != nil || len(snapPage.Data) != 1 || snapPage.Summary == nil || snapPage.Summary.Value != 6.0 {
+		t.Fatalf("GetPositionsSnapshot = %+v, err=%v", snapPage, err)
+	}
+	if _, err := client.GetPositionsSnapshot(ctx, PositionsSnapshotParams{User: "0xu", Cursor: "snap-cur-2"}); err != nil {
+		t.Fatalf("GetPositionsSnapshot(cursor-only) err = %v", err)
+	}
+
+	var val PortfolioValue
+	if err := client.GetValue(ctx, "0xu", []string{"0xc1"}, &val); err != nil || val.Value != 123.45 {
+		t.Fatalf("GetValue = %+v, err=%v", val, err)
+	}
+
+	trades, err := client.GetTrades(ctx, TradeParams{User: "0xu"})
+	if err != nil || len(trades.Data) != 1 {
+		t.Fatalf("GetTrades = %+v, err=%v", trades, err)
+	}
+
+	activity, err := client.GetActivity(ctx, ActivityParams{User: "0xu"})
+	if err != nil || len(activity.Data) != 1 || activity.Data[0].Type != "REDEEM" {
+		t.Fatalf("GetActivity = %+v, err=%v", activity, err)
+	}
+
+	yes := true
+	holders, err := client.GetHolders(ctx, HoldersParams{Conditions: []string{"0xc1"}, IncludePnL: &yes})
+	if err != nil || len(holders.Data) != 1 || holders.Data[0].Holders[0].RealizedPnL == nil || *holders.Data[0].Holders[0].RealizedPnL != 12.5 {
+		t.Fatalf("GetHolders = %+v, err=%v", holders, err)
+	}
+
+	ois, err := client.GetOpenInterest(ctx, []string{"0xc1"})
+	if err != nil || len(ois) != 1 || ois[0].Value != 9999.5 {
+		t.Fatalf("GetOpenInterest = %+v, err=%v", ois, err)
+	}
+
+	var lv LiveVolume
+	if err := client.GetLiveVolume(ctx, 99, &lv); err != nil || lv.TakerVolumeTotal != 5000 {
+		t.Fatalf("GetLiveVolume = %+v, err=%v", lv, err)
+	}
+	if err := client.GetLiveVolumes(ctx, []int{99, 100}, &lv); err != nil || lv.TakerVolumeTotal != 5000 {
+		t.Fatalf("GetLiveVolumes = %+v, err=%v", lv, err)
+	}
+	if err := client.GetLiveVolumes(ctx, make([]int, MaxConditionsPerQuery+1), &lv); err == nil {
+		t.Fatal("expected error when GetLiveVolumes exceeds 20 event_ids")
+	}
+
+	var appr Approvals
+	if err := client.GetApprovals(ctx, "0xu", &appr); err != nil || len(appr.Contracts) != 1 || !appr.Contracts[0].Approved {
+		t.Fatalf("GetApprovals = %+v, err=%v", appr, err)
+	}
+
+	if _, err := client.GetResolutions(ctx, ResolutionsParams{EventIDs: make([]int, MaxConditionsPerQuery+1)}); err == nil {
+		t.Fatal("expected error when GetResolutions exceeds 20 event_ids")
+	}
+	if _, err := client.GetResolutions(ctx, ResolutionsParams{EventIDs: []int{0}}); err == nil {
+		t.Fatal("expected error for non-positive event_id")
+	}
+	if _, err := client.GetResolutions(ctx, ResolutionsParams{QuestionIDs: []string{"0xq1", "0xq2"}}); err == nil {
+		t.Fatal("expected error for multiple question_ids")
+	}
+	resolutions, err := client.GetResolutions(ctx, ResolutionsParams{Conditions: []string{"0xc1"}})
+	if err != nil || len(resolutions) != 1 || resolutions[0].UMA == nil || resolutions[0].UMA.State != "proposed" || resolutions[0].ExpectedSettlementTime == nil || len(resolutions[0].Payouts) != 2 || resolutions[0].Payouts[0] != 1 {
+		t.Fatalf("GetResolutions = %+v, err=%v", resolutions, err)
+	}
+
+	// Local validation: /v2/tokens single selector
+	if _, err := client.GetTokens(ctx, TokensParams{TokenIDs: []string{"111"}, Conditions: []string{"0xc1"}}); err == nil {
+		t.Fatal("expected error when both token_id and condition are set on /v2/tokens")
+	}
+	tokens, err := client.GetTokens(ctx, TokensParams{TokenIDs: []string{"111"}})
+	if err != nil || len(tokens) != 1 || tokens[0].Module != TokenModuleBinary {
+		t.Fatalf("GetTokens = %+v, err=%v", tokens, err)
+	}
+
+	if _, err := client.GetPricesHistory(ctx, PriceHistoryParams{TokenID: "111", BucketSeconds: 60, AsOf: 1760000000}); err == nil {
+		t.Fatal("expected error when combining as_of with bucket_seconds")
+	}
+	hist, err := client.GetPricesHistory(ctx, PriceHistoryParams{TokenID: "111", Interval: "1d", BucketSeconds: 60})
+	if err != nil || len(hist.Data) != 1 || hist.Data[0].Price != 0.52 {
+		t.Fatalf("GetPricesHistory = %+v, err=%v", hist, err)
+	}
+	if _, err := client.GetPricesHistory(ctx, PriceHistoryParams{TokenID: "111", AsOf: 1760000000}); err != nil {
+		t.Fatalf("GetPricesHistory(as_of) = %v", err)
+	}
+
+	var pnl UserPnlSeries
+	if err := client.GetUserPnL(ctx, UserPnlParams{User: "0xu", Interval: "1m"}, &pnl); err != nil || len(pnl.Points) != 1 {
+		t.Fatalf("GetUserPnL = %+v, err=%v", pnl, err)
+	}
+
+	stats, err := client.GetUserStats(ctx, "0xu")
+	if err != nil || stats == nil || stats.Trades != 42 || stats.AllTimePnL == nil {
+		t.Fatalf("GetUserStats = %+v, err=%v", stats, err)
+	}
+	missingStats, err := client.GetUserStats(ctx, "0xmissing")
+	if err != nil || missingStats != nil {
+		t.Fatalf("GetUserStats(missing) = %+v, err=%v", missingStats, err)
+	}
+
+	var uvol UserVolume
+	if err := client.GetUserVolume(ctx, UserVolumeParams{User: "0xu"}, &uvol); err != nil || uvol.VolumeUSDC != 100 {
+		t.Fatalf("GetUserVolume = %+v, err=%v", uvol, err)
+	}
+
+	lb, err := client.GetLeaderboard(ctx, LeaderboardParams{TimePeriod: TimePeriodAll})
+	if err != nil || len(lb.Data) != 1 || lb.Data[0].Rank != 1 {
+		t.Fatalf("GetLeaderboard = %+v, err=%v", lb, err)
+	}
+	ulb, err := client.GetUserLeaderboardRank(ctx, UserLeaderboardParams{User: "0xu"})
+	if err != nil || ulb == nil || ulb.RankPnL == nil || *ulb.RankPnL != 7 {
+		t.Fatalf("GetUserLeaderboardRank = %+v, err=%v", ulb, err)
+	}
+
+	winners, err := client.GetBiggestWinners(ctx, BiggestWinnersParams{TimePeriod: TimePeriodAll})
+	if err != nil || len(winners.Data) != 1 || winners.Data[0].WinRank != 1 {
+		t.Fatalf("GetBiggestWinners = %+v, err=%v", winners, err)
+	}
+
+	blb, err := client.GetBuilderLeaderboard(ctx, BuilderLeaderboardParams{TimePeriod: TimePeriodAll})
+	if err != nil || len(blb.Data) != 1 || blb.Data[0].BuilderCode != "0x01" {
+		t.Fatalf("GetBuilderLeaderboard = %+v, err=%v", blb, err)
+	}
+
+	if _, err := client.GetBuilderVolume(ctx, BuilderVolumeParams{Interval: "1d"}); err == nil {
+		t.Fatal("expected error for invalid builders volume interval \"1d\"")
+	}
+	bvol, err := client.GetBuilderVolume(ctx, BuilderVolumeParams{Interval: TimePeriodDay})
+	if err != nil || len(bvol) != 1 || bvol[0].Volume != 1000 {
+		t.Fatalf("GetBuilderVolume = %+v, err=%v", bvol, err)
+	}
+
+	// Wave 4 Data API v2 parameter invariant checks
+	if _, err := client.GetPositions(ctx, PositionParams{}); err == nil {
+		t.Fatal("expected error when both user and conditions are empty on GetPositions")
+	}
+	if _, err := client.GetPositions(ctx, PositionParams{Conditions: []string{"0xc1", "0xc2"}}); err == nil {
+		t.Fatal("expected error for market-anchored GetPositions with >1 condition")
+	}
+	if _, err := client.GetPositions(ctx, PositionParams{User: "0xu", Conditions: []string{"0xc1"}, EventIDs: []int{1}}); err == nil {
+		t.Fatal("expected error combining condition and event_id on GetPositions")
+	}
+	if _, err := client.GetPositions(ctx, PositionParams{User: "0xu", EventIDs: []int{-1}}); err == nil {
+		t.Fatal("expected error for negative event_id on GetPositions")
+	}
+	if _, err := client.GetHolders(ctx, HoldersParams{Conditions: []string{"0xc1", "0xc2"}, IncludePnL: &yes}); err == nil {
+		t.Fatal("expected error for include_pnl=true with >1 condition on GetHolders")
+	}
+	if _, err := client.GetHolders(ctx, HoldersParams{Conditions: []string{"0xc1"}, IncludePnL: &yes, Limit: 101}); err == nil {
+		t.Fatal("expected error for include_pnl=true with limit > 100 on GetHolders")
+	}
+	if _, err := client.GetTrades(ctx, TradeParams{Conditions: []string{"0xc1"}, EventIDs: []int{1}}); err == nil {
+		t.Fatal("expected error combining condition and event_id on GetTrades")
+	}
+	if _, err := client.GetActivity(ctx, ActivityParams{User: "0xu", EventIDs: []int{0}}); err == nil {
+		t.Fatal("expected error for non-positive event_id on GetActivity")
+	}
+
+	// Wave 4.1 Data API v2 polish: whitespace-only selector rejection, prices-history bounds, page limits, combo window
+	if _, err := client.GetPositions(ctx, PositionParams{Conditions: []string{"   "}}); err == nil {
+		t.Fatal("expected error for whitespace-only Conditions on GetPositions")
+	}
+	if _, err := client.GetHolders(ctx, HoldersParams{Conditions: []string{"  "}}); err == nil {
+		t.Fatal("expected error for whitespace-only Conditions on GetHolders")
+	}
+	if _, err := client.GetTokens(ctx, TokensParams{TokenIDs: []string{"  "}}); err == nil {
+		t.Fatal("expected error for whitespace-only TokenIDs on GetTokens")
+	}
+	if _, err := client.GetResolutions(ctx, ResolutionsParams{Conditions: []string{"  "}}); err == nil {
+		t.Fatal("expected error for whitespace-only Conditions on GetResolutions")
+	}
+	if _, err := client.GetPricesHistory(ctx, PriceHistoryParams{TokenID: "111"}); err == nil {
+		t.Fatal("expected error for GetPricesHistory with no window/interval/as_of/cursor")
+	}
+	if _, err := client.GetPricesHistory(ctx, PriceHistoryParams{TokenID: "111", Start: -1}); err == nil {
+		t.Fatal("expected error for negative Start on GetPricesHistory")
+	}
+	if _, err := client.GetPricesHistory(ctx, PriceHistoryParams{TokenID: "111", End: 100}); err == nil {
+		t.Fatal("expected error for End without Start on GetPricesHistory")
+	}
+	if _, err := client.GetPricesHistory(ctx, PriceHistoryParams{TokenID: "111", Start: 200, End: 100}); err == nil {
+		t.Fatal("expected error for End <= Start on GetPricesHistory")
+	}
+	if _, err := client.GetTrades(ctx, TradeParams{Limit: 1001}); err == nil {
+		t.Fatal("expected error for limit > 1000 on GetTrades")
+	}
+	if _, err := client.GetLeaderboard(ctx, LeaderboardParams{Limit: -1}); err == nil {
+		t.Fatal("expected error for negative limit on GetLeaderboard")
+	}
+	after, before := int64(200), int64(100)
+	if _, err := client.GetComboPositions(ctx, ComboPositionParams{User: "0xu", UpdatedAfter: &after, UpdatedBefore: &before}); err == nil {
+		t.Fatal("expected error for inverted UpdatedAfter/UpdatedBefore on GetComboPositions")
+	}
+	neg := int64(-5)
+	if _, err := client.GetComboPositions(ctx, ComboPositionParams{User: "0xu", UpdatedAfter: &neg}); err == nil {
+		t.Fatal("expected error for negative UpdatedAfter on GetComboPositions")
 	}
 }

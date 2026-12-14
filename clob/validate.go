@@ -25,6 +25,11 @@ func validatePriceTicks(price, tickSize string) error {
 	if t.Sign() <= 0 {
 		return fmt.Errorf("polymarket: tickSize must be positive, got %q", tickSize)
 	}
+	one := big.NewRat(1, 1)
+	maxPrice := new(big.Rat).Sub(one, t)
+	if p.Cmp(t) < 0 || p.Cmp(maxPrice) > 0 {
+		return fmt.Errorf("polymarket: price %q must be between %s and %s for tick size %q", price, t.FloatString(4), maxPrice.FloatString(4), tickSize)
+	}
 	if !isExactMultiple(p, t) {
 		return fmt.Errorf("polymarket: price %q is not aligned to tick size %q", price, tickSize)
 	}

@@ -1,10 +1,9 @@
 # clob Package
 
-Go client for Polymarket CLOB v2 API.
+Go client for Polymarket CLOB v2 & Protocol V2 API.
 
-**Default Host:** `https://clob.polymarket.com`  
-**Methods:** 65+  
-**Auth:** Depends on endpoint (0, 1, or 2)
+**Default Host:** `https://clob.polymarket.com` (Staging: `clob.StagingHost`)  
+**Auth:** Depends on endpoint (`AuthNone`, `AuthL1`, `AuthL2`, or Readonly API key)
 
 ## Market Data (AuthNone)
 
@@ -13,73 +12,76 @@ Go client for Polymarket CLOB v2 API.
 | `GetOk` | Health check (`GET /ok`) |
 | `GetVersion` | API version (`GET /version`) |
 | `GetServerTime` | Server timestamp (`GET /time`) |
-| `GetMarkets` | Paginated markets (`GET /markets`) |
+| `GetGeoblock` | Geographic restriction status (`GET /api/geoblock`) |
 | `GetSimplifiedMarkets` | Simplified market list (`GET /simplified-markets`) |
-| `GetClobMarketInfo` | Single market details (`GET /clob-markets/:id`) |
+| `GetSamplingMarkets` / `GetSamplingSimplifiedMarkets` | Sampled markets |
+| `GetClobMarketInfo` | Single market details (`GET /clob-markets/:id`, incl. `Version`, `NegRisk *bool`, `AcceptingOrders`) |
 | `GetMarketByToken` | Market by token ID (`GET /markets-by-token/:id`) |
-| `GetOrderBook` | Order book for a token (`GET /book`) |
-| `GetOrderBooks` | Batch order books (`POST /books`) |
+| `GetOrderBook` | Order book for a token (`GET /book` — use `BestBid()` / `BestAsk()`) |
+| `GetOrderBooks` / `GetOrderBooksByQuery` | Batch order books (`POST /books` / `GET /books`) |
 | `GetMidpoint` | Midpoint price (`GET /midpoint`) |
-| `GetMidpoints` | Batch midpoints (`POST /midpoints`) |
+| `GetMidpoints` / `GetMidpointsByQuery` | Batch midpoints (`POST /midpoints` / `GET /midpoints`) |
 | `GetPrice` | Price by side (`GET /price`) |
-| `GetPrices` | Batch prices (`POST /prices`) |
-| `GetSpread` | Bid-ask spread (`GET /spread`) |
-| `GetSpreads` | Batch spreads (`POST /spreads`) |
+| `GetPrices` / `GetPricesByQuery` | Batch prices (`POST /prices` / `GET /prices`) |
+| `GetSpread` / `GetSpreads` | Bid-ask spread (`GET /spread`, `POST /spreads`) |
 | `GetLastTradePrice` | Last trade (`GET /last-trade-price`) |
-| `GetLastTradesPrices` | Batch last trades (`POST /last-trades-prices`) |
-| `GetTickSize` | Tick size (`GET /tick-size`) |
-| `GetNegRisk` | Neg-risk flag (`GET /neg-risk`) |
-| `GetFeeRate` | Fee rate (`GET /fee-rate`) |
+| `GetLastTradesPrices` / `GetLastTradesPricesByQuery` | Batch last trades (`POST` / `GET` max 500) |
+| `GetTickSize` / `GetTickSizeByTokenID` | Tick size (`GET /tick-size`, `/tick-size/:id`) |
+| `GetNegRisk` / `GetNegRiskByTokenID` | Neg-risk flag (`GET /neg-risk`, `/neg-risk/:id`) |
+| `GetFeeRate` / `GetFeeRateByTokenID` | Fee rate (`GET /fee-rate`, `/fee-rate/:id`) |
+| `GetBatchPricesHistory` | Batch historical prices (`POST /batch-prices-history`) |
+| `GetMarketTradesEvents` / `GetMarketsLiveActivity` | Live market activity snapshot (`GET /markets/live-activity/:id` / `POST /markets/live-activity`) |
 
-## Auth & Keys
+## Auth, Keys & Session Signers
 
 | Method | Auth | Description |
 |---|---|---|
-| `CreateAPIKey` | L1 | Create new API key |
-| `DeriveAPIKey` | L1 | Derive existing API key |
-| `GetAPIKeys` | L2 | List all API keys |
-| `DeleteAPIKey` | L2 | Delete current API key |
-| `GetClosedOnlyMode` | L2 | Check ban status |
+| `CreateAPIKey` / `DeriveAPIKey` | L1 | Create or derive API credentials |
+| `GetAPIKeys` / `DeleteAPIKey` | L2 | List or revoke the current API key |
+| `CreateReadonlyAPIKey` / `GetReadonlyAPIKeys` / `DeleteReadonlyAPIKey` | L2 | Manage read-only API keys |
+| `GetClosedOnlyMode` | L2 | Check ban / closed-only status |
+| `GetRateLimitTier` | L2 | Inspect current rate-limit tier (`GET /v1/user/rate-limit-tier`) |
+| `GetSessionSigners` | L2 | List authorized deposit-wallet session signers (`GET /v1/user/session-signers`) |
+| `AuthorizeSessionSigner` / `RevokeSessionSigner` | Relayer | Authorize or revoke deposit-wallet session signers |
 
 ## Orders & Trading (AuthL2)
 
 | Method | Description |
 |---|---|
-| `PostOrder` | Place single order (`POST /order`) |
-| `PostOrders` | Place batch orders (`POST /orders`) |
+| `PostOrder` | Place single order (`POST /order`, supports independent `PostOnly` and `DeferExec`) |
+| `PostOrders` | Place batch orders (`POST /orders`, 1..15 orders, per-order JSON flags) |
 | `CancelOrder` | Cancel by ID (`DELETE /order`) |
-| `CancelOrders` | Cancel multiple (`DELETE /orders`) |
-| `CancelAll` | Cancel all (`DELETE /cancel-all`) |
+| `CancelOrders` | Cancel multiple (`DELETE /orders`, 1..1000 IDs) |
+| `CancelAll` | Cancel all orders for the current API key (`DELETE /cancel-all`) |
 | `CancelMarketOrders` | Cancel by market (`DELETE /cancel-market-orders`) |
-| `GetOrder` | Get order by ID |
-| `GetOpenOrders` | List open orders |
-| `GetPreMigrationOrders` | Pre-migration orders |
-| `GetTrades` | User trade history |
-| `IsOrderScoring` | Check order scoring |
-| `AreOrdersScoring` | Batch scoring check |
-| `SendHeartbeat` | Send heartbeat (`POST /heartbeats`) |
+| `CancelWalletOrders` | Cancel deposit-wallet orders across API/session keys (`DELETE /cancel-wallet-orders`, 1..1000 IDs) |
+| `GetOrder` | Get order by ID (`GET /data/order/:id`) |
+| `GetOpenOrders` / `GetOpenOrdersPage` | Current page of open orders (`GET /data/orders`; `asset_id` requires `market`) |
+| `GetWalletOpenOrders` | Deposit-wallet open orders across API/session keys (`GET /data/wallet-open-orders`) |
+| `GetTrades` | User trade history (`GET /data/trades`) |
+| `IsOrderScoring` | Check order scoring (`GET /order-scoring`) |
+| `AreOrdersScoring` / `AreOrdersScoringByQuery` | Batch scoring check (`POST` / `GET /orders-scoring`) |
+| `GetBalanceAllowance` / `UpdateBalanceAllowance` | Query or refresh (`GET /balance-allowance/update`) balance/allowance (`COLLATERAL`, `CONDITIONAL`, `CONDITIONAL-V2`) |
+| `SendHeartbeat` | Send rotating heartbeat (`POST /v1/heartbeats`) |
+| `GetNotifications` / `DropNotifications` | Fetch or drop notifications (`Notification.DecodePayload()` supports typed `NotificationType` 1..11) |
 
-## RFQ (AuthL2)
+## Protocol V2, Deposit Wallets & CTF Helpers
 
-| Method | Description |
-|---|---|
-| `CreateRFQRequest` | Create RFQ |
-| `CancelRFQRequest` | Cancel RFQ request |
-| `GetRFQRequests` | List RFQs |
-| `CreateRFQQuote` | Create RFQ quote |
-| `CancelRFQQuote` | Cancel RFQ quote |
-| `GetRFQuoterQuotes` | Quoter's quotes |
-| `GetRFQRequesterQuotes` | Requester's quotes |
-| `GetRFQBestQuote` | Best quote |
-| `AcceptRFQRequest` | Accept RFQ |
-| `ApproveRFQQuote` | Approve quote |
+- **Protocol V2 Exchange V3 signing**: pass `WithSignOrderProtocolV2(true)` (domain version `"3"`) and optionally `WithSignOrderSessionSigner(true)` (ERC-6492 wrapper) to `SignOrder`, or configure `WithOrderBuilderSessionSigner(true)` / `CreateOrderOptions{ProtocolV2: true}` on `OrderBuilder`.
+- **Deposit Wallet derivation & session-signer batches**: `DeriveDepositWalletAddress` defaults to ERC-1967 Beacon derivation (`DeriveBeaconDepositWalletAddress`); use `DeriveUupsDepositWalletAddress` for legacy UUPS wallets or `ResolveDepositWalletAddress` to auto-detect on-chain via factory `beacon()`. Set `SessionSigner: true` on `DepositWalletBatchArgs` / `DepositWalletCTFArgs` for ERC-6492-wrapped `WALLET` batches.
+- **Protocol V2 position ops**: `NormalizeV2ConditionID`, `BuildV2SplitPositionTx`, `BuildV2MergePositionsTx`, `BuildV2RedeemPositionTx`, RPC/Relayer/DepositWallet wrappers, `V2PositionBalance`, `V2GetPayout`.
+- **Protocol V2 NegRisk Router ops**: `NormalizeV2NegRiskEventID`, `ParseV2NegRiskConditionID`, `BuildV2ConvertTx` / `V2Convert*`, `BuildV2HorizontalSplitTx` / `V2HorizontalSplit*`, and `BuildV2HorizontalMergeTx` / `V2HorizontalMerge*` (direct RPC, SAFE/PROXY Relayer, and Deposit Wallet).
+- **Legacy v1 CTF helpers**: `SplitPosition*`, `MergePositions*`, `RedeemPositions*`, `RedeemNegRisk*`, `ConvertPositions*`.
+- **Combinatorial RFQ**: use the dedicated `combo` and `combo/ws` packages (legacy single-market `/rfq/*` endpoints have been removed).
 
-## Builder API (AuthL2)
+## Builder & Rewards API (AuthL2 + Public)
 
-| Method | Description |
-|---|---|
-| `CreateBuilderAPIKey` | Create builder key |
-| `GetBuilderAPIKeys` | List builder keys |
-| `RevokeBuilderAPIKey` | Revoke builder key |
-| `GetBuilderTrades` | Builder trade history |
-| `GetBuilderFeeRate` | Builder fee rate (public) |
+| Method | Auth | Description |
+|---|---|---|
+| `CreateBuilderAPIKey` / `GetBuilderAPIKeys` / `RevokeBuilderAPIKey` | L2 | Manage builder API keys |
+| `GetBuilderTrades` | None | Builder trade history |
+| `GetBuilderFees` | None | Builder fee summary by code (`GET /fees/builder-fees/{builderCode}`) |
+| `GetCurrentRebates` | None | Current maker rebate rates |
+| `GetEarningsForUserForDay` / `GetTotalEarningsForUserForDay` | L2 | User daily earnings (incl. `native_earnings` & `sponsored_earnings`) |
+| `GetRewardPercentages` / `GetUserEarningsAndMarketsConfig` | L2 | Reward percentages & markets |
+| `GetCurrentRewards` / `GetRewardsMarketsMulti` / `GetRewardsForMarket` | None | Public active reward campaigns |

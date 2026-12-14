@@ -415,8 +415,8 @@ func TestSubscribeOrderBookSendsDynamicSubscribeUpdate(t *testing.T) {
 	if got := update["operation"]; got != "subscribe" {
 		t.Fatalf("operation = %v, want subscribe", got)
 	}
-	if got := update["initial_dump"]; got != true {
-		t.Fatalf("dynamic orderbook initial_dump = %v, want true", got)
+	if _, ok := update["initial_dump"]; ok {
+		t.Fatalf("dynamic orderbook update should omit initial_dump: %#v", update)
 	}
 	if _, ok := update["type"]; ok {
 		t.Fatalf("dynamic subscribe update should omit type: %#v", update)
@@ -456,8 +456,8 @@ func TestSubscribeOrderBookCanDisableInitialDump(t *testing.T) {
 	assertFrameAssets(t, initial, []string{"asset-a"})
 
 	update := receiveMarketFrame(t, ctx, gotFrame)
-	if got, ok := update["initial_dump"]; !ok || got != false {
-		t.Fatalf("dynamic initial_dump = %v, present = %v, want explicit false", got, ok)
+	if _, ok := update["initial_dump"]; ok {
+		t.Fatalf("dynamic subscribe update should omit initial_dump: %#v", update)
 	}
 	assertFrameAssets(t, update, []string{"asset-b"})
 }
@@ -983,19 +983,12 @@ func TestMarketHelperOwnershipKeepsAssetSubscribedUntilLastRef(t *testing.T) {
 	if err := client.SubscribeOrderBook(ctx, []string{"asset-a"}); err != nil {
 		t.Fatal(err)
 	}
-	orderbookSubscribe := receiveMarketFrame(t, ctx, gotFrame)
-	if got := orderbookSubscribe["operation"]; got != "subscribe" {
-		t.Fatalf("operation = %v, want subscribe", got)
-	}
-	if got := orderbookSubscribe["initial_dump"]; got != true {
-		t.Fatalf("orderbook upgrade initial_dump = %v, want true", got)
-	}
-	assertFrameAssets(t, orderbookSubscribe, []string{"asset-a"})
+	assertNoMarketFrame(t, gotFrame, 100*time.Millisecond)
 
 	if err := client.UnsubscribeOrderBook(ctx, []string{"asset-a"}); err != nil {
 		t.Fatal(err)
 	}
-	assertNoMarketFrame(t, gotFrame, 150*time.Millisecond)
+	assertNoMarketFrame(t, gotFrame, 100*time.Millisecond)
 
 	if err := client.UnsubscribePrices(ctx, []string{"asset-a"}); err != nil {
 		t.Fatal(err)
@@ -1099,7 +1092,14 @@ func TestCustomHelperUnsubscribeKeepsNormalAssetSubscription(t *testing.T) {
 	if err := client.UnsubscribeBestBidAsk(ctx, []string{"asset-a"}); err != nil {
 		t.Fatal(err)
 	}
-	assertNoMarketFrame(t, gotFrame, 150*time.Millisecond)
+	disableCustom := receiveMarketFrame(t, ctx, gotFrame)
+	if got := disableCustom["operation"]; got != "subscribe" {
+		t.Fatalf("operation = %v, want subscribe", got)
+	}
+	if got, ok := disableCustom["custom_feature_enabled"]; !ok || got != false {
+		t.Fatalf("custom_feature_enabled = (%v, %v), want (false, true)", got, ok)
+	}
+	assertFrameAssets(t, disableCustom, []string{"asset-a"})
 
 	if err := client.UnsubscribePrices(ctx, []string{"asset-a"}); err != nil {
 		t.Fatal(err)
@@ -1107,6 +1107,9 @@ func TestCustomHelperUnsubscribeKeepsNormalAssetSubscription(t *testing.T) {
 	unsubscribe := receiveMarketFrame(t, ctx, gotFrame)
 	if got := unsubscribe["operation"]; got != "unsubscribe" {
 		t.Fatalf("operation = %v, want unsubscribe", got)
+	}
+	if _, ok := unsubscribe["custom_feature_enabled"]; ok {
+		t.Fatalf("unsubscribe frame should omit custom_feature_enabled: %#v", unsubscribe)
 	}
 	assertFrameAssets(t, unsubscribe, []string{"asset-a"})
 }
@@ -1618,11 +1621,124 @@ func TestDecodeOrderPreservesDocumentedUserFields(t *testing.T) {
 	if got.OriginalSize != clob.Float64(10) || got.SizeMatched != clob.Float64(2.5) {
 		t.Fatalf("sizes = %v/%v, want 10/2.5", got.OriginalSize, got.SizeMatched)
 	}
-	if len(got.AssociateTrades) != 1 || got.AssociateTrades[0] != "trade-1" {
-		t.Fatalf("AssociateTrades = %#v", got.AssociateTrades)
-	}
 	if got.Outcome != "YES" || got.Type != "PLACEMENT" || got.OrderType != clob.GTD || got.MakerAddress != "0x1234" {
 		t.Fatalf("documented fields not preserved: %#v", got)
+	}
+}
+
+func TestBetaEndpointAndMarketLevel(t *testing.T) {
+	received := make(chan map[string]any, 2)
+	var gotPath string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.CloseNow()
+		for {
+			var frame map[string]any
+			if err := wsjson.Read(r.Context(), conn, &frame); err != nil {
+				return
+			}
+			received <- frame
+		}
+	}))
+	defer srv.Close()
+
+	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http")
+	client := New(
+		WithHost(wsURL),
+		WithBetaEndpoint(true),
+		WithMarketLevel(3),
+		WithHeartbeatInterval(0),
+	)
+	defer client.Close()
+
+	if !strings.HasSuffix(client.MarketURL(), "/beta/ws/market") {
+		t.Fatalf("MarketURL = %q", client.MarketURL())
+	}
+	if !strings.HasSuffix(client.UserURL(), "/beta/ws/user") {
+		t.Fatalf("UserURL = %q", client.UserURL())
+	}
+
+	if err := client.ConnectMarket(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := client.SubscribeOrderBook(context.Background(), []string{"asset-1"}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case frame := <-received:
+		if gotPath != "/beta/ws/market" {
+			t.Fatalf("path = %q, want /beta/ws/market", gotPath)
+		}
+		if frame["level"] != float64(3) {
+			t.Fatalf("level = %v, want 3", frame["level"])
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for market subscription frame")
+	}
+}
+
+func TestMaxConnectionLifetimeRotatesAndReplays(t *testing.T) {
+	var connections atomic.Int32
+	replayed := make(chan struct{}, 4)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := connections.Add(1)
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.CloseNow()
+		for {
+			var frame map[string]any
+			if err := wsjson.Read(r.Context(), conn, &frame); err != nil {
+				return
+			}
+			if n >= 2 && frame["type"] == "market" {
+				select {
+				case replayed <- struct{}{}:
+				default:
+				}
+			}
+		}
+	}))
+	defer srv.Close()
+
+	reconnected := make(chan struct{}, 4)
+	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http")
+	client := New(
+		WithHost(wsURL),
+		WithHeartbeatInterval(0),
+		WithMaxConnectionLifetime(60*time.Millisecond),
+		WithOnReconnected(func() {
+			select {
+			case reconnected <- struct{}{}:
+			default:
+			}
+		}),
+	)
+	defer client.Close()
+
+	if err := client.ConnectMarket(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := client.SubscribeOrderBook(context.Background(), []string{"asset-1"}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-reconnected:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for proactive lifetime rotation")
+	}
+	select {
+	case <-replayed:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for subscription replay after rotation")
+	}
+	if connections.Load() < 2 {
+		t.Fatalf("connections = %d, want >= 2", connections.Load())
 	}
 }
 
@@ -1712,8 +1828,8 @@ func TestDecodeTradePreservesDocumentedUserFields(t *testing.T) {
 	}
 }
 
-func TestDecodeTradeDoesNotMapUndocumentedAliases(t *testing.T) {
-	event, err := DecodeEvent([]byte(`{"event_type":"trade","trade_id":"trade-1","match_time":"1672290701"}`))
+func TestDecodeTradeDualMatchTimeAndRejectsUndocumentedTradeID(t *testing.T) {
+	event, err := DecodeEvent([]byte(`{"event_type":"trade","trade_id":"trade-1","match_time":"1672290701","status":"CONFIRMED"}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1721,8 +1837,11 @@ func TestDecodeTradeDoesNotMapUndocumentedAliases(t *testing.T) {
 	if got.TradeID != "" {
 		t.Fatalf("TradeID = %q, want empty for undocumented trade_id alias", got.TradeID)
 	}
-	if !got.MatchTime.IsZero() {
-		t.Fatalf("MatchTime = %s, want zero for undocumented match_time alias", got.MatchTime.Time())
+	if got.MatchTime.Time().Unix() != 1672290701 {
+		t.Fatalf("MatchTime = %s, want unix 1672290701", got.MatchTime.Time())
+	}
+	if got.Status != TradeStatusConfirmed {
+		t.Fatalf("Status = %q, want %q", got.Status, TradeStatusConfirmed)
 	}
 }
 
@@ -1917,5 +2036,236 @@ func TestClientRespondsToServerPingWithPong(t *testing.T) {
 	case err := <-client.Errors():
 		t.Fatalf("unexpected error: %v", err)
 	case <-time.After(50 * time.Millisecond):
+	}
+}
+
+func TestDecodeEventsArrayPriceChangeBatchEmptyBatchAndSportsResult(t *testing.T) {
+	// Array-wrapped price_change batch expands items.
+	arrEvents := decodeEvents([]byte(`[{"event_type":"price_change","market":"0xm1","timestamp":"1700000000000","price_changes":[{"asset_id":"a1","price":"0.5","size":"1","side":"BUY"}]}]`))
+	if len(arrEvents) != 1 || arrEvents[0].err != nil {
+		t.Fatalf("array price_change = %+v", arrEvents)
+	}
+	pc, ok := arrEvents[0].event.(*PriceChangeEvent)
+	if !ok || pc.AssetID != "a1" || pc.Market != "0xm1" {
+		t.Fatalf("unexpected price_change = %+v", arrEvents[0].event)
+	}
+
+	// Empty price_changes batch produces no bogus zero event.
+	emptyEvents := decodeEvents([]byte(`{"event_type":"price_change","market":"0xm1","price_changes":[]}`))
+	if len(emptyEvents) != 0 {
+		t.Fatalf("expected 0 events for empty price_changes, got %+v", emptyEvents)
+	}
+
+	// SportsResultUpdate decodes without event_type and handles finished_timestamp fallback.
+	sportsEvents := decodeEvents([]byte(`{"gameId":42,"sportradarGameId":"sr-1","slug":"lal-bos","leagueAbbreviation":"nba","homeTeam":"LAL","awayTeam":"BOS","status":"final","live":false,"ended":true,"score":"110-105","period":"Q4","elapsed":"00:00","finished_timestamp":1765000000000,"turn":"home"}`))
+	if len(sportsEvents) != 1 || sportsEvents[0].err != nil {
+		t.Fatalf("sportsEvents = %+v", sportsEvents)
+	}
+	sp, ok := sportsEvents[0].event.(*SportsResultUpdate)
+	if !ok || int(sp.GameID) != 42 || sp.LeagueAbbreviation != "nba" || sp.Score != "110-105" || sp.FinishedTimestamp == nil || sp.FinishedTimestamp.Time().UnixMilli() != 1765000000000 {
+		t.Fatalf("SportsResultUpdate = %+v", sp)
+	}
+}
+
+func TestMarketResubscribeAfterEmptySendsDynamicUpdateAndValidatesLevel(t *testing.T) {
+	badClient := New(WithMarketLevel(4), WithAutoReconnect(false))
+	if err := badClient.ConnectMarket(context.Background()); err == nil {
+		t.Fatal("expected error for invalid market level 4")
+	}
+
+	gotFrame := make(chan map[string]any, 4)
+	server := newMarketFrameServer(t, gotFrame)
+	defer server.Close()
+
+	client := New(WithHost("ws"+strings.TrimPrefix(server.URL, "http")), WithHeartbeatInterval(0), WithAutoReconnect(false))
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if err := client.ConnectMarket(ctx); err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+
+	if err := client.SubscribeOrderBook(ctx, []string{"asset-1"}); err != nil {
+		t.Fatal(err)
+	}
+	f1 := receiveMarketFrame(t, ctx, gotFrame)
+	if f1["type"] != "market" {
+		t.Fatalf("first frame should have type=market, got %#v", f1)
+	}
+	if err := client.UnsubscribeOrderBook(ctx, []string{"asset-1"}); err != nil {
+		t.Fatal(err)
+	}
+	f2 := receiveMarketFrame(t, ctx, gotFrame)
+	if f2["operation"] != "unsubscribe" {
+		t.Fatalf("second frame should be unsubscribe, got %#v", f2)
+	}
+	if err := client.SubscribeOrderBook(ctx, []string{"asset-2"}); err != nil {
+		t.Fatal(err)
+	}
+	f3 := receiveMarketFrame(t, ctx, gotFrame)
+	if f3["operation"] != "subscribe" {
+		t.Fatalf("third frame after emptying should be dynamic operation=subscribe, got %#v", f3)
+	}
+	if _, hasType := f3["type"]; hasType {
+		t.Fatalf("third frame must omit type: %#v", f3)
+	}
+	if _, hasDump := f3["initial_dump"]; hasDump {
+		t.Fatalf("third frame must omit initial_dump: %#v", f3)
+	}
+}
+
+func TestUserDynamicUpdatesPartialUnsubscribeAndMergedReplay(t *testing.T) {
+	gotFrames := make(chan map[string]any, 8)
+	var connCount atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := connCount.Add(1)
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.CloseNow()
+		ctx := context.Background()
+		if n == 1 {
+			for range 3 {
+				var frame map[string]any
+				if err := wsjson.Read(ctx, conn, &frame); err != nil {
+					return
+				}
+				gotFrames <- frame
+			}
+			_ = conn.CloseNow()
+			return
+		}
+		var replay map[string]any
+		if err := wsjson.Read(ctx, conn, &replay); err != nil {
+			return
+		}
+		gotFrames <- replay
+		<-ctx.Done()
+	}))
+	defer server.Close()
+
+	client := New(
+		WithHost("ws"+strings.TrimPrefix(server.URL, "http")),
+		WithCredentials(&clob.Credentials{Key: "k", Secret: "s", Passphrase: "p"}),
+		WithHeartbeatInterval(0),
+	)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := client.ConnectUser(ctx); err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+
+	if err := client.SubscribeUserEvents(ctx, []string{"m1", "m2"}); err != nil {
+		t.Fatal(err)
+	}
+	f1 := receiveMarketFrame(t, ctx, gotFrames)
+	if f1["type"] != "user" || f1["auth"] == nil || f1["operation"] != nil {
+		t.Fatalf("initial user frame = %#v", f1)
+	}
+
+	if err := client.SubscribeUserEvents(ctx, []string{"m3"}); err != nil {
+		t.Fatal(err)
+	}
+	f2 := receiveMarketFrame(t, ctx, gotFrames)
+	if f2["operation"] != "subscribe" || f2["type"] != nil || f2["auth"] != nil {
+		t.Fatalf("dynamic user subscribe frame should omit type/auth: %#v", f2)
+	}
+
+	if err := client.UnsubscribeUserEvents(ctx, []string{"m1"}); err != nil {
+		t.Fatal(err)
+	}
+	f3 := receiveMarketFrame(t, ctx, gotFrames)
+	if f3["operation"] != "unsubscribe" || f3["type"] != nil || f3["auth"] != nil {
+		t.Fatalf("dynamic user unsubscribe frame should omit type/auth: %#v", f3)
+	}
+
+	replay := receiveMarketFrame(t, ctx, gotFrames)
+	if replay["type"] != "user" || replay["auth"] == nil || replay["operation"] != nil {
+		t.Fatalf("replayed user frame = %#v", replay)
+	}
+	rawMarkets, _ := replay["markets"].([]any)
+	if len(rawMarkets) != 2 || rawMarkets[0] != "m2" || rawMarkets[1] != "m3" {
+		t.Fatalf("replayed user markets = %#v, want [m2 m3]", rawMarkets)
+	}
+}
+
+func TestMaxConnectionLifetimeDialFailureKeepsOldConnAlive(t *testing.T) {
+	var attempts atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if attempts.Add(1) >= 2 {
+			http.Error(w, "service unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.CloseNow()
+		for {
+			if _, _, err := conn.Read(r.Context()); err != nil {
+				return
+			}
+		}
+	}))
+	defer server.Close()
+
+	client := New(
+		WithHost("ws"+strings.TrimPrefix(server.URL, "http")),
+		WithHeartbeatInterval(0),
+		WithAutoReconnect(false),
+		WithMaxConnectionLifetime(40*time.Millisecond),
+	)
+	defer client.Close()
+
+	if err := client.ConnectMarket(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-client.Errors():
+		if !IsConnectionError(err) {
+			t.Fatalf("expected ConnectionError on rotation dial failure, got %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for rotation dial error")
+	}
+	if !client.IsConnected() {
+		t.Fatal("healthy old connection should remain connected when replacement dial fails")
+	}
+}
+
+func TestConnectSportsDoesNotSendClientTextPing(t *testing.T) {
+	gotClientMsg := make(chan string, 1)
+	release := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.CloseNow()
+		readCtx, cancel := context.WithTimeout(r.Context(), 120*time.Millisecond)
+		defer cancel()
+		if _, data, err := conn.Read(readCtx); err == nil {
+			gotClientMsg <- string(data)
+		}
+		<-release
+	}))
+	defer server.Close()
+	defer close(release)
+
+	client := New(
+		WithSportsHost("ws"+strings.TrimPrefix(server.URL, "http")),
+		WithHeartbeatInterval(25*time.Millisecond),
+		WithAutoReconnect(false),
+	)
+	defer client.Close()
+	if err := client.ConnectSports(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case msg := <-gotClientMsg:
+		t.Fatalf("sports channel should not send client text PING, got %q", msg)
+	case <-time.After(150 * time.Millisecond):
 	}
 }

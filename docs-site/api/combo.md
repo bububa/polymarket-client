@@ -1,0 +1,44 @@
+# combo & combo/ws Packages
+
+Go clients for Polymarket Combinatorial RFQ (multi-leg parlays), Builder Gateway RFQ Requester, and Combos Collateral Return.
+
+**Default Hosts:**
+- Maker RFQ REST (`combo.Client`): `https://combos-rfq-api.polymarket.com`
+- Quoter WebSocket (`combo/ws.Client`): `wss://combos-rfq-gateway-quoter.polymarket.com/ws/rfq`
+- Builder Gateway RFQ Requester (`combo.BuilderRFQClient`): `https://combos-rfq-gateway-builder.polymarket.com`
+- Collateral Return (`combo.CollateralReturnClient`): `https://combos-rfq-collateral-return.polymarket.com`
+
+## `combo.Client` & `combo.QuoteBuilder`
+
+| Method | Auth | Description |
+|---|---|---|
+| `GetMarkets` | None | Cursor-paginated combo-eligible markets (`GET /v1/rfq/combo-markets`) |
+| `SubmitQuote` | L2 | Submit a signed Exchange V3 quote (`POST /v1/maker/quotes`, decodes `*RFQSnapshot`) |
+| `CancelQuote` | L2 | Cancel a maker quote (`POST /v1/maker/quotes/cancel`, decodes `*RFQSnapshot`) |
+| `RespondLastLook` | L2 | Confirm or decline a last-look fill (`POST /v1/maker/confirmations`, decodes `*MakerConfirmationResult`) |
+| `QuoteBuilder.BuildAndSign` | Local | Price, size, and sign an Exchange V3 quote order (set `QuoteOptions{SessionSigner: true}` for ERC-6492 `POLY_1271` session signers) |
+
+## `combo/ws` — Authenticated Quoter WebSocket
+
+| Method / Symbol | Description |
+|---|---|
+| `ws.New(opts...)` | Configure quoter WS client (`WithHost`, `WithCredentials`, `WithSigner`, `WithIdentity`, `WithChainID`, `WithDialOptions`, `WithAuthTimeout`, `WithAckTimeout`, `WithEventBuffer`, `WithMaxPending`) |
+| `client.Open(ctx)` | Dial and authenticate an active `*ws.Session` |
+| `session.Events()` / `session.Errors()` | Receive typed RFQ events (`QuoteRequestEvent`, `ConfirmationRequestEvent`, `ExecutionUpdateEvent`, `TradeEvent`) and async errors |
+| `session.Quote` / `CancelQuote` / `RespondConfirmation` | Send correlated quote actions and await server acknowledgements |
+
+## `combo.BuilderRFQClient` (Builder Gateway)
+
+| Method | Auth | Description |
+|---|---|---|
+| `CreateRequest` | L2 + Builder | Create a combinatorial RFQ (`POST /v1/builder/rfq/requests`, canonically sorts 2..50 leg position IDs) |
+| `GetStatus` | L2 | Poll RFQ status (`GET /v1/builder/rfq/requests/{rfqId}`) |
+| `SignTakerOrder` | Local | Sign an Exchange V3 taker acceptance order (supports `SignTakerOrderOptions{SessionSigner: true}` for ERC-6492) |
+| `AcceptQuote` | L2 + Builder | Submit signed taker acceptance (`POST /v1/builder/rfq/requests/{rfqId}/accept`) |
+
+## `combo.CollateralReturnClient`
+
+| Method | Auth | Description |
+|---|---|---|
+| `Plan` | Optional | Plan gasless collateral return (`POST /v1/collateral-return/plan`, works unauthenticated or with Relayer/Builder auth) |
+| `Submit` | Relayer or Builder | Submit signed collateral-return bundle (`POST /v1/collateral-return/submit`) |

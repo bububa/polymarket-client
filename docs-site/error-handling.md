@@ -1,21 +1,27 @@
 # Error Handling, Rate Limiting, and Retry Strategy
 
-This SDK does **not** include built-in retry logic or timeout defaults. Each call returns a standard Go `error`. Defensive patterns are your responsibility.
+This SDK does **not** include built-in retry logic. Each call returns a standard Go `error`. Most packages default to `polyhttp.NewDefaultHTTPClient()` (**15-second** timeout), while `combo.NewBuilderRFQClient` defaults to **35s** and `combo.NewCollateralReturnClient` defaults to **2m**. Override the HTTP client via `WithHTTPClient` (`clob`, `combo`) or `Config{HTTPClient: ...}` (`data`, `gamma`, `bridge`, `relayer`, `combo.BuilderRFQConfig`, `combo.CollateralReturnConfig`).
 
 ## The `APIError` Type
 
-Non-2xx responses return `*clob.APIError`:
+Non-2xx HTTP responses across `clob`, `data`, `gamma`, `bridge`, `relayer`, and `combo` return `*clob.APIError` (an alias of `*polyhttp.APIError`):
 
 ```go
 var apiErr *clob.APIError
 if errors.As(err, &apiErr) {
-    fmt.Printf("status: %d\n", apiErr.StatusCode)
-    fmt.Printf("message: %s\n", apiErr.Message)
+    fmt.Printf("status: %d, code: %s\n", apiErr.StatusCode, apiErr.Code)
+    fmt.Printf("message: %s, retryable: %v\n", apiErr.Message, apiErr.Retryable)
+    fmt.Printf("trace_id: %s, retry_after: %s\n", apiErr.TraceID, apiErr.RetryAfter)
     fmt.Printf("raw body: %s\n", apiErr.Body)
 }
 ```
 
-`polyhttp.APIError` (used by other packages) adds `RequestBody` for debugging and an `HTTPStatus()` method.
+When a `/v1/heartbeats` request fails due to a stale `heartbeat_id`, `apiErr.ExpectedHeartbeatID` carries the server's expected ID.
+
+## Sentinel Errors
+
+- `clob.ErrOrderNotFound`: returned by `clob.Client.GetOrder` when the server responds with HTTP `200 null`.
+- `relayer.ErrTransactionNotFound`: wrapped by `relayer.Client.GetTransaction` when `/transaction` returns `[]` (`relayer.Client.WaitTransaction` automatically continues polling on this error).
 
 ## Handle Status Codes by Category
 
@@ -24,94 +30,33 @@ var apiErr *clob.APIError
 if errors.As(err, &apiErr) {
     switch apiErr.StatusCode {
     case 429:
-        // rate limited — back off and retry
+        // rate limited — honor apiErr.RetryAfterSeconds / apiErr.RetryAfter
     case 401, 403:
         // credentials invalid — re-authenticate
-    case 503, 500, 502:
+    case 500, 502, 503:
         // server error — retry with exponential backoff
     case 400:
-        // bad request — check input, do NOT retry
+        // bad request — check input (see apiErr.Parameter / apiErr.Code), do NOT retry
     }
 }
 ```
 
-## Always Set a Timeout
-
-The default HTTP client has **no timeout**. A stalled connection blocks forever.
+## Customizing HTTP Timeouts
 
 ```go
 client := clob.NewClient("",
-    clob.WithHTTPClient(&http.Client{Timeout: 15 * time.Second}),
+    clob.WithHTTPClient(&http.Client{Timeout: 30 * time.Second}),
     clob.WithCredentials(creds),
     clob.WithSigner(signer),
     clob.WithChainID(clob.PolygonChainID),
 )
 ```
 
-## Missing Identifier Errors
+## Rate Limits & Retry-After
 
-Some methods require an identifier field on the output struct. If empty, the SDK returns `errMissingIdentifier` without a network call. **This error is unexported** inside the `clob` package, so check via `errors.Is` against the known message prefix:
+Use `client.GetRateLimitTier(ctx, &tier)` (L2) to inspect your active API rate-limit tier, or register `clob.WithRateLimitHandler(func(info clob.RateLimitInfo) { ... })` to observe `Poly-RateLimit-Remaining`, `Poly-RateLimit-Reset`, `Poly-RateLimit-Tier`, and `Poly-RateLimit-Warning` headers on every CLOB response. On `429 Too Many Requests`, honor `apiErr.RetryAfter` (parsed automatically from HTTP `Retry-After` headers in seconds or HTTP-date format).
 
-```go
-if err != nil && strings.Contains(err.Error(), "missing identifier") {
-    // ConditionID or AssetID was not set on the output struct
-}
-```
-
-## Retry with Exponential Backoff
-
-### No dependencies
-
-```go
-func retryWithBackoff(ctx context.Context, maxAttempts int, fn func() error) error {
-    backoff := 100 * time.Millisecond
-    var lastErr error
-    for i := 0; i < maxAttempts; i++ {
-        lastErr = fn()
-        if lastErr == nil {
-            return nil
-        }
-        var apiErr *clob.APIError
-        if errors.As(lastErr, &apiErr) && apiErr.StatusCode == 400 {
-            return lastErr // permanent — skip retry
-        }
-        select {
-        case <-ctx.Done():
-            return ctx.Err()
-        case <-time.After(backoff):
-        }
-        backoff *= 2
-    }
-    return fmt.Errorf("after %d attempts: %w", maxAttempts, lastErr)
-}
-```
-
-### Using `github.com/cenkalti/backoff/v4`
-
-```go
-b := backoff.NewExponentialBackOff()
-b.MaxElapsedTime = 10 * time.Second
-
-err := backoff.Retry(func() error {
-    err := client.GetOrderBook(ctx, &book)
-    if err == nil {
-        return nil
-    }
-    var apiErr *clob.APIError
-    if errors.As(err, &apiErr) && apiErr.StatusCode == 400 {
-        return backoff.Permanent(err)
-    }
-    return err
-}, b)
-```
-
-## Rate Limits
-
-Rate limits are set server-side and may change. They are not currently published in a machine-readable format. On `429`, check `Retry-After` response headers and honor the value.
-
-**Self-throttle** instead of waiting for the server. For order-book polling, 1.2 second intervals work well. For order submission, serialize calls rather than flooding.
-
-## Production-Ready Example
+## Example
 
 ```go
 func main() {
@@ -122,17 +67,16 @@ func main() {
     ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
     defer cancel()
 
-    var book clob.OrderBookSummary
-    book.AssetID = clob.Int{Value: 12345}
-
-    err := retryWithBackoff(ctx, 3, func() error {
-        return client.GetOrderBook(ctx, &book)
-    })
-
-    if strings.Contains(fmt.Sprint(err), "missing identifier") {
-        fmt.Println("set AssetID before querying")
-    } else if err != nil {
-        fmt.Println("failed:", err)
+    book := clob.OrderBookSummary{AssetID: clob.String("12345")}
+    if err := client.GetOrderBook(ctx, &book); err != nil {
+        var apiErr *clob.APIError
+        if errors.As(err, &apiErr) && apiErr.StatusCode == 429 && apiErr.RetryAfter > 0 {
+            time.Sleep(apiErr.RetryAfter)
+        }
+        panic(err)
+    }
+    if bestBid, ok := book.BestBid(); ok {
+        fmt.Println("best bid:", bestBid.Price)
     }
 }
 ```

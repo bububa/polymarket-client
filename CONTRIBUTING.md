@@ -10,11 +10,11 @@ go test -v ./...
 go mod tidy
 ```
 
-CI uses Go >= 1.23.0. `go.mod` declares 1.22, but prefer 1.23+ locally.
+`go.mod` declares Go `1.26.0`; use Go `1.26+` locally and in CI.
 
 ## Testing Conventions
 
-- All 5 test files use `httptest.NewServer` -- no live API calls required.
+- Unit tests use `httptest.NewServer` and mocks -- no live API calls required.
 - Run the full suite offline: `go test -v ./...`
 - New tests **must** follow the same pattern. Use `httptest` to mock HTTP, never hit production endpoints.
 - Table-driven tests are preferred. Use subtests for per-case isolation.
@@ -23,11 +23,9 @@ CI uses Go >= 1.23.0. `go.mod` declares 1.22, but prefer 1.23+ locally.
 
 ### Client Construction
 
-All public packages (`clob/`, `data/`, `gamma/`, `relayer/`, `bridge/`) use `NewClient(host, opts...)` with functional options. New clients must follow the same pattern:
-
-```go
-func NewClient(host string, opts ...Option) *Client { ... }
-```
+- `clob/` and `combo/` use `NewClient(host, opts...)` with functional options.
+- `data/`, `gamma/`, `relayer/`, `bridge/`, and `clob/ws/polybolt/` use `New(Config{})`.
+- `clob/ws/` and `combo/ws/` use `New(opts...)`.
 
 ### Auth Levels
 
@@ -35,7 +33,7 @@ func NewClient(host string, opts ...Option) *Client { ... }
 - **AuthL1 (1)** -- EIP-712 signed L1 headers (e.g. `CreateAPIKey`)
 - **AuthL2 (2)** -- requires both `Signer` **and** `Credentials` (API key, secret, passphrase). All order/trade endpoints.
 
-L2 auth without `Credentials` must return `"api credentials are required for level 2 authenticated request"`.
+L2 auth without `Credentials` must return `"polymarket: api credentials are required for level 2 authenticated request"`.
 
 ### JSON Serialization
 
@@ -43,11 +41,11 @@ Polymarket returns decimals as JSON strings. Use the custom scalar types from `s
 
 ### Pagination
 
-All paginated responses use `Page[T]` with `next_cursor` and `limit` fields. Match this shape.
+CLOB paginated responses use `shared.Page[T]` (`next_cursor`, `limit`), Data API v2 uses `data.Page[T]` (`{data, pagination}`), and Gamma/Combo/Bridge follow their respective OpenAPI pagination envelopes.
 
 ### Query Parameters
 
-Struct fields used as URL query params use `` `url:"param,omitempty"` `` tags and are serialized via reflection (`clob/client.go:values()`). Follow this existing pattern rather than adding new serialization libraries.
+Struct fields used as URL query params use `` `url:"param,omitempty"` `` tags (in `clob/`) or explicit query builders (`data/`, `gamma/`, `bridge/`). Follow the existing package pattern rather than adding new serialization libraries.
 
 ### Documentation
 
@@ -57,25 +55,25 @@ Struct fields used as URL query params use `` `url:"param,omitempty"` `` tags an
 
 ## Adding New Endpoints
 
-Mirror the existing patterns in `clob/client.go`:
+Mirror the existing patterns in the target package (`clob/client.go`, `data/client.go`, `gamma/client.go`, etc.):
 
-1. Define request/response structs in the appropriate `*_types.go` file.
-2. Add a method on `*Client` with a clear verb-noun name (`GetMarket`, `PlaceOrder`, etc.).
-3. Use the appropriate `AuthLevel` in the `polyhttp.RequestConfig`.
+1. Define request/response structs in the appropriate `types.go` / `requests.go` file.
+2. Add a method on `*Client` with a clear verb-noun name (`GetClobMarketInfo`, `PostOrder`, etc.).
+3. Pass the appropriate `AuthLevel` to `c.do` (`clob/`) or `polyhttp.Client` (`GetJSON`/`PostJSON`/`DeleteJSON`/`DoJSON`).
 4. Add a table-driven test in the corresponding `*_test.go` file.
-5. No new dependencies.
+5. No unnecessary new dependencies.
 
 ## Adding New Packages
 
 1. Create the package directory at the repo root (or under `internal/` if private).
 2. Add `doc.go` with a one-line description.
-3. Implement `NewClient(host, opts...)` with functional options.
+3. Follow `NewClient(host, opts...)` or `New(Config{})` consistently.
 4. All public types and functions must be documented.
 5. Include at least one test using `httptest.NewServer`.
 
 ## Dependencies
 
-- The only external dependency is `github.com/ethereum/go-ethereum`.
+- Direct external dependencies are `github.com/ethereum/go-ethereum`, `github.com/coder/websocket`, `go.uber.org/atomic`, and `github.com/stretchr/testify` (tests).
 - Adding new dependencies requires justification in the PR description.
 - Prefer the standard library over third-party packages.
 

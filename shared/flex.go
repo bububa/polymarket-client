@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"math"
+	"math/big"
 	"strconv"
 	"strings"
 	"time"
@@ -14,7 +16,7 @@ type String string
 
 func (s *String) UnmarshalJSON(data []byte) error {
 	data = bytes.TrimSpace(data)
-	if bytes.Equal(data, []byte("null")) {
+	if len(data) == 0 || bytes.Equal(data, []byte("null")) {
 		*s = ""
 		return nil
 	}
@@ -29,8 +31,19 @@ func (s *String) UnmarshalJSON(data []byte) error {
 	if err := dec.Decode(&raw); err != nil {
 		return err
 	}
-	*s = String(fmt.Sprint(raw))
-	return nil
+	switch v := raw.(type) {
+	case json.Number:
+		*s = String(v.String())
+		return nil
+	case bool:
+		*s = String(strconv.FormatBool(v))
+		return nil
+	case string:
+		*s = String(v)
+		return nil
+	default:
+		return fmt.Errorf("polymarket: unsupported non-scalar JSON value for String: %s", string(data))
+	}
 }
 
 func (s String) MarshalJSON() ([]byte, error) { return json.Marshal(string(s)) }
@@ -60,10 +73,11 @@ func (s *StringSlice) UnmarshalJSON(data []byte) error {
 		return nil
 	}
 	if strings.HasPrefix(raw, "[") {
-		if err := json.Unmarshal([]byte(raw), &values); err == nil {
-			*s = values
-			return nil
+		if err := json.Unmarshal([]byte(raw), &values); err != nil {
+			return err
 		}
+		*s = values
+		return nil
 	}
 	parts := strings.Split(raw, ",")
 	values = values[:0]
@@ -102,10 +116,11 @@ func (s *Float64Slice) UnmarshalJSON(data []byte) error {
 		return nil
 	}
 	if strings.HasPrefix(raw, "[") {
-		if err := json.Unmarshal([]byte(raw), &values); err == nil {
-			*s = values
-			return nil
+		if err := json.Unmarshal([]byte(raw), &values); err != nil {
+			return err
 		}
+		*s = values
+		return nil
 	}
 	parts := strings.Split(raw, ",")
 	values = values[:0]
@@ -140,37 +155,36 @@ type Float64 float64
 
 func (n *Int) UnmarshalJSON(data []byte) error {
 	v, err := parseInt64JSON(data)
+	if err != nil {
+		return err
+	}
+	if v < math.MinInt || v > math.MaxInt {
+		return fmt.Errorf("polymarket: integer %d overflows int", v)
+	}
 	*n = Int(v)
-	return err
+	return nil
 }
 
 func (n Int) MarshalJSON() ([]byte, error) { return []byte(strconv.FormatInt(int64(n), 10)), nil }
 
 func (n *Int64) UnmarshalJSON(data []byte) error {
 	v, err := parseInt64JSON(data)
+	if err != nil {
+		return err
+	}
 	*n = Int64(v)
-	return err
+	return nil
 }
 
 func (n Int64) MarshalJSON() ([]byte, error) { return []byte(strconv.FormatInt(int64(n), 10)), nil }
 
 func (n *Uint64) UnmarshalJSON(data []byte) error {
-	data = bytes.TrimSpace(data)
-	if len(data) == 0 || bytes.Equal(data, []byte("null")) || bytes.Equal(data, []byte(`""`)) {
-		*n = 0
-		return nil
+	v, err := parseUint64JSON(data)
+	if err != nil {
+		return err
 	}
-	var s string
-	if data[0] == '"' {
-		if err := json.Unmarshal(data, &s); err != nil {
-			return err
-		}
-	} else {
-		s = string(data)
-	}
-	v, err := strconv.ParseUint(strings.TrimSpace(s), 10, 64)
 	*n = Uint64(v)
-	return err
+	return nil
 }
 
 func (n Uint64) MarshalJSON() ([]byte, error) {
@@ -191,13 +205,28 @@ func (n *Float64) UnmarshalJSON(data []byte) error {
 	} else {
 		s = string(data)
 	}
-	v, err := strconv.ParseFloat(strings.TrimSpace(s), 64)
+	s = strings.TrimSpace(s)
+	if s == "" {
+		*n = 0
+		return nil
+	}
+	v, err := strconv.ParseFloat(s, 64)
+	if err != nil {
+		return err
+	}
+	if math.IsNaN(v) || math.IsInf(v, 0) {
+		return fmt.Errorf("polymarket: non-finite float value %q", s)
+	}
 	*n = Float64(v)
-	return err
+	return nil
 }
 
 func (n Float64) MarshalJSON() ([]byte, error) {
-	return []byte(strconv.FormatFloat(float64(n), 'f', -1, 64)), nil
+	v := float64(n)
+	if math.IsNaN(v) || math.IsInf(v, 0) {
+		return nil, fmt.Errorf("polymarket: cannot marshal non-finite Float64 %v", v)
+	}
+	return []byte(strconv.FormatFloat(v, 'f', -1, 64)), nil
 }
 
 func parseInt64JSON(data []byte) (int64, error) {
@@ -213,7 +242,115 @@ func parseInt64JSON(data []byte) (int64, error) {
 	} else {
 		s = string(data)
 	}
-	return strconv.ParseInt(strings.TrimSpace(s), 10, 64)
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return 0, nil
+	}
+	if v, err := strconv.ParseInt(s, 10, 64); err == nil {
+		return v, nil
+	}
+	if !isStrictDecimalNumber(s) {
+		return 0, fmt.Errorf("polymarket: invalid integer %q", s)
+	}
+	rat, ok := new(big.Rat).SetString(s)
+	if !ok || !rat.IsInt() {
+		return 0, fmt.Errorf("polymarket: invalid integer %q", s)
+	}
+	bi := rat.Num()
+	if !bi.IsInt64() {
+		return 0, fmt.Errorf("polymarket: integer %q overflows int64", s)
+	}
+	return bi.Int64(), nil
+}
+
+func parseUint64JSON(data []byte) (uint64, error) {
+	data = bytes.TrimSpace(data)
+	if len(data) == 0 || bytes.Equal(data, []byte("null")) || bytes.Equal(data, []byte(`""`)) {
+		return 0, nil
+	}
+	var s string
+	if data[0] == '"' {
+		if err := json.Unmarshal(data, &s); err != nil {
+			return 0, err
+		}
+	} else {
+		s = string(data)
+	}
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return 0, nil
+	}
+	if v, err := strconv.ParseUint(s, 10, 64); err == nil {
+		return v, nil
+	}
+	if !isStrictDecimalNumber(s) {
+		return 0, fmt.Errorf("polymarket: invalid unsigned integer %q", s)
+	}
+	rat, ok := new(big.Rat).SetString(s)
+	if !ok || !rat.IsInt() {
+		return 0, fmt.Errorf("polymarket: invalid unsigned integer %q", s)
+	}
+	bi := rat.Num()
+	if bi.Sign() < 0 || !bi.IsUint64() {
+		return 0, fmt.Errorf("polymarket: unsigned integer %q overflows uint64", s)
+	}
+	return bi.Uint64(), nil
+}
+
+// isStrictDecimalNumber validates base-10 decimal / scientific notation
+// ([+-]?\d+(\.\d+)?([eE][+-]?\d+)?) with bounded exponent (|exp| <= 30)
+// before passing to big.Rat.SetString so non-decimal formats ("6/3", "0x10", "1_000")
+// and unbounded DoS exponents ("1e100000") are rejected cheaply.
+func isStrictDecimalNumber(s string) bool {
+	if s == "" {
+		return false
+	}
+	i := 0
+	if s[i] == '+' || s[i] == '-' {
+		i++
+		if i == len(s) {
+			return false
+		}
+	}
+	intStart := i
+	for i < len(s) && s[i] >= '0' && s[i] <= '9' {
+		i++
+	}
+	if i == intStart {
+		return false
+	}
+	if i < len(s) && s[i] == '.' {
+		i++
+		fracStart := i
+		for i < len(s) && s[i] >= '0' && s[i] <= '9' {
+			i++
+		}
+		if i == fracStart {
+			return false
+		}
+	}
+	if i < len(s) && (s[i] == 'e' || s[i] == 'E') {
+		i++
+		if i == len(s) {
+			return false
+		}
+		expStart := i
+		if s[i] == '+' || s[i] == '-' {
+			i++
+		}
+		digitStart := i
+		for i < len(s) && s[i] >= '0' && s[i] <= '9' {
+			i++
+		}
+		if i == digitStart {
+			return false
+		}
+		exp, err := strconv.Atoi(s[expStart:i])
+		if err != nil || exp < -30 || exp > 30 {
+			return false
+		}
+	}
+	return i == len(s)
 }
 
 // Time accepts RFC3339 strings, date-only strings, Unix seconds, Unix milliseconds, and numeric strings.
@@ -290,9 +427,17 @@ func (d *Date) UnmarshalJSON(data []byte) error {
 	} else {
 		s = string(data)
 	}
-	parsed, err := time.Parse("2006-01-02", strings.TrimSpace(s))
+	s = strings.TrimSpace(s)
+	if s == "" {
+		*d = Date(time.Time{})
+		return nil
+	}
+	parsed, err := time.Parse("2006-01-02", s)
 	if err != nil {
-		return err
+		parsed, err = ParseTime(s)
+		if err != nil {
+			return err
+		}
 	}
 	*d = Date(parsed)
 	return nil
@@ -331,15 +476,15 @@ var timeLayouts = []string{
 	time.RFC3339,
 
 	// Polymarket / PostgreSQL style:
-	// "2024-01-08 22:29:46.138+00"
-	"2006-01-02 15:04:05.999999999-07",
-	"2006-01-02 15:04:05-07",
+	// "2024-01-08 22:29:46.138+00" or "2024-01-08 22:29:46Z"
+	"2006-01-02 15:04:05.999999999Z07",
+	"2006-01-02 15:04:05Z07",
 
 	// Optional variants, useful if API returns +0000 or +00:00.
-	"2006-01-02 15:04:05.999999999-0700",
-	"2006-01-02 15:04:05-0700",
-	"2006-01-02 15:04:05.999999999-07:00",
-	"2006-01-02 15:04:05-07:00",
+	"2006-01-02 15:04:05.999999999Z0700",
+	"2006-01-02 15:04:05Z0700",
+	"2006-01-02 15:04:05.999999999Z07:00",
+	"2006-01-02 15:04:05Z07:00",
 
 	// No-timezone fallbacks.
 	"2006-01-02 15:04:05.999999999",
@@ -349,17 +494,25 @@ var timeLayouts = []string{
 	"2006-01-02",
 }
 
-// ParseTime parses RFC3339, date-only, Unix seconds, or Unix milliseconds values.
+// ParseTime parses RFC3339, date-only, Unix seconds, Unix milliseconds, or Unix microseconds values.
 func ParseTime(value string) (time.Time, error) {
 	value = strings.TrimSpace(value)
 	if value == "" {
 		return time.Time{}, nil
 	}
 	if n, err := strconv.ParseInt(value, 10, 64); err == nil {
-		if n > 1_000_000_000_000 {
-			return time.UnixMilli(n).UTC(), nil
+		absN := n
+		if absN < 0 {
+			absN = -absN
 		}
-		return time.Unix(n, 0).UTC(), nil
+		switch {
+		case absN >= 1_000_000_000_000_000:
+			return time.UnixMicro(n).UTC(), nil
+		case absN >= 1_000_000_000_000:
+			return time.UnixMilli(n).UTC(), nil
+		default:
+			return time.Unix(n, 0).UTC(), nil
+		}
 	}
 	for _, layout := range timeLayouts {
 		if t, err := time.Parse(layout, value); err == nil {

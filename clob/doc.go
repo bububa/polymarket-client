@@ -4,7 +4,7 @@
 //
 // The CLOB (Central Limit Order Book) v2 API is the primary trading interface
 // for Polymarket. It supports market data queries, order management, position
-// tracking, and RFQ (Request for Quote) workflows.
+// tracking, and Deposit Wallet / Protocol V2 workflows.
 //
 // # Authentication Levels
 //
@@ -12,24 +12,25 @@
 //
 //	AuthNone (0) — Public endpoints (market data, orderbook, prices)
 //	AuthL1   (1) — EIP-712 wallet signature (CreateAPIKey, DeriveAPIKey)
-//	AuthL2   (2) — API key + HMAC secret + wallet signature (orders, trades, positions)
+//	AuthL2   (2) — API key + passphrase + HMAC-SHA256 + signer address (orders, trades, account)
 //
 // # Creating a Client
 //
 // Read-only (public data):
 //
 //	client := clob.NewClient("")
-//	client := clob.NewClient(clob.V2Host)
+//	client := clob.NewClient(clob.MainnetHost)
 //
 // With full trading access:
 //
+//	signer, _ := clob.ParsePrivateKey("0x...")
 //	client := clob.NewClient("",
 //	    clob.WithCredentials(clob.Credentials{
 //	        Key:        "your-api-key",
 //	        Secret:     "your-api-secret",
 //	        Passphrase: "your-passphrase",
 //	    }),
-//	    clob.WithSigner(polyauth.NewSigner(privateKey)),
+//	    clob.WithSigner(signer),
 //	    clob.WithChainID(clob.PolygonChainID),
 //	)
 //
@@ -42,12 +43,12 @@
 //
 //	// Limit order — auto-fetches tickSize and negRisk
 //	resp, err := b.CreateAndPostOrderForToken(ctx, clob.OrderArgsV2{
-//	    TokenID: "token-id", Price: "0.50", Size: "10.0", Side: clob.SideBuy,
+//	    TokenID: "token-id", Price: "0.50", Size: "10.0", Side: clob.Buy,
 //	}, clob.GTC, nil)
 //
 //	// Market order — Amount is USDC for BUY, shares for SELL
 //	resp, err := b.CreateAndPostMarketOrderForToken(ctx, clob.MarketOrderArgsV2{
-//	    TokenID: "token-id", Price: "0.50", Amount: "100", Side: clob.SideBuy,
+//	    TokenID: "token-id", Price: "0.50", Amount: "100", Side: clob.Buy,
 //	}, clob.FOK, nil)
 //
 // The *ForToken methods automatically call GetMarketOptions to retrieve
@@ -62,7 +63,8 @@
 //
 // PostOrder requires a pre-built SignedOrder and auth headers:
 //
-//	client.PostOrder(ctx, clob.PostOrderRequest{Order: signed, Owner: addr, OrderType: clob.GTC})
+//	var resp clob.PostOrderResponse
+//	err := client.PostOrder(ctx, clob.PostOrderRequest{Order: signed, Owner: apiKey, OrderType: clob.GTC}, &resp)
 //
 // # Market Data (No Auth Required)
 //
@@ -79,17 +81,18 @@
 //
 // # Orders & Trading (AuthL2 Required)
 //
-//	client.PostOrder(ctx, clob.PostOrderRequest{...})
-//	client.PostOrders(ctx, []clob.PostOrderRequest{...}, false, false)
-//	client.CancelOrder(ctx, "order-id")
+//	client.PostOrder(ctx, clob.PostOrderRequest{...}, &resp)
+//	resps, err := client.PostOrders(ctx, []clob.PostOrderRequest{...}) // max 15 orders
+//	client.CancelOrder(ctx, "order-id", &cancelResp)
 //	client.GetOpenOrders(ctx, clob.OpenOrderParams{Market: "0x..."})
+//	client.GetWalletOpenOrders(ctx, clob.WalletOpenOrderParams{Market: "0x..."}, &walletOrders)
 //	client.GetTrades(ctx, clob.TradeParams{...})
 //
-// # RFQ (Request for Quote)
+// # Combinatorial RFQ & Protocol V2
 //
-//	client.CreateRFQRequest(ctx, clob.CreateRFQRequest{...})
-//	client.CreateRFQQuote(ctx, clob.CreateRFQQuoteRequest{...})
-//	client.AcceptRFQRequest(ctx, "request-id")
+// Legacy single-market /rfq/* routes have been removed; use the combo and combo/ws
+// packages for Combinatorial RFQs. Protocol V2 markets settle via ExchangeV3
+// (domain version "3") and Router/PositionManager helpers (see v2_positions.go).
 //
 // # Combo Position Operations
 //
@@ -110,9 +113,9 @@
 //
 // # Rewards & Builder APIs
 //
-//	client.GetEarningsForUserForDay(ctx, date, sigType, "")
-//	client.GetCurrentRewards(ctx, "")
-//	client.GetBuilderFeeRate(ctx, "builder-code")
+//	client.GetEarningsForUserForDay(ctx, date, sigType, "", &earnings)
+//	client.GetCurrentRewards(ctx, "", &rewards)
+//	client.GetCurrentRebates(ctx, clob.RebateParams{Date: date})
 //
 // See README.md for the full endpoint reference.
 package clob

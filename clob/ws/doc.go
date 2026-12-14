@@ -2,26 +2,23 @@
 //
 // # Connecting
 //
+// Market and user streams use separate WebSocket endpoints and require separate Client instances.
+//
 // Basic market stream:
 //
-//	wsClient := ws.New()
-//	err := wsClient.ConnectMarket(ctx)
+//	marketWS := ws.New()
+//	err := marketWS.ConnectMarket(ctx)
+//	err = marketWS.SubscribeOrderBook(ctx, []string{"token-id"})
 //
 // User stream with CLOB API credentials:
 //
-//	wsClient := ws.New(ws.Config{
-//	    Credentials: &clob.Credentials{
-//	        Key:        "...",
-//	        Secret:     "...",
-//	        Passphrase: "...",
-//	    },
-//	})
-//	err := wsClient.ConnectUser(ctx)
-//
-// # Subscriptions
-//
-//	err = wsClient.SubscribeOrderBook(ctx, []string{"token-id"})
-//	err = wsClient.SubscribeOrders(ctx, []string{"condition-id"})
+//	userWS := ws.New(ws.WithCredentials(&clob.Credentials{
+//	    Key:        "...",
+//	    Secret:     "...",
+//	    Passphrase: "...",
+//	}))
+//	err := userWS.ConnectUser(ctx)
+//	err = userWS.SubscribeOrders(ctx, []string{"condition-id"})
 //
 // Disable the order book initial snapshot if you only want live deltas:
 //

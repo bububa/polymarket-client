@@ -1,0 +1,213 @@
+package combo
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/bububa/polymarket-client/clob"
+	"github.com/bububa/polymarket-client/internal/polyauth"
+	"github.com/bububa/polymarket-client/relayer"
+	pmtypes "github.com/bububa/polymarket-client/shared"
+)
+
+func TestBuilderRFQClientCreateSignAcceptAndStatus(t *testing.T) {
+	signer, err := polyauth.ParsePrivateKey("0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80")
+	if err != nil {
+		t.Fatalf("ParsePrivateKey: %v", err)
+	}
+	depositWallet := "0x2222222222222222222222222222222222222222"
+	builderCode := "0x0000000000000000000000000000000000000000000000000000000000000042"
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			if r.Header.Get("POLY_BUILDER_API_KEY") != "" || r.Header.Get("POLY_BUILDER_SIGNATURE") != "" {
+				t.Fatalf("GET %s must not send builder headers", r.URL.Path)
+			}
+		} else {
+			if r.Header.Get("POLY_BUILDER_API_KEY") != "bk" || r.Header.Get("POLY_BUILDER_SIGNATURE") == "" {
+				t.Fatalf("missing builder auth headers on %s", r.URL.Path)
+			}
+		}
+		if r.Header.Get("POLY_API_KEY") != "ck" || r.Header.Get("POLY_SIGNATURE") == "" || !strings.EqualFold(r.Header.Get("POLY_ADDRESS"), signer.Address().Hex()) {
+			t.Fatalf("missing CLOB L2 auth headers on %s", r.URL.Path)
+		}
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/builder/rfq/requests":
+			var req BuilderRFQCreateRequest
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				t.Fatalf("decode create req: %v", err)
+			}
+			if len(req.LegPositionIDs) != 2 || req.LegPositionIDs[0] != "101" || req.LegPositionIDs[1] != "202" || req.Direction != DirectionBuy {
+				t.Fatalf("unexpected create req (expected BigInt-sorted legs [101 202]): %+v", req)
+			}
+			_, _ = w.Write([]byte(`{
+				"rfq_id":"rfq-100",
+				"status":"AWAITING_REQUESTER_ACCEPTANCE",
+				"expires_at":1760000030000,
+				"builder_code":"` + builderCode + `",
+				"request":{
+					"rfq_id":"rfq-100",
+					"leg_position_ids":["101","202"],
+					"condition_id":"0x032def24bfb0c5c57fb236fac08b94236a0000000000000000000000000000",
+					"yes_position_id":"9001",
+					"no_position_id":"9002",
+					"direction":"BUY",
+					"side":"YES",
+					"requested_size":{"unit":"notional","value_e6":"10000000"}
+				},
+				"quote":{
+					"quote_id":"quote-7",
+					"blended_price_e6":"250000",
+					"maker_amount_e6":"10000000",
+					"taker_amount_e6":"40000000",
+					"total_required_e6":"10000000"
+				}
+			}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/builder/rfq/requests/rfq-100/accept":
+			var req BuilderRFQAcceptRequest
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				t.Fatalf("decode accept req: %v", err)
+			}
+			if req.QuoteID != "quote-7" || req.SignedOrder.Builder != builderCode || req.SignedOrder.TokenID != "9001" {
+				t.Fatalf("unexpected accept req: %+v", req)
+			}
+			_, _ = w.Write([]byte(`{"rfq_id":"rfq-100","status":"EXECUTING","taker_order_hash":"0xorderhash"}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/builder/rfq/requests/rfq-100":
+			_, _ = w.Write([]byte(`{"rfq_id":"rfq-100","status":"FILLED","taker_order_hash":"0xorderhash","tx_hash":"0xtxhash"}`))
+		default:
+			t.Fatalf("unexpected request %s %s", r.Method, r.URL.Path)
+		}
+	}))
+	defer srv.Close()
+
+	client := NewBuilderRFQClient(BuilderRFQConfig{
+		Host:               srv.URL,
+		Credentials:        &clob.Credentials{Key: "ck", Secret: "c2VjcmV0", Passphrase: "cp"},
+		BuilderCredentials: &relayer.BuilderCredentials{APIKey: "bk", Secret: "c2VjcmV0", Passphrase: "bp"},
+		Signer:             signer,
+		Identity: Identity{
+			SignerAddress: depositWallet,
+			MakerAddress:  depositWallet,
+			SignatureType: clob.SignatureTypePoly1271,
+		},
+		ChainID: clob.PolygonChainID,
+	})
+
+	var createResp BuilderRFQCreateResponse
+	err = client.CreateRequest(context.Background(), BuilderRFQCreateRequest{
+		// Pass unsorted legs to verify canonical BigInt ascending sorting on wire.
+		LegPositionIDs: []pmtypes.String{"202", "101"},
+		Direction:      DirectionBuy,
+		Side:           SideYes,
+		RequestedSize:  RequestedSize{Unit: RequestedSizeNotional, ValueE6: "10000000"},
+	}, &createResp)
+	if err != nil {
+		t.Fatalf("CreateRequest: %v", err)
+	}
+	if createResp.Status != RFQStatusAwaitingRequesterAcceptance || createResp.Quote == nil || createResp.Quote.QuoteID != "quote-7" {
+		t.Fatalf("unexpected createResp: %+v", createResp)
+	}
+
+	signedOrder, err := client.SignTakerOrder(&createResp, &SignTakerOrderOptions{
+		Now: func() time.Time { return time.Unix(1760000000, 0) },
+	})
+	if err != nil {
+		t.Fatalf("SignTakerOrder: %v", err)
+	}
+	if signedOrder.Side != 0 || signedOrder.MakerAmount != "10000000" || signedOrder.TakerAmount != "40000000" || signedOrder.Timestamp != "1760000000" {
+		t.Fatalf("unexpected signedOrder: %+v", signedOrder)
+	}
+
+	var acceptResp BuilderRFQStatusResponse
+	if err := client.AcceptQuote(context.Background(), createResp.RFQID, BuilderRFQAcceptRequest{
+		QuoteID:     createResp.Quote.QuoteID,
+		SignedOrder: signedOrder,
+	}, &acceptResp); err != nil {
+		t.Fatalf("AcceptQuote: %v", err)
+	}
+	if acceptResp.Status != string(RFQStatusExecuting) || acceptResp.TakerOrderHash != "0xorderhash" {
+		t.Fatalf("unexpected acceptResp: %+v", acceptResp)
+	}
+
+	var statusResp BuilderRFQStatusResponse
+	if err := client.GetStatus(context.Background(), createResp.RFQID, &statusResp); err != nil {
+		t.Fatalf("GetStatus: %v", err)
+	}
+	if statusResp.Status != string(RFQStatusFilled) || statusResp.TxHash != "0xtxhash" {
+		t.Fatalf("unexpected statusResp: %+v", statusResp)
+	}
+
+	// Verify GetStatus succeeds with CLOB L2 credentials only (no BuilderCredentials).
+	l2OnlyClient := NewBuilderRFQClient(BuilderRFQConfig{
+		Host:        srv.URL,
+		Credentials: &clob.Credentials{Key: "ck", Secret: "c2VjcmV0", Passphrase: "cp"},
+		AuthAddress: signer.Address().Hex(),
+	})
+	var l2Status BuilderRFQStatusResponse
+	if err := l2OnlyClient.GetStatus(context.Background(), createResp.RFQID, &l2Status); err != nil {
+		t.Fatalf("L2-only GetStatus failed: %v", err)
+	}
+	if l2Status.Status != string(RFQStatusFilled) {
+		t.Fatalf("unexpected l2Status: %+v", l2Status)
+	}
+
+	// Verify CreateRequest validates leg uniqueness, direction/unit pairing, and side.
+	if err := client.CreateRequest(context.Background(), BuilderRFQCreateRequest{
+		LegPositionIDs: []pmtypes.String{"101", "101"},
+		Direction:      DirectionBuy,
+		RequestedSize:  RequestedSize{Unit: RequestedSizeNotional, ValueE6: "1000000"},
+	}, &createResp); err == nil {
+		t.Fatal("expected duplicate leg_position_id error")
+	}
+	if err := client.CreateRequest(context.Background(), BuilderRFQCreateRequest{
+		LegPositionIDs: []pmtypes.String{"202", "101"},
+		Direction:      DirectionBuy,
+		RequestedSize:  RequestedSize{Unit: RequestedSizeShares, ValueE6: "1000000"},
+	}, &createResp); err == nil {
+		t.Fatal("expected BUY + shares unit mismatch error")
+	}
+	// Verify errors.As matches *clob.APIError across combo (via polyhttp.APIError alias).
+	errSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"error":"bad request","code":"INVALID_RFQ"}`))
+	}))
+	defer errSrv.Close()
+	errClient := NewBuilderRFQClient(BuilderRFQConfig{
+		Host:        errSrv.URL,
+		Credentials: &clob.Credentials{Key: "ck", Secret: "c2VjcmV0", Passphrase: "cp"},
+		AuthAddress: signer.Address().Hex(),
+	})
+	apiErrVal := errClient.GetStatus(context.Background(), "rfq-bad", &l2Status)
+	var clobAPIErr *clob.APIError
+	if !errors.As(apiErrVal, &clobAPIErr) || clobAPIErr.StatusCode != http.StatusBadRequest || clobAPIErr.Code != "INVALID_RFQ" {
+		t.Fatalf("expected *clob.APIError alias match from combo, got %v", apiErrVal)
+	}
+
+	// Verify SignTakerOrder SessionSigner ERC-6492 wrapping and non-POLY_1271 guard.
+	eoaClient := NewBuilderRFQClient(BuilderRFQConfig{
+		Host:        srv.URL,
+		Credentials: &clob.Credentials{Key: "ck", Secret: "c2VjcmV0", Passphrase: "cp"},
+		Signer:      signer,
+		Identity:    Identity{SignerAddress: signer.Address().Hex(), MakerAddress: signer.Address().Hex(), SignatureType: clob.SignatureTypeEOA},
+	})
+	if _, err := eoaClient.SignTakerOrder(&createResp, &SignTakerOrderOptions{SessionSigner: true}); err == nil {
+		t.Fatal("expected error when SessionSigner=true on EOA BuilderRFQClient")
+	}
+	sessOrder, err := client.SignTakerOrder(&createResp, &SignTakerOrderOptions{
+		Now:           func() time.Time { return time.Unix(1760000000, 0) },
+		SessionSigner: true,
+	})
+	if err != nil {
+		t.Fatalf("SignTakerOrder(SessionSigner): %v", err)
+	}
+	const erc6492Magic = "6492649264926492649264926492649264926492649264926492649264926492"
+	if !strings.HasSuffix(strings.ToLower(sessOrder.Signature), erc6492Magic) {
+		t.Fatalf("expected ERC-6492 suffix on taker order, got %q", sessOrder.Signature)
+	}
+}

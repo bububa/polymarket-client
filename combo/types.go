@@ -28,7 +28,25 @@ const (
 
 type Side string
 
-const SideYes Side = "YES"
+const (
+	SideYes Side = "YES"
+	SideNo  Side = "NO"
+)
+
+type RFQStatus string
+
+const (
+	RFQStatusCreated                     RFQStatus = "CREATED"
+	RFQStatusCollectingQuotes            RFQStatus = "COLLECTING_QUOTES"
+	RFQStatusAwaitingRequesterAcceptance RFQStatus = "AWAITING_REQUESTER_ACCEPTANCE"
+	RFQStatusAwaitingMakerConfirmation   RFQStatus = "AWAITING_MAKER_CONFIRMATION"
+	RFQStatusExecuting                   RFQStatus = "EXECUTING"
+	RFQStatusFilled                      RFQStatus = "FILLED"
+	RFQStatusFailed                      RFQStatus = "FAILED"
+	RFQStatusExpired                     RFQStatus = "EXPIRED"
+	RFQStatusCanceled                    RFQStatus = "CANCELED"
+	RFQStatusRejected                    RFQStatus = "REJECTED"
+)
 
 type RequestedSizeUnit string
 
@@ -40,8 +58,9 @@ const (
 type ConfirmationDecision string
 
 const (
-	ConfirmationConfirm ConfirmationDecision = "CONFIRM"
-	ConfirmationDecline ConfirmationDecision = "DECLINE"
+	ConfirmationConfirm  ConfirmationDecision = "CONFIRM"
+	ConfirmationDecline  ConfirmationDecision = "DECLINE"
+	ConfirmationTimedOut ConfirmationDecision = "TIMED_OUT"
 )
 
 type ExecutionStatus string
@@ -90,6 +109,7 @@ type Market struct {
 	Image       string          `json:"image"`
 	Volume      pmtypes.Float64 `json:"volume"`
 	Tags        []string        `json:"tags"`
+	Pending     bool            `json:"pending,omitempty"`
 }
 
 type MarketOutcome struct {
@@ -110,6 +130,7 @@ func (m *Market) UnmarshalJSON(data []byte) error {
 		Image         string           `json:"image"`
 		Volume        pmtypes.Float64  `json:"volume"`
 		Tags          []string         `json:"tags"`
+		Pending       bool             `json:"pending"`
 	}
 	if err := json.Unmarshal(data, &wire); err != nil {
 		return err
@@ -121,7 +142,7 @@ func (m *Market) UnmarshalJSON(data []byte) error {
 		ID: wire.ID, ConditionID: wire.ConditionID, Slug: wire.Slug, Title: wire.Title,
 		Yes:   MarketOutcome{Label: wire.Outcomes[0], PositionID: wire.PositionIDs[0], Price: wire.OutcomePrices[0]},
 		No:    MarketOutcome{Label: wire.Outcomes[1], PositionID: wire.PositionIDs[1], Price: wire.OutcomePrices[1]},
-		Image: wire.Image, Volume: wire.Volume, Tags: wire.Tags,
+		Image: wire.Image, Volume: wire.Volume, Tags: wire.Tags, Pending: wire.Pending,
 	}
 	return nil
 }
@@ -166,26 +187,27 @@ type SubmitQuoteRequest struct {
 	Identity
 	PriceE6     pmtypes.String `json:"price_e6"`
 	SizeE6      pmtypes.String `json:"size_e6"`
+	ValidUntil  int64          `json:"valid_until,omitempty"`
 	SignedOrder SignedOrder    `json:"signed_order"`
 }
 
-type QuoteResponse struct {
-	RFQID   RFQID   `json:"rfq_id"`
-	QuoteID QuoteID `json:"quote_id"`
-	Success bool    `json:"success"`
-	Status  string  `json:"status"`
+// Quote represents a stored maker quote returned inside an ExecutionHandoff.
+type Quote struct {
+	QuoteID     QuoteID `json:"quote_id"`
+	RFQID       RFQID   `json:"rfq_id"`
+	AuthAddress string  `json:"auth_address,omitempty"`
+	Identity
+	PriceE6     pmtypes.String `json:"price_e6"`
+	SizeE6      pmtypes.String `json:"size_e6"`
+	ValidUntil  pmtypes.Int64  `json:"valid_until,omitempty"`
+	SignedOrder SignedOrder    `json:"signed_order"`
+	ReceivedAt  pmtypes.Int64  `json:"received_at,omitempty"`
 }
 
 type CancelQuoteRequest struct {
 	RFQID   RFQID   `json:"rfq_id"`
 	QuoteID QuoteID `json:"quote_id"`
 	Identity
-}
-
-type CancelQuoteResponse struct {
-	RFQID   RFQID   `json:"rfq_id"`
-	QuoteID QuoteID `json:"quote_id"`
-	Success bool    `json:"success"`
 }
 
 type LastLookRequest struct {
@@ -195,10 +217,108 @@ type LastLookRequest struct {
 	Decision ConfirmationDecision `json:"decision"`
 }
 
-type LastLookResponse struct {
-	RFQID   RFQID   `json:"rfq_id"`
-	QuoteID QuoteID `json:"quote_id"`
-	Success bool    `json:"success"`
+// RFQRequest is the RFQ request as stored by the combinatorial RFQ engine.
+type RFQRequest struct {
+	RFQID             RFQID              `json:"rfq_id"`
+	AuthAddress       string             `json:"auth_address,omitempty"`
+	SignerAddress     string             `json:"signer_address,omitempty"`
+	MakerAddress      string             `json:"maker_address,omitempty"`
+	SignatureType     clob.SignatureType `json:"signature_type,omitempty"`
+	RequestorPublicID RequestorPublicID  `json:"requestor_public_id,omitempty"`
+	LegPositionIDs    []pmtypes.String   `json:"leg_position_ids"`
+	ConditionID       ComboConditionID   `json:"condition_id,omitempty"`
+	YesPositionID     pmtypes.String     `json:"yes_position_id,omitempty"`
+	NoPositionID      pmtypes.String     `json:"no_position_id,omitempty"`
+	Direction         Direction          `json:"direction"`
+	Side              Side               `json:"side"`
+	RequestedSize     *RequestedSize     `json:"requested_size,omitempty"`
+	CreatedAt         pmtypes.Int64      `json:"created_at,omitempty"`
+}
+
+// FillAllocation describes the accepted fill size and price for one maker quote.
+type FillAllocation struct {
+	MakerQuoteID  QuoteID        `json:"maker_quote_id"`
+	SignerAddress string         `json:"signer_address"`
+	MakerAddress  string         `json:"maker_address"`
+	SizeE6        pmtypes.String `json:"size_e6"`
+	PriceE6       pmtypes.String `json:"price_e6"`
+	ReceivedAt    pmtypes.Int64  `json:"received_at,omitempty"`
+}
+
+// FillBundle is the selected executable bundle of maker allocations.
+type FillBundle struct {
+	RequestedSharesE6   pmtypes.String   `json:"requested_shares_e6"`
+	RequestedNotionalE6 pmtypes.String   `json:"requested_notional_e6,omitempty"`
+	BlendedPriceE6      pmtypes.String   `json:"blended_price_e6"`
+	Allocations         []FillAllocation `json:"allocations"`
+}
+
+// MakerConfirmationSnapshot records one maker's last-look confirmation status.
+type MakerConfirmationSnapshot struct {
+	QuoteID       QuoteID              `json:"quote_id"`
+	SignerAddress string               `json:"signer_address"`
+	MakerAddress  string               `json:"maker_address"`
+	Decision      ConfirmationDecision `json:"decision,omitempty"`
+	Reason        string               `json:"reason,omitempty"`
+	RespondedAt   pmtypes.Int64        `json:"responded_at,omitempty"`
+}
+
+// RFQSnapshot is a point-in-time view of an RFQ and its competition/confirmation windows.
+type RFQSnapshot struct {
+	Request               RFQRequest                  `json:"request"`
+	Status                RFQStatus                   `json:"status"`
+	CompetitionStartedAt  pmtypes.Int64               `json:"competition_started_at,omitempty"`
+	CompetitionEndsAt     pmtypes.Int64               `json:"competition_ends_at,omitempty"`
+	ConfirmationStartedAt pmtypes.Int64               `json:"confirmation_started_at,omitempty"`
+	ConfirmationEndsAt    pmtypes.Int64               `json:"confirmation_ends_at,omitempty"`
+	QuoteID               QuoteID                     `json:"quote_id,omitempty"`
+	Bundle                *FillBundle                 `json:"bundle,omitempty"`
+	MakerConfirmations    []MakerConfirmationSnapshot `json:"maker_confirmations,omitempty"`
+}
+
+// RequesterAcceptance records the requester's signed acceptance of a selected quote.
+type RequesterAcceptance struct {
+	RFQID         RFQID              `json:"rfq_id"`
+	QuoteID       QuoteID            `json:"quote_id"`
+	AuthAddress   string             `json:"auth_address,omitempty"`
+	SignerAddress string             `json:"signer_address,omitempty"`
+	MakerAddress  string             `json:"maker_address,omitempty"`
+	SignatureType clob.SignatureType `json:"signature_type,omitempty"`
+	SignedOrder   SignedOrder        `json:"signed_order"`
+	AcceptedAt    pmtypes.Int64      `json:"accepted_at,omitempty"`
+}
+
+// WalletAssetDelta describes a reserved asset balance delta for onchain execution.
+type WalletAssetDelta struct {
+	Asset   string         `json:"asset"`
+	AssetID string         `json:"asset_id"`
+	Amount  pmtypes.String `json:"amount"`
+}
+
+// WalletReservation describes a wallet balance reservation for execution.
+type WalletReservation struct {
+	ActionID    string             `json:"action_id"`
+	User        string             `json:"user"`
+	WalletNonce pmtypes.Int64      `json:"wallet_nonce"`
+	Deltas      []WalletAssetDelta `json:"deltas"`
+}
+
+// ExecutionHandoff is produced when a confirmed RFQ is ready for onchain execution.
+type ExecutionHandoff struct {
+	ExecutionID         string              `json:"execution_id"`
+	Request             RFQRequest          `json:"request"`
+	QuoteID             QuoteID             `json:"quote_id"`
+	Bundle              FillBundle          `json:"bundle"`
+	RequesterAcceptance RequesterAcceptance `json:"requester_acceptance"`
+	MakerQuotes         []Quote             `json:"maker_quotes"`
+	Reservations        []WalletReservation `json:"reservations,omitempty"`
+	ReadyAt             pmtypes.Int64       `json:"ready_at,omitempty"`
+}
+
+// MakerConfirmationResult is returned by POST /v1/maker/confirmations.
+type MakerConfirmationResult struct {
+	Snapshot  *RFQSnapshot      `json:"snapshot,omitempty"`
+	Execution *ExecutionHandoff `json:"execution,omitempty"`
 }
 
 func NormalizeConditionID(value string) (ComboConditionID, error) {

@@ -7,10 +7,13 @@ import (
 	"math/big"
 	"strings"
 
+	"github.com/ethereum/go-ethereum/accounts"
 	"github.com/ethereum/go-ethereum/accounts/abi"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
+	ethmath "github.com/ethereum/go-ethereum/common/math"
 	"github.com/ethereum/go-ethereum/crypto"
+	"github.com/ethereum/go-ethereum/signer/core/apitypes"
 
 	"github.com/bububa/polymarket-client/internal/polyauth"
 )
@@ -19,6 +22,7 @@ const (
 	zeroAddress = "0x0000000000000000000000000000000000000000"
 
 	safeInitCodeHash = "0x2bce2127ff07fb632d16c8347c4ebf501f4841168bed00d9e6ef715ddb6fcecf"
+	safeFactoryName  = "Polymarket Contract Proxy Factory"
 
 	safeFactoryPolygon   = "0xaacFeEa03eb1561C4e67d661e40682Bd20E3541b"
 	safeMultisendPolygon = "0xA238CBeb142c10Ef7Ad8442C6D1f9E89e07e7761"
@@ -43,6 +47,9 @@ func (c *Client) SafeSubmitTransactionRequest(
 	}
 	if signer == nil {
 		return errors.New("relayer: signer is required")
+	}
+	if req == nil {
+		return errors.New("relayer: nil safe transaction args")
 	}
 	if req.ChainID == 0 {
 		return errors.New("relayer: chain id is required")
@@ -74,7 +81,7 @@ func (c *Client) SafeSubmitTransactionRequest(
 	safeAddress = common.HexToAddress(safeAddress).Hex()
 
 	relayPayload := NonceResponse{Address: from}
-	if err := c.GetRelayPayload(ctx, &relayPayload, NonceTypeSafe); err != nil {
+	if err := c.getExecuteParams(ctx, &relayPayload, NonceTypeSafe); err != nil {
 		return err
 	}
 	if relayPayload.Nonce == "" {
@@ -115,7 +122,9 @@ func (c *Client) SafeSubmitTransactionRequest(
 		return err
 	}
 
-	sig, err := crypto.Sign(digest, signer.PrivateKey())
+	// Gnosis Safe checkNSignatures treats v=31/32 as eth_sign over EIP-191 TextHash(digest).
+	// This matches Polymarket's official builder-relayer-client and ts-sdk byte-for-byte.
+	sig, err := crypto.Sign(accounts.TextHash(digest), signer.PrivateKey())
 	if err != nil {
 		return fmt.Errorf("relayer: sign safe transaction hash: %w", err)
 	}
@@ -125,6 +134,10 @@ func (c *Client) SafeSubmitTransactionRequest(
 		return err
 	}
 
+	safeValue := strings.TrimSpace(tx.Value)
+	if safeValue == "0" {
+		safeValue = ""
+	}
 	*out = SubmitTransactionRequest{
 		Type:        NonceTypeSafe,
 		From:        from,
@@ -142,9 +155,155 @@ func (c *Client) SafeSubmitTransactionRequest(
 			RefundReceiver: refundReceiver,
 		},
 		Metadata: req.Metadata,
-		Value:    tx.Value,
+		Value:    safeValue,
 	}
 	return nil
+}
+
+// SafeCreateSubmitTransactionRequest builds and signs a SAFE-CREATE relayer submit request
+// using EIP-712 CreateProxy typed data matching Polymarket's builder-relayer-client.
+func SafeCreateSubmitTransactionRequest(
+	signer *polyauth.Signer,
+	req *SafeCreateSubmitTransactionArgs,
+	out *SubmitTransactionRequest,
+) error {
+	if out == nil {
+		return errors.New("relayer: nil submit transaction output")
+	}
+	if signer == nil {
+		return errors.New("relayer: signer is required")
+	}
+	if req == nil {
+		return errors.New("relayer: nil safe create args")
+	}
+	if req.ChainID <= 0 {
+		return errors.New("relayer: chain id is required")
+	}
+
+	from := strings.TrimSpace(req.From)
+	if from == "" {
+		from = signer.Address().Hex()
+	}
+	if !common.IsHexAddress(from) {
+		return errors.New("relayer: from must be a valid address")
+	}
+	fromAddr := common.HexToAddress(from)
+
+	var safeFactory common.Address
+	if trimmed := strings.TrimSpace(req.SafeFactory); trimmed != "" {
+		if !common.IsHexAddress(trimmed) {
+			return errors.New("relayer: safe factory must be a valid address")
+		}
+		safeFactory = common.HexToAddress(trimmed)
+	} else {
+		config, err := relayerContractConfig(req.ChainID)
+		if err != nil {
+			return err
+		}
+		safeFactory = config.SafeFactory
+	}
+
+	paymentToken := strings.TrimSpace(req.PaymentToken)
+	if paymentToken == "" {
+		paymentToken = zeroAddress
+	}
+	if !common.IsHexAddress(paymentToken) {
+		return errors.New("relayer: paymentToken must be a valid address")
+	}
+	paymentTokenAddr := common.HexToAddress(paymentToken)
+
+	paymentReceiver := strings.TrimSpace(req.PaymentReceiver)
+	if paymentReceiver == "" {
+		paymentReceiver = zeroAddress
+	}
+	if !common.IsHexAddress(paymentReceiver) {
+		return errors.New("relayer: paymentReceiver must be a valid address")
+	}
+	paymentReceiverAddr := common.HexToAddress(paymentReceiver)
+
+	payment := defaultZero(req.Payment)
+	paymentInt, err := parseSafeUint256("payment", payment)
+	if err != nil {
+		return err
+	}
+
+	typedData := apitypes.TypedData{
+		Types: apitypes.Types{
+			"EIP712Domain": []apitypes.Type{
+				{Name: "name", Type: "string"},
+				{Name: "chainId", Type: "uint256"},
+				{Name: "verifyingContract", Type: "address"},
+			},
+			"CreateProxy": []apitypes.Type{
+				{Name: "paymentToken", Type: "address"},
+				{Name: "payment", Type: "uint256"},
+				{Name: "paymentReceiver", Type: "address"},
+			},
+		},
+		PrimaryType: "CreateProxy",
+		Domain: apitypes.TypedDataDomain{
+			Name:              safeFactoryName,
+			ChainId:           ethmath.NewHexOrDecimal256(req.ChainID),
+			VerifyingContract: safeFactory.Hex(),
+		},
+		Message: apitypes.TypedDataMessage{
+			"paymentToken":    paymentTokenAddr.Hex(),
+			"payment":         paymentInt.String(),
+			"paymentReceiver": paymentReceiverAddr.Hex(),
+		},
+	}
+
+	sig, err := polyauth.SignTypedData(signer, typedData)
+	if err != nil {
+		return fmt.Errorf("relayer: sign safe create typed data: %w", err)
+	}
+
+	addressT, _ := abi.NewType("address", "", nil)
+	encodedOwner, err := abi.Arguments{{Type: addressT}}.Pack(fromAddr)
+	if err != nil {
+		return fmt.Errorf("relayer: encode safe owner salt: %w", err)
+	}
+	safeAddress := getCreate2Address(common.HexToHash(safeInitCodeHash), safeFactory, crypto.Keccak256Hash(encodedOwner))
+
+	*out = SubmitTransactionRequest{
+		Type:        NonceTypeSafeCreate,
+		From:        fromAddr.Hex(),
+		To:          safeFactory.Hex(),
+		ProxyWallet: safeAddress.Hex(),
+		Data:        "0x",
+		Signature:   sig,
+		SignatureParams: &SignatureParams{
+			PaymentToken:    paymentTokenAddr.Hex(),
+			Payment:         paymentInt.String(),
+			PaymentReceiver: paymentReceiverAddr.Hex(),
+		},
+		Metadata: req.Metadata,
+	}
+	return nil
+}
+
+// SafeCreateSubmitTransactionRequest builds and signs a SAFE-CREATE relayer submit request.
+func (c *Client) SafeCreateSubmitTransactionRequest(
+	_ context.Context,
+	signer *polyauth.Signer,
+	req *SafeCreateSubmitTransactionArgs,
+	out *SubmitTransactionRequest,
+) error {
+	return SafeCreateSubmitTransactionRequest(signer, req, out)
+}
+
+// DeploySafe builds, signs, and submits a SAFE-CREATE request through the relayer.
+func (c *Client) DeploySafe(
+	ctx context.Context,
+	signer *polyauth.Signer,
+	req *SafeCreateSubmitTransactionArgs,
+	out *SubmitTransactionResponse,
+) error {
+	var submitReq SubmitTransactionRequest
+	if err := c.SafeCreateSubmitTransactionRequest(ctx, signer, req, &submitReq); err != nil {
+		return err
+	}
+	return c.SubmitTransaction(ctx, &submitReq, out)
 }
 
 func aggregateSafeTransactions(txs []SafeTransaction, chainID int64) (SafeTransaction, error) {
@@ -409,7 +568,7 @@ type relayerContracts struct {
 
 func relayerContractConfig(chainID int64) (relayerContracts, error) {
 	switch chainID {
-	case 137:
+	case 137, 80002:
 		return relayerContracts{
 			SafeFactory:   common.HexToAddress(safeFactoryPolygon),
 			SafeMultisend: common.HexToAddress(safeMultisendPolygon),

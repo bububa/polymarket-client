@@ -19,34 +19,40 @@ type TradeParams struct {
 }
 
 // OpenOrderParams filters GET /data/orders requests.
+// Note: as of December 14, 2026, setting AssetID requires also setting Market.
 type OpenOrderParams struct {
 	// ID filters by order identifier.
 	ID string `url:"id,omitempty"`
 	// Market filters by condition ID.
 	Market string `url:"market,omitempty"`
-	// AssetID filters by conditional token identifier.
+	// AssetID filters by conditional token / position identifier (requires Market).
 	AssetID string `url:"asset_id,omitempty"`
 	// NextCursor Cursor for pagination (base64 encoded offset)
 	NextCursor string `url:"next_cursor,omitempty" json:"next_cursor,omitempty"`
 }
 
-// PriceHistoryParams filters GET /prices-history requests.
-type PriceHistoryParams struct {
-	// Market is the condition ID.
-	Market string `url:"market,omitempty"`
-	// StartTS is the start Unix timestamp.
-	StartTS int64 `url:"startTs,omitempty"`
-	// EndTS is the end Unix timestamp.
-	EndTS int64 `url:"endTs,omitempty"`
-	// Fidelity controls the data point density.
-	Fidelity int `url:"fidelity,omitempty"`
-	// Interval sets the bucket size (e.g. "5m", "1h").
-	Interval string `url:"interval,omitempty"`
+// WalletOpenOrderParams filters GET /data/wallet-open-orders requests.
+type WalletOpenOrderParams struct {
+	// Market filters by condition ID.
+	Market string
+	// AssetID filters by outcome token / position ID.
+	AssetID string
+	// SessionKeys filters by up to 50 signer EOA addresses (wallet owner or session signers).
+	SessionKeys []string
+	// Cursor is the opaque pagination cursor from the previous page's next_cursor.
+	Cursor string
+}
+
+// CancelWalletOrdersRequest is the request body for DELETE /cancel-wallet-orders.
+// Set exactly one of OrderIDs (1..1000) or All (true).
+type CancelWalletOrdersRequest struct {
+	OrderIDs []string `json:"order_ids,omitempty"`
+	All      bool     `json:"all,omitempty"`
 }
 
 // BatchPriceHistoryParams is the request body for POST /batch-prices-history.
 type BatchPriceHistoryParams struct {
-	// Markets lists the condition IDs to query.
+	// Markets lists the market asset IDs (token/position IDs, 1 to 20) to query.
 	Markets []string `json:"markets"`
 	// StartTS is the start Unix timestamp.
 	StartTS int64 `json:"start_ts,omitempty"`
@@ -68,8 +74,10 @@ type RebateParams struct {
 
 // DropNotificationParams identifies notifications to dismiss.
 type DropNotificationParams struct {
-	// IDs is the list of notification identifiers to drop.
-	IDs []string `url:"ids,omitempty"`
+	// IDs is the list of notification identifiers to drop (encoded as comma-separated ids).
+	IDs []string
+	// SignatureType optionally specifies the wallet signature mode.
+	SignatureType *SignatureType
 }
 
 // OrderMarketCancelParams targets orders for partial cancellation.
@@ -100,14 +108,12 @@ type RewardsMarketParams struct {
 type RewardsMarketsMultiParams struct {
 	// Q searches market questions/descriptions.
 	Q string `url:"q,omitempty"`
+	// MarketID filters by market ID.
+	MarketID string `url:"market_id,omitempty"`
 	// TagSlugs filters by tag slug. Multiple values are ORed by the API.
 	TagSlugs []string `url:"tag_slug,omitempty"`
 	// EventID filters by event ID. Multiple values are ORed by the API.
-	EventID []string `url:"event_id,omitempty"`
-	// EventIDs filters by event ID. Multiple values are ORed by the API.
-	//
-	// Deprecated: use EventID to match the official string query parameter.
-	EventIDs []Int `url:"event_id,omitempty"`
+	EventID []int `url:"event_id,omitempty"`
 	// EventTitle searches event titles case-insensitively.
 	EventTitle string `url:"event_title,omitempty"`
 	// OrderBy sets the sort field.
@@ -198,78 +204,4 @@ type BuilderTradeParams struct {
 	BuilderCode string `url:"builder_code,omitempty"`
 	// NextCursor is the pagination cursor.
 	NextCursor string `url:"next_cursor,omitempty"`
-}
-
-// CreateRFQRequest is the body for POST /rfq/request.
-type CreateRFQRequest struct {
-	// AssetIn is the ERC-20 address of the asset being sent.
-	AssetIn string `json:"assetIn"`
-	// AssetOut is the ERC-20 address of the asset being received.
-	AssetOut string `json:"assetOut"`
-	// AmountIn is the input quantity.
-	AmountIn Float64 `json:"amountIn"`
-	// AmountOut is the desired output quantity.
-	AmountOut Float64 `json:"amountOut"`
-	// UserType identifies the signature method.
-	UserType SignatureType `json:"userType"`
-}
-
-// CancelRFQRequest is the body for DELETE /rfq/request.
-type CancelRFQRequest struct {
-	// RequestID identifies the RFQ to cancel.
-	RequestID string `json:"requestId"`
-}
-
-// CreateRFQQuoteRequest is the body for POST /rfq/quote.
-type CreateRFQQuoteRequest struct {
-	// RequestID references the original RFQ request.
-	RequestID string `json:"requestId"`
-	// AssetIn is the ERC-20 address being sent.
-	AssetIn string `json:"assetIn"`
-	// AssetOut is the ERC-20 address being received.
-	AssetOut string `json:"assetOut"`
-	// AmountIn is the input quantity.
-	AmountIn Float64 `json:"amountIn"`
-	// AmountOut is the quoted output quantity.
-	AmountOut Float64 `json:"amountOut"`
-	// UserType identifies the signature method.
-	UserType SignatureType `json:"userType"`
-}
-
-// CancelRFQQuoteRequest is the body for DELETE /rfq/quote.
-type CancelRFQQuoteRequest struct {
-	// QuoteID identifies the quote to cancel.
-	QuoteID string `json:"quoteId"`
-}
-
-// RFQListParams filters GET /rfq/data/* listing endpoints.
-type RFQListParams struct {
-	// Offset is the start index.
-	Offset string `url:"offset,omitempty"`
-	// Limit sets the maximum returned results.
-	Limit int `url:"limit,omitempty"`
-	// State filters by quote/request state.
-	State string `url:"state,omitempty"`
-	// RequestIDs filters by request IDs.
-	RequestIDs []string `url:"requestIds,omitempty"`
-	// QuoteIDs filters by quote IDs.
-	QuoteIDs []string `url:"quoteIds,omitempty"`
-	// Markets filters by condition IDs.
-	Markets []string `url:"markets,omitempty"`
-	// SizeMin filters by minimum trade size.
-	SizeMin Float64 `url:"sizeMin,omitempty"`
-	// SizeMax filters by maximum trade size.
-	SizeMax Float64 `url:"sizeMax,omitempty"`
-	// SizeUSDCMin filters by minimum USDC value.
-	SizeUSDCMin Float64 `url:"sizeUsdcMin,omitempty"`
-	// SizeUSDCMax filters by maximum USDC value.
-	SizeUSDCMax Float64 `url:"sizeUsdcMax,omitempty"`
-	// PriceMin filters by minimum price.
-	PriceMin Float64 `url:"priceMin,omitempty"`
-	// PriceMax filters by maximum price.
-	PriceMax Float64 `url:"priceMax,omitempty"`
-	// SortBy sets the sort field.
-	SortBy string `url:"sortBy,omitempty"`
-	// SortDir sets the sort direction (asc/desc).
-	SortDir string `url:"sortDir,omitempty"`
 }

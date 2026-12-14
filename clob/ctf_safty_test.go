@@ -130,7 +130,7 @@ func TestBuildCTFTransactions_ABIRoundTrip(t *testing.T) {
 			t.Fatalf("unpack neg-risk redeemPositions calldata: %v", err)
 		}
 
-		assertAddressEqualCTF(t, "collateralToken placeholder", common.Address{}, values[0].(common.Address))
+		assertAddressEqualCTF(t, "collateralToken", common.HexToAddress(ContractAddressPUSD), values[0].(common.Address))
 		assertHashEqualCTF(t, "parentCollectionID placeholder", common.Hash{}, values[1].([32]byte))
 		assertHashEqualCTF(t, "conditionID", req.ConditionID, values[2].([32]byte))
 		assertBigIntSliceEqualCTF(t, "indexSets placeholder", BinaryPartition(), values[3].([]*big.Int))

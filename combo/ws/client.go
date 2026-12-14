@@ -102,6 +102,7 @@ func (c *Client) Open(ctx context.Context) (*Session, error) {
 	if err != nil {
 		return nil, fmt.Errorf("combo ws: dial: %w", err)
 	}
+	conn.SetReadLimit(1 << 20)
 	runCtx, cancel := context.WithCancel(context.Background())
 	comboClient := combo.NewClient("", combo.WithCredentials(*c.credentials), combo.WithIdentity(c.identity), combo.WithSigner(c.signer), combo.WithAuthAddress(c.signer.Address().Hex()), combo.WithChainID(c.chainID))
 	s := &Session{conn: conn, ctx: runCtx, cancel: cancel, events: make(chan Event, c.eventBuffer), errs: make(chan error, 1), done: make(chan struct{}), readDone: make(chan struct{}), pending: make(map[string][]chan pendingResult), ackTimeout: c.ackTimeout, maxPending: c.maxPending, builder: combo.NewQuoteBuilder(comboClient), identity: c.identity}
@@ -122,6 +123,21 @@ func (c *Client) Open(ctx context.Context) (*Session, error) {
 			return nil, err
 		}
 		return s, nil
+	case <-s.done:
+		var err error
+		select {
+		case err = <-authCh:
+		default:
+			select {
+			case err = <-s.errs:
+			default:
+			}
+		}
+		s.Close()
+		if err != nil {
+			return nil, err
+		}
+		return nil, errors.New("combo ws: connection closed before authentication completed")
 	case <-timer.C:
 		s.Close()
 		return nil, errors.New("combo ws: authentication timed out")
@@ -291,7 +307,7 @@ func (s *Session) removePending(key string, target chan pendingResult) {
 		s.pending[key] = items
 	}
 }
-func (s *Session) resolve(key string, value any, err error) {
+func (s *Session) resolve(key string, value any, err error) bool {
 	s.pendingMu.Lock()
 	items := s.pending[key]
 	if len(items) > 0 {
@@ -303,7 +319,9 @@ func (s *Session) resolve(key string, value any, err error) {
 	s.pendingMu.Unlock()
 	if len(items) > 0 {
 		items[0] <- pendingResult{value: value, err: err}
+		return true
 	}
+	return false
 }
 func (s *Session) wait(ctx context.Context, key string, ch chan pendingResult) (any, error) {
 	timer := time.NewTimer(s.ackTimeout)
@@ -335,8 +353,8 @@ func (s *Session) readLoop() {
 			return
 		}
 		if err := s.handle(payload); err != nil {
-			s.shutdown(err)
-			return
+			s.reportError(err)
+			continue
 		}
 	}
 }
@@ -353,10 +371,13 @@ func (s *Session) handle(payload []byte) error {
 		if err := json.Unmarshal(payload, &msg); err != nil {
 			return err
 		}
+		var authErr error
 		if !msg.Success {
-			s.auth <- fmt.Errorf("combo ws: authentication failed: %s", msg.Error)
-		} else {
-			s.auth <- nil
+			authErr = fmt.Errorf("combo ws: authentication failed: %s", msg.Error)
+		}
+		select {
+		case s.auth <- authErr:
+		default:
 		}
 		return nil
 	case "RFQ_REQUEST":
@@ -441,8 +462,7 @@ func (s *Session) handle(payload []byte) error {
 		if err != nil {
 			return err
 		}
-		if key != "" {
-			s.resolve(key, nil, &rfqErr)
+		if key != "" && s.resolve(key, nil, &rfqErr) {
 			return nil
 		}
 		s.reportError(&rfqErr)
