@@ -119,16 +119,18 @@ func TestPolyboltControlFrameSplittingAndPacing(t *testing.T) {
 }
 
 func TestValidateSubscriptionRejectsBinanceOffCryptoSpot(t *testing.T) {
-	if err := ValidateSubscription(CryptoPriceSubscription("btcusd", ProviderBinance)); err != nil {
+	spot := CryptoPriceSubscription("btcusd", ProviderBinance)
+	if err := ValidateSubscription(&spot); err != nil {
 		t.Fatalf("expected binance on price.crypto to succeed, got %v", err)
 	}
-	for _, sub := range []Subscription{
+	subs := []Subscription{
 		CryptoTwapSubscription("btcusd", ProviderBinance),
 		EquityPriceSubscription("aapl", ProviderBinance),
 		EquityTwapSubscription("aapl", ProviderBinance),
-	} {
-		if err := ValidateSubscription(sub); err == nil {
-			t.Fatalf("expected error for binance on %s", sub.Channel)
+	}
+	for i := range subs {
+		if err := ValidateSubscription(&subs[i]); err == nil {
+			t.Fatalf("expected error for binance on %s", subs[i].Channel)
 		}
 	}
 }
@@ -323,10 +325,10 @@ func TestWave41PolyboltInflightOverlapMixedBatchAndPermanentReplayEviction(t *te
 	c1.subsMu.Lock()
 	for i := 0; i < MaxSubscriptions-1; i++ {
 		sub := CryptoPriceSubscription(fmt.Sprintf("sym%dusd", i), ProviderBinance)
-		c1.subs[subscriptionKey(sub)] = sub
+		c1.subs[subscriptionKey(&sub)] = sub
 	}
 	overlapSub := CryptoPriceSubscription("sym0usd", ProviderBinance)
-	c1.inflightSubs[subscriptionKey(overlapSub)] = 1
+	c1.inflightSubs[subscriptionKey(&overlapSub)] = 1
 	c1.subsMu.Unlock()
 
 	// Adding the 64th distinct key must succeed (63 + 0 inflightOnly + 1 = 64 <= 64).
@@ -455,8 +457,8 @@ func TestWave41PolyboltInflightOverlapMixedBatchAndPermanentReplayEviction(t *te
 
 	// Verify badSub was evicted while goodSub remained tracked.
 	c3.subsMu.Lock()
-	_, badExists := c3.subs[subscriptionKey(badSub)]
-	_, goodExists := c3.subs[subscriptionKey(goodSub)]
+	_, badExists := c3.subs[subscriptionKey(&badSub)]
+	_, goodExists := c3.subs[subscriptionKey(&goodSub)]
 	c3.subsMu.Unlock()
 	if badExists {
 		t.Fatal("expected permanently rejected badSub to be evicted from c.subs during replay")

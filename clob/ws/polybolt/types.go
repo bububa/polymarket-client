@@ -21,6 +21,14 @@ const (
 	DefaultTwapWindowSeconds = 60
 )
 
+var (
+	// ErrNilOutput is returned when a caller passes a nil output pointer.
+	ErrNilOutput = errors.New("polybolt: output parameter must not be nil")
+	// ErrEmptyPayload is returned by DecodeBestBidAsk or DecodeEsportsSeries when a
+	// snapshot carries an empty array ([]) or null payload (no live data yet).
+	ErrEmptyPayload = errors.New("polybolt: empty payload")
+)
+
 // Channel identifies a PolyBolt subscription channel.
 type Channel string
 
@@ -161,7 +169,10 @@ func EsportsSeriesSubscription(eventID string, provider ...Provider) Subscriptio
 }
 
 // ValidateSubscription validates a PolyBolt subscription against the official contract.
-func ValidateSubscription(sub Subscription) error {
+func ValidateSubscription(sub *Subscription) error {
+	if sub == nil {
+		return errors.New("polybolt: subscription is nil")
+	}
 	switch sub.Channel {
 	case ChannelPriceCrypto, ChannelPriceCryptoTwap:
 		if err := validateCryptoSymbol(sub.Filter.Symbol); err != nil {
@@ -267,11 +278,12 @@ func validateEquitySymbol(symbol string) error {
 	return nil
 }
 
-func normalizeSubscription(sub Subscription) Subscription {
-	if sub.Channel == ChannelPriceEquity || sub.Channel == ChannelPriceEquityTwap {
-		sub.Filter.Symbol = strings.ToLower(strings.TrimSpace(sub.Filter.Symbol))
+func normalizeSubscription(sub *Subscription) Subscription {
+	out := *sub
+	if out.Channel == ChannelPriceEquity || out.Channel == ChannelPriceEquityTwap {
+		out.Filter.Symbol = strings.ToLower(strings.TrimSpace(out.Filter.Symbol))
 	}
-	return sub
+	return out
 }
 
 func trimLeadingZeros(s string) string {
@@ -305,7 +317,7 @@ func isCanonicalPositiveInt(s string, maxLen int) bool {
 	return isDecimalDigits(s, 1, maxLen)
 }
 
-func subscriptionKey(sub Subscription) string {
+func subscriptionKey(sub *Subscription) string {
 	return fmt.Sprintf("%s|%s|%s|%d|%s|%s",
 		sub.Channel,
 		strings.ToLower(strings.TrimSpace(sub.Filter.Symbol)),
@@ -551,126 +563,156 @@ type EsportsSeriesDoc struct {
 	RecentPlays        json.RawMessage     `json:"recent_plays"`
 }
 
-// DecodeCryptoPoint decodes a live price.crypto payload.
-func (e Envelope) DecodeCryptoPoint() (*CryptoPoint, error) {
+// DecodeCryptoPoint decodes a live price.crypto payload into out.
+func (e *Envelope) DecodeCryptoPoint(out *CryptoPoint) error {
+	if e == nil {
+		return errors.New("polybolt: envelope is nil")
+	}
+	if out == nil {
+		return ErrNilOutput
+	}
 	if e.Snapshot {
-		return nil, errors.New("polybolt: envelope is a snapshot, use DecodeCryptoSnapshot")
+		return errors.New("polybolt: envelope is a snapshot, use DecodeCryptoSnapshot")
 	}
-	var out CryptoPoint
-	if err := json.Unmarshal(e.Payload, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
+	*out = CryptoPoint{}
+	return json.Unmarshal(e.Payload, out)
 }
 
-// DecodeCryptoSnapshot decodes a snapshot price.crypto payload.
-func (e Envelope) DecodeCryptoSnapshot() (*CryptoSnapshot, error) {
+// DecodeCryptoSnapshot decodes a snapshot price.crypto payload into out.
+func (e *Envelope) DecodeCryptoSnapshot(out *CryptoSnapshot) error {
+	if e == nil {
+		return errors.New("polybolt: envelope is nil")
+	}
+	if out == nil {
+		return ErrNilOutput
+	}
 	if !e.Snapshot {
-		return nil, errors.New("polybolt: envelope is not a snapshot, use DecodeCryptoPoint")
+		return errors.New("polybolt: envelope is not a snapshot, use DecodeCryptoPoint")
 	}
-	var out CryptoSnapshot
-	if err := json.Unmarshal(e.Payload, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
+	*out = CryptoSnapshot{}
+	return json.Unmarshal(e.Payload, out)
 }
 
-// DecodeEquityPoint decodes a live price.equity payload.
-func (e Envelope) DecodeEquityPoint() (*EquityPoint, error) {
+// DecodeEquityPoint decodes a live price.equity payload into out.
+func (e *Envelope) DecodeEquityPoint(out *EquityPoint) error {
+	if e == nil {
+		return errors.New("polybolt: envelope is nil")
+	}
+	if out == nil {
+		return ErrNilOutput
+	}
 	if e.Snapshot {
-		return nil, errors.New("polybolt: envelope is a snapshot, use DecodeEquitySnapshot")
+		return errors.New("polybolt: envelope is a snapshot, use DecodeEquitySnapshot")
 	}
-	var out EquityPoint
-	if err := json.Unmarshal(e.Payload, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
+	*out = EquityPoint{}
+	return json.Unmarshal(e.Payload, out)
 }
 
-// DecodeEquitySnapshot decodes a snapshot price.equity payload.
-func (e Envelope) DecodeEquitySnapshot() (*EquitySnapshot, error) {
+// DecodeEquitySnapshot decodes a snapshot price.equity payload into out.
+func (e *Envelope) DecodeEquitySnapshot(out *EquitySnapshot) error {
+	if e == nil {
+		return errors.New("polybolt: envelope is nil")
+	}
+	if out == nil {
+		return ErrNilOutput
+	}
 	if !e.Snapshot {
-		return nil, errors.New("polybolt: envelope is not a snapshot, use DecodeEquityPoint")
+		return errors.New("polybolt: envelope is not a snapshot, use DecodeEquityPoint")
 	}
-	var out EquitySnapshot
-	if err := json.Unmarshal(e.Payload, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
+	*out = EquitySnapshot{}
+	return json.Unmarshal(e.Payload, out)
 }
 
-// DecodeTwapPoint decodes a live price.crypto.twap payload.
-func (e Envelope) DecodeTwapPoint() (*TwapPoint, error) {
+// DecodeTwapPoint decodes a live price.crypto.twap payload into out.
+func (e *Envelope) DecodeTwapPoint(out *TwapPoint) error {
+	if e == nil {
+		return errors.New("polybolt: envelope is nil")
+	}
+	if out == nil {
+		return ErrNilOutput
+	}
 	if e.Snapshot {
-		return nil, errors.New("polybolt: envelope is a snapshot, use DecodeTwapSnapshot")
+		return errors.New("polybolt: envelope is a snapshot, use DecodeTwapSnapshot")
 	}
-	var out TwapPoint
-	if err := json.Unmarshal(e.Payload, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
+	*out = TwapPoint{}
+	return json.Unmarshal(e.Payload, out)
 }
 
-// DecodeTwapSnapshot decodes a snapshot price.crypto.twap payload.
-func (e Envelope) DecodeTwapSnapshot() (*TwapSnapshot, error) {
+// DecodeTwapSnapshot decodes a snapshot price.crypto.twap payload into out.
+func (e *Envelope) DecodeTwapSnapshot(out *TwapSnapshot) error {
+	if e == nil {
+		return errors.New("polybolt: envelope is nil")
+	}
+	if out == nil {
+		return ErrNilOutput
+	}
 	if !e.Snapshot {
-		return nil, errors.New("polybolt: envelope is not a snapshot, use DecodeTwapPoint")
+		return errors.New("polybolt: envelope is not a snapshot, use DecodeTwapPoint")
 	}
-	var out TwapSnapshot
-	if err := json.Unmarshal(e.Payload, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
+	*out = TwapSnapshot{}
+	return json.Unmarshal(e.Payload, out)
 }
 
-// DecodeEquityTwapPoint decodes a live price.equity.twap payload.
-func (e Envelope) DecodeEquityTwapPoint() (*EquityTwapPoint, error) {
+// DecodeEquityTwapPoint decodes a live price.equity.twap payload into out.
+func (e *Envelope) DecodeEquityTwapPoint(out *EquityTwapPoint) error {
+	if e == nil {
+		return errors.New("polybolt: envelope is nil")
+	}
+	if out == nil {
+		return ErrNilOutput
+	}
 	if e.Snapshot {
-		return nil, errors.New("polybolt: envelope is a snapshot, use DecodeEquityTwapSnapshot")
+		return errors.New("polybolt: envelope is a snapshot, use DecodeEquityTwapSnapshot")
 	}
-	var out EquityTwapPoint
-	if err := json.Unmarshal(e.Payload, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
+	*out = EquityTwapPoint{}
+	return json.Unmarshal(e.Payload, out)
 }
 
-// DecodeEquityTwapSnapshot decodes a snapshot price.equity.twap payload.
-func (e Envelope) DecodeEquityTwapSnapshot() (*EquityTwapSnapshot, error) {
+// DecodeEquityTwapSnapshot decodes a snapshot price.equity.twap payload into out.
+func (e *Envelope) DecodeEquityTwapSnapshot(out *EquityTwapSnapshot) error {
+	if e == nil {
+		return errors.New("polybolt: envelope is nil")
+	}
+	if out == nil {
+		return ErrNilOutput
+	}
 	if !e.Snapshot {
-		return nil, errors.New("polybolt: envelope is not a snapshot, use DecodeEquityTwapPoint")
+		return errors.New("polybolt: envelope is not a snapshot, use DecodeEquityTwapPoint")
 	}
-	var out EquityTwapSnapshot
-	if err := json.Unmarshal(e.Payload, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
+	*out = EquityTwapSnapshot{}
+	return json.Unmarshal(e.Payload, out)
 }
 
-// DecodeBestBidAsk decodes a price.polymarket payload.
-// Returns (nil, nil) when the snapshot payload is an empty array ([]) for a cold token.
-func (e Envelope) DecodeBestBidAsk() (*BestBidAsk, error) {
+// DecodeBestBidAsk decodes a price.polymarket payload into out.
+// Returns ErrEmptyPayload when the snapshot payload is an empty array ([]) or null for a cold token.
+func (e *Envelope) DecodeBestBidAsk(out *BestBidAsk) error {
+	if e == nil {
+		return errors.New("polybolt: envelope is nil")
+	}
+	if out == nil {
+		return ErrNilOutput
+	}
 	trimmed := bytes.TrimSpace(e.Payload)
 	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("[]")) || bytes.Equal(trimmed, []byte("null")) {
-		return nil, nil
+		return ErrEmptyPayload
 	}
-	var out BestBidAsk
-	if err := json.Unmarshal(trimmed, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
+	*out = BestBidAsk{}
+	return json.Unmarshal(trimmed, out)
 }
 
-// DecodeEsportsSeries decodes an esports.series payload.
-// Returns (nil, nil) when a snapshot carries null (no live document yet).
-func (e Envelope) DecodeEsportsSeries() (*EsportsSeriesDoc, error) {
+// DecodeEsportsSeries decodes an esports.series payload into out.
+// Returns ErrEmptyPayload when a snapshot carries null (no live document yet).
+func (e *Envelope) DecodeEsportsSeries(out *EsportsSeriesDoc) error {
+	if e == nil {
+		return errors.New("polybolt: envelope is nil")
+	}
+	if out == nil {
+		return ErrNilOutput
+	}
 	trimmed := bytes.TrimSpace(e.Payload)
 	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
-		return nil, nil
+		return ErrEmptyPayload
 	}
-	var out EsportsSeriesDoc
-	if err := json.Unmarshal(trimmed, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
+	*out = EsportsSeriesDoc{}
+	return json.Unmarshal(trimmed, out)
 }

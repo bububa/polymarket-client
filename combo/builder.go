@@ -23,6 +23,58 @@ import (
 
 const comboOrderProtocolVersion = "3"
 
+const orderType = "Order(uint256 salt,address maker,address signer,uint256 tokenId,uint256 makerAmount,uint256 takerAmount,uint8 side,uint8 signatureType,uint256 timestamp,bytes32 metadata,bytes32 builder)"
+const typedSignType = "TypedDataSign(Order contents,string name,string version,uint256 chainId,address verifyingContract,bytes32 salt)" + orderType
+
+var (
+	comboBigOne                = big.NewInt(1)
+	comboSaltMax               = new(big.Int).SetUint64(^uint64(0) >> 1)
+	comboOrderTypeHash         = crypto.Keccak256Hash([]byte(orderType))
+	comboTypedSignTypeHash     = crypto.Keccak256Hash([]byte(typedSignType))
+	comboDepositWalletNameHash = crypto.Keccak256Hash([]byte("DepositWallet"))
+	comboDepositWalletVerHash  = crypto.Keccak256Hash([]byte("1"))
+	comboTypedSignArgs         abi.Arguments
+	comboOrderContentsArgs     abi.Arguments
+)
+
+func init() {
+	mustType := func(t string) abi.Type {
+		typ, err := abi.NewType(t, "", nil)
+		if err != nil {
+			panic("combo: invalid ABI type " + t + ": " + err.Error())
+		}
+		return typ
+	}
+	bytes32T := mustType("bytes32")
+	uint256T := mustType("uint256")
+	addressT := mustType("address")
+	uint8T := mustType("uint8")
+
+	comboTypedSignArgs = abi.Arguments{
+		{Type: bytes32T},
+		{Type: bytes32T},
+		{Type: bytes32T},
+		{Type: bytes32T},
+		{Type: uint256T},
+		{Type: addressT},
+		{Type: bytes32T},
+	}
+	comboOrderContentsArgs = abi.Arguments{
+		{Type: bytes32T},
+		{Type: uint256T},
+		{Type: addressT},
+		{Type: addressT},
+		{Type: uint256T},
+		{Type: uint256T},
+		{Type: uint256T},
+		{Type: uint8T},
+		{Type: uint8T},
+		{Type: uint256T},
+		{Type: bytes32T},
+		{Type: bytes32T},
+	}
+}
+
 type QuoteOptions struct {
 	Price         string
 	Size          string
@@ -45,62 +97,70 @@ func NewQuoteBuilder(client *Client) *QuoteBuilder {
 	return &QuoteBuilder{client: client, now: time.Now}
 }
 
-func (b *QuoteBuilder) BuildAndSign(request QuoteRequest, opts QuoteOptions) (*BuiltQuote, error) {
+func (b *QuoteBuilder) BuildAndSign(request *QuoteRequest, opts *QuoteOptions, out *BuiltQuote) error {
+	if out == nil {
+		return ErrNilOutput
+	}
 	if b == nil || b.client == nil {
-		return nil, errors.New("combo: quote builder client is required")
+		return errors.New("combo: quote builder client is required")
 	}
 	if b.client.signer == nil {
-		return nil, errors.New("combo: signer is required")
+		return errors.New("combo: signer is required")
+	}
+	if request == nil {
+		return errors.New("combo: quote request is nil")
+	}
+	if opts == nil {
+		return errors.New("combo: quote options are nil")
 	}
 	if err := validateOrderIdentity(b.client.identity, b.client.signer); err != nil {
-		return nil, err
+		return err
 	}
 	if request.Side != SideYes {
-		return nil, errors.New("combo: only YES-side rfq requests are supported")
+		return errors.New("combo: only YES-side rfq requests are supported")
 	}
 	if _, err := NormalizeConditionID(string(request.ConditionID)); err != nil {
-		return nil, err
+		return err
 	}
 	price, err := decimalToE6(opts.Price)
 	if err != nil {
-		return nil, fmt.Errorf("combo: invalid price: %w", err)
+		return fmt.Errorf("combo: invalid price: %w", err)
 	}
-	one := big.NewInt(1_000_000)
-	if price.Sign() <= 0 || price.Cmp(one) >= 0 {
-		return nil, errors.New("combo: price must be greater than 0 and less than 1")
+	if price.Sign() <= 0 || price.Cmp(comboOneE6) >= 0 {
+		return errors.New("combo: price must be greater than 0 and less than 1")
 	}
 	requested, err := positiveBigInt(string(request.RequestedSize.ValueE6))
 	if err != nil {
-		return nil, fmt.Errorf("combo: invalid requested size: %w", err)
+		return fmt.Errorf("combo: invalid requested size: %w", err)
 	}
 	maxSize := new(big.Int).Set(requested)
 	if request.RequestedSize.Unit == RequestedSizeNotional {
-		maxSize.Mul(maxSize, one).Quo(maxSize, price)
+		maxSize.Mul(maxSize, comboOneE6).Quo(maxSize, price)
 	} else if request.RequestedSize.Unit != RequestedSizeShares {
-		return nil, errors.New("combo: invalid requested size unit")
+		return errors.New("combo: invalid requested size unit")
 	}
 	size := new(big.Int).Set(maxSize)
 	if opts.Size != "" {
 		size, err = decimalToE6(opts.Size)
 		if err != nil {
-			return nil, fmt.Errorf("combo: invalid size: %w", err)
+			return fmt.Errorf("combo: invalid size: %w", err)
 		}
 	}
 	if size.Sign() <= 0 {
-		return nil, errors.New("combo: quote size must be positive")
+		return errors.New("combo: quote size must be positive")
 	}
 	source := opts.Source
 	if source == "" {
 		source = QuoteSourceCollateral
 	}
 	if source != QuoteSourceCollateral && source != QuoteSourceInventory {
-		return nil, errors.New("combo: invalid quote source")
+		return errors.New("combo: invalid quote source")
 	}
 
 	orderPrice := new(big.Int).Set(price)
 	useComplement := (request.Direction == DirectionBuy && source == QuoteSourceCollateral) || (request.Direction == DirectionSell && source == QuoteSourceInventory)
 	if useComplement {
-		orderPrice.Sub(one, orderPrice)
+		orderPrice.Sub(comboOneE6, orderPrice)
 	}
 	var tokenID pmtypes.String
 	if request.Direction == DirectionBuy {
@@ -116,31 +176,31 @@ func (b *QuoteBuilder) BuildAndSign(request QuoteRequest, opts QuoteOptions) (*B
 			tokenID = request.NoPositionID
 		}
 	} else {
-		return nil, errors.New("combo: invalid rfq direction")
+		return errors.New("combo: invalid rfq direction")
 	}
 
 	orderSide := 0
-	makerAmount := ceilMulDiv(orderPrice, size, one)
+	makerAmount := ceilMulDiv(orderPrice, size, comboOneE6)
 	takerAmount := new(big.Int).Set(size)
 	if source == QuoteSourceInventory {
 		orderSide = 1
 		makerAmount.Set(size)
-		takerAmount.Mul(orderPrice, size).Quo(takerAmount, one)
+		takerAmount.Mul(orderPrice, size).Quo(takerAmount, comboOneE6)
 	}
 	if makerAmount.Sign() <= 0 || takerAmount.Sign() <= 0 {
-		return nil, errors.New("combo: quote produces a zero order amount")
+		return errors.New("combo: quote produces a zero order amount")
 	}
 	salt, err := randomSalt()
 	if err != nil {
-		return nil, fmt.Errorf("combo: generate salt: %w", err)
+		return fmt.Errorf("combo: generate salt: %w", err)
 	}
 	identity := b.client.identity
 	contracts, err := clob.Contracts(b.client.chainID)
 	if err != nil {
-		return nil, fmt.Errorf("combo: resolve contracts: %w", err)
+		return fmt.Errorf("combo: resolve contracts: %w", err)
 	}
 	if contracts.ComboExchange == (common.Address{}) {
-		return nil, fmt.Errorf("combo: combo exchange is not configured for chain id %d", b.client.chainID)
+		return fmt.Errorf("combo: combo exchange is not configured for chain id %d", b.client.chainID)
 	}
 	exchange := contracts.ComboExchange
 	order := SignedOrder{
@@ -150,19 +210,20 @@ func (b *QuoteBuilder) BuildAndSign(request QuoteRequest, opts QuoteOptions) (*B
 		Metadata: ZeroBytes32, Builder: ZeroBytes32,
 	}
 	if opts.SessionSigner && identity.SignatureType != clob.SignatureTypePoly1271 {
-		return nil, errors.New("combo: session signer wrapping requires SignatureTypePoly1271")
+		return errors.New("combo: session signer wrapping requires SignatureTypePoly1271")
 	}
 	if identity.SignatureType == clob.SignatureTypePoly1271 {
 		order.Signer = identity.MakerAddress
-		order.Signature, err = signPoly1271WithSession(b.client.signer, b.client.chainID, exchange, common.HexToAddress(identity.MakerAddress), order, opts.SessionSigner)
+		order.Signature, err = signPoly1271WithSession(b.client.signer, b.client.chainID, exchange, common.HexToAddress(identity.MakerAddress), &order, opts.SessionSigner)
 	} else {
-		typed := buildTypedData(b.client.chainID, exchange, order)
-		order.Signature, err = polyauth.SignTypedData(b.client.signer, typed)
+		typed := buildTypedData(b.client.chainID, exchange, &order)
+		order.Signature, err = polyauth.SignTypedData(b.client.signer, &typed)
 	}
 	if err != nil {
-		return nil, fmt.Errorf("combo: sign quote order: %w", err)
+		return fmt.Errorf("combo: sign quote order: %w", err)
 	}
-	return &BuiltQuote{PriceE6: pmtypes.String(price.String()), SizeE6: pmtypes.String(size.String()), SignedOrder: order}, nil
+	*out = BuiltQuote{PriceE6: pmtypes.String(price.String()), SizeE6: pmtypes.String(size.String()), SignedOrder: order}
+	return nil
 }
 
 func validateOrderIdentity(identity Identity, signer *polyauth.Signer) error {
@@ -217,7 +278,7 @@ func decimalToE6(value string) (*big.Int, error) {
 	if !ok {
 		return nil, errors.New("invalid decimal")
 	}
-	return whole.Mul(whole, big.NewInt(1_000_000)).Add(whole, frac), nil
+	return whole.Mul(whole, comboOneE6).Add(whole, frac), nil
 }
 
 func allASCIIDigits(s string) bool {
@@ -238,14 +299,14 @@ func positiveBigInt(value string) (*big.Int, error) {
 }
 func ceilMulDiv(a, b, d *big.Int) *big.Int {
 	n := new(big.Int).Mul(a, b)
-	n.Add(n, new(big.Int).Sub(d, big.NewInt(1)))
+	n.Add(n, new(big.Int).Sub(d, comboBigOne))
 	return n.Quo(n, d)
 }
 func randomSalt() (*big.Int, error) {
-	return rand.Int(rand.Reader, new(big.Int).SetUint64(^uint64(0)>>1))
+	return rand.Int(rand.Reader, comboSaltMax)
 }
 
-func buildTypedData(chainID int64, exchange common.Address, order SignedOrder) apitypes.TypedData {
+func buildTypedData(chainID int64, exchange common.Address, order *SignedOrder) apitypes.TypedData {
 	return apitypes.TypedData{Types: apitypes.Types{
 		"EIP712Domain": {{Name: "name", Type: "string"}, {Name: "version", Type: "string"}, {Name: "chainId", Type: "uint256"}, {Name: "verifyingContract", Type: "address"}},
 		"Order":        {{Name: "salt", Type: "uint256"}, {Name: "maker", Type: "address"}, {Name: "signer", Type: "address"}, {Name: "tokenId", Type: "uint256"}, {Name: "makerAmount", Type: "uint256"}, {Name: "takerAmount", Type: "uint256"}, {Name: "side", Type: "uint8"}, {Name: "signatureType", Type: "uint8"}, {Name: "timestamp", Type: "uint256"}, {Name: "metadata", Type: "bytes32"}, {Name: "builder", Type: "bytes32"}},
@@ -254,14 +315,11 @@ func buildTypedData(chainID int64, exchange common.Address, order SignedOrder) a
 	}}
 }
 
-const orderType = "Order(uint256 salt,address maker,address signer,uint256 tokenId,uint256 makerAmount,uint256 takerAmount,uint8 side,uint8 signatureType,uint256 timestamp,bytes32 metadata,bytes32 builder)"
-const typedSignType = "TypedDataSign(Order contents,string name,string version,uint256 chainId,address verifyingContract,bytes32 salt)" + orderType
-
-func signPoly1271(signer *polyauth.Signer, chainID int64, exchange, wallet common.Address, order SignedOrder) (string, error) {
+func signPoly1271(signer *polyauth.Signer, chainID int64, exchange, wallet common.Address, order *SignedOrder) (string, error) {
 	return signPoly1271WithSession(signer, chainID, exchange, wallet, order, false)
 }
 
-func signPoly1271WithSession(signer *polyauth.Signer, chainID int64, exchange, wallet common.Address, order SignedOrder, wrapSessionSigner bool) (string, error) {
+func signPoly1271WithSession(signer *polyauth.Signer, chainID int64, exchange, wallet common.Address, order *SignedOrder, wrapSessionSigner bool) (string, error) {
 	contents, err := orderContentsHash(order)
 	if err != nil {
 		return "", err
@@ -271,15 +329,16 @@ func signPoly1271WithSession(signer *polyauth.Signer, chainID int64, exchange, w
 	if err != nil {
 		return "", err
 	}
-	typeHash := crypto.Keccak256Hash([]byte(typedSignType))
-	nameHash := crypto.Keccak256Hash([]byte("DepositWallet"))
-	versionHash := crypto.Keccak256Hash([]byte("1"))
-	packed, err := abiPack([]string{"bytes32", "bytes32", "bytes32", "bytes32", "uint256", "address", "bytes32"}, []any{typeHash, contents, nameHash, versionHash, big.NewInt(chainID), wallet, common.Hash{}})
+	packed, err := comboTypedSignArgs.Pack(comboTypedSignTypeHash, contents, comboDepositWalletNameHash, comboDepositWalletVerHash, big.NewInt(chainID), wallet, common.Hash{})
 	if err != nil {
 		return "", err
 	}
 	structHash := crypto.Keccak256Hash(packed)
-	digest := crypto.Keccak256(append(append([]byte{0x19, 0x01}, domainSeparator...), structHash.Bytes()...))
+	var preimage [2 + 32 + 32]byte
+	preimage[0], preimage[1] = 0x19, 0x01
+	copy(preimage[2:34], domainSeparator)
+	copy(preimage[34:66], structHash[:])
+	digest := crypto.Keccak256(preimage[:])
 	innerHex, err := polyauth.SignHash(signer, digest)
 	if err != nil {
 		return "", err
@@ -288,7 +347,11 @@ func signPoly1271WithSession(signer *polyauth.Signer, chainID int64, exchange, w
 	if err != nil {
 		return "", err
 	}
-	wrapped := append(append(append(append([]byte{}, inner...), domainSeparator...), contents.Bytes()...), []byte(orderType)...)
+	wrapped := make([]byte, 0, len(inner)+len(domainSeparator)+32+len(orderType)+2)
+	wrapped = append(wrapped, inner...)
+	wrapped = append(wrapped, domainSeparator...)
+	wrapped = append(wrapped, contents[:]...)
+	wrapped = append(wrapped, orderType...)
 	wrapped = append(wrapped, byte(len(orderType)>>8), byte(len(orderType)))
 	if wrapSessionSigner {
 		return clob.WrapSessionSignerOrderSignature(signer.Address(), wrapped)
@@ -296,9 +359,9 @@ func signPoly1271WithSession(signer *polyauth.Signer, chainID int64, exchange, w
 	return "0x" + hex.EncodeToString(wrapped), nil
 }
 
-func orderContentsHash(order SignedOrder) (common.Hash, error) {
-	vals := []string{string(order.Salt), string(order.TokenID), string(order.MakerAmount), string(order.TakerAmount), string(order.Timestamp)}
-	ints := make([]*big.Int, len(vals))
+func orderContentsHash(order *SignedOrder) (common.Hash, error) {
+	vals := [5]string{string(order.Salt), string(order.TokenID), string(order.MakerAmount), string(order.TakerAmount), string(order.Timestamp)}
+	var ints [5]*big.Int
 	for i, v := range vals {
 		n, ok := new(big.Int).SetString(v, 10)
 		if !ok || n.Sign() < 0 {
@@ -308,21 +371,9 @@ func orderContentsHash(order SignedOrder) (common.Hash, error) {
 	}
 	metadata := common.HexToHash(order.Metadata)
 	builder := common.HexToHash(order.Builder)
-	packed, err := abiPack([]string{"bytes32", "uint256", "address", "address", "uint256", "uint256", "uint256", "uint8", "uint8", "uint256", "bytes32", "bytes32"}, []any{crypto.Keccak256Hash([]byte(orderType)), ints[0], common.HexToAddress(order.Maker), common.HexToAddress(order.Signer), ints[1], ints[2], ints[3], uint8(order.Side), uint8(order.SignatureType), ints[4], metadata, builder})
+	packed, err := comboOrderContentsArgs.Pack(comboOrderTypeHash, ints[0], common.HexToAddress(order.Maker), common.HexToAddress(order.Signer), ints[1], ints[2], ints[3], uint8(order.Side), uint8(order.SignatureType), ints[4], metadata, builder)
 	if err != nil {
 		return common.Hash{}, err
 	}
 	return crypto.Keccak256Hash(packed), nil
-}
-
-func abiPack(types []string, values []any) ([]byte, error) {
-	args := make(abi.Arguments, len(types))
-	for i, name := range types {
-		typ, err := abi.NewType(name, "", nil)
-		if err != nil {
-			return nil, err
-		}
-		args[i] = abi.Argument{Type: typ}
-	}
-	return args.Pack(values...)
 }

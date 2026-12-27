@@ -25,8 +25,8 @@ err := relayerClient.SafeSubmitTransactionRequest(ctx, signer, &relayer.SafeSubm
 var resp relayer.SubmitTransactionResponse
 err = relayerClient.SubmitTransaction(ctx, &req, &resp)
 // Poll WaitTransaction with resp.TransactionID until STATE_MINED / STATE_CONFIRMED:
-tx, err := relayerClient.WaitTransaction(ctx, resp.TransactionID, 2*time.Second)
-_ = tx
+var tx relayer.Transaction
+err = relayerClient.WaitTransaction(ctx, resp.TransactionID, 2*time.Second, &tx)
 ```
 
 ## Through CLOB Client (Recommended for Deposit Wallets, CTF & V2 Positions)

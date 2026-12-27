@@ -48,7 +48,7 @@ assetIDs, err := market.OutcomeAssetIDs()
 // Search with filters and pagination
 searchProfiles := true
 var results gamma.SearchResults
-err = client.Search(ctx, gamma.SearchParams{
+err = client.Search(ctx, &gamma.SearchParams{
     Q:              "election",
     LimitPerType:   10,
     SearchProfiles: &searchProfiles,

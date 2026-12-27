@@ -642,7 +642,7 @@ func (m *captureCTFRelayer) SafeSubmitTransactionRequest(
 	return nil
 }
 
-func mustContractConfigForTest(chainID int64) ContractConfig {
+func mustContractConfigForTest(chainID int64) *ContractConfig {
 	cfg, err := Contracts(chainID)
 	if err != nil {
 		panic(err)

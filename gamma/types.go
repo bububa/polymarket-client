@@ -46,13 +46,14 @@ type FeeSchedule struct {
 }
 
 func (f *FeeSchedule) UnmarshalJSON(data []byte) error {
+	rawBuf := f.Raw[:0]
 	type alias FeeSchedule
 	var out alias
 	if err := json.Unmarshal(data, &out); err != nil {
 		return err
 	}
 	*f = FeeSchedule(out)
-	f.Raw = append(f.Raw[:0], data...)
+	f.Raw = append(rawBuf, data...)
 	return nil
 }
 
@@ -194,7 +195,10 @@ type Market struct {
 
 // Instrument returns the market's directional instrument metadata when both
 // InstrumentKind and InstrumentIndex are present, or nil otherwise.
-func (m Market) Instrument() *MarketInstrument {
+func (m *Market) Instrument() *MarketInstrument {
+	if m == nil {
+		return nil
+	}
 	kind := MarketInstrumentKind(strings.ToLower(strings.TrimSpace(m.InstrumentKind)))
 	if kind == "" || m.InstrumentIndex == nil {
 		return nil
@@ -210,7 +214,10 @@ func (m Market) Instrument() *MarketInstrument {
 // clobTokenIds and positionIds are present.
 //   - version == "v2" -> PositionIDs
 //   - version == "v1" -> ClobTokenIDs
-func (m Market) OutcomeAssetIDs() ([]string, error) {
+func (m *Market) OutcomeAssetIDs() ([]string, error) {
+	if m == nil {
+		return nil, errors.New("gamma: market is nil")
+	}
 	switch strings.ToLower(strings.TrimSpace(m.Version)) {
 	case "v2":
 		if len(m.PositionIDs) == 0 {
@@ -381,13 +388,14 @@ type Reward struct {
 }
 
 func (r *Reward) UnmarshalJSON(data []byte) error {
+	rawBuf := r.Raw[:0]
 	type alias Reward
-	out := alias(*r)
+	var out alias
 	if err := json.Unmarshal(data, &out); err != nil {
 		return err
 	}
 	*r = Reward(out)
-	r.Raw = append(r.Raw[:0], data...)
+	r.Raw = append(rawBuf, data...)
 	return nil
 }
 
@@ -563,13 +571,14 @@ type Profile struct {
 }
 
 func (p *Profile) UnmarshalJSON(data []byte) error {
+	rawBuf := p.Raw[:0]
 	type alias Profile
 	var out alias
 	if err := json.Unmarshal(data, &out); err != nil {
 		return err
 	}
 	*p = Profile(out)
-	p.Raw = append(p.Raw[:0], data...)
+	p.Raw = append(rawBuf, data...)
 	return nil
 }
 
@@ -620,13 +629,14 @@ type MarketClarification struct {
 }
 
 func (c *MarketClarification) UnmarshalJSON(data []byte) error {
+	rawBuf := c.Raw[:0]
 	type alias MarketClarification
 	var out alias
 	if err := json.Unmarshal(data, &out); err != nil {
 		return err
 	}
 	*c = MarketClarification(out)
-	c.Raw = append(c.Raw[:0], data...)
+	c.Raw = append(rawBuf, data...)
 	return nil
 }
 
@@ -659,31 +669,46 @@ type MakerTiersResponse struct {
 }
 
 func (m *Market) UnmarshalJSON(data []byte) error {
+	prevID, prevSlug, rawBuf := m.ID, m.Slug, m.Raw[:0]
 	type alias Market
-	out := alias(*m)
+	var out alias
 	if err := json.Unmarshal(data, &out); err != nil {
 		return err
 	}
 	*m = Market(out)
-	m.Raw = append(m.Raw[:0], data...)
+	if m.ID == 0 {
+		m.ID = prevID
+	}
+	if m.Slug == "" {
+		m.Slug = prevSlug
+	}
+	m.Raw = append(rawBuf, data...)
 	return nil
 }
 
 func (e *Event) UnmarshalJSON(data []byte) error {
+	prevID, prevSlug, rawBuf := e.ID, e.Slug, e.Raw[:0]
 	type alias Event
-	aux := struct {
+	var aux struct {
 		alias
 		SportRaw json.RawMessage `json:"sport"`
-	}{
-		alias: alias(*e),
 	}
 	if err := json.Unmarshal(data, &aux); err != nil {
 		return err
 	}
 	*e = Event(aux.alias)
+	if e.ID == 0 {
+		e.ID = prevID
+	}
+	if e.Slug == "" {
+		e.Slug = prevSlug
+	}
 	if raw := bytes.TrimSpace(aux.SportRaw); len(raw) > 0 && !bytes.Equal(raw, []byte("null")) {
-		var s string
-		if err := json.Unmarshal(raw, &s); err == nil {
+		if raw[0] == '"' {
+			var s string
+			if err := json.Unmarshal(raw, &s); err != nil {
+				return err
+			}
 			e.Sport = s
 		} else {
 			var obj SportsMetadata
@@ -694,58 +719,75 @@ func (e *Event) UnmarshalJSON(data []byte) error {
 			e.Sport = obj.Sport
 		}
 	}
-	e.Raw = append(e.Raw[:0], data...)
+	e.Raw = append(rawBuf, data...)
 	return nil
 }
 
 func (s *Series) UnmarshalJSON(data []byte) error {
+	prevID, rawBuf := s.ID, s.Raw[:0]
 	type alias Series
-	out := alias(*s)
+	var out alias
 	if err := json.Unmarshal(data, &out); err != nil {
 		return err
 	}
 	*s = Series(out)
-	s.Raw = append(s.Raw[:0], data...)
+	if s.ID == 0 {
+		s.ID = prevID
+	}
+	s.Raw = append(rawBuf, data...)
 	return nil
 }
 
 func (t *Tag) UnmarshalJSON(data []byte) error {
+	prevID, prevSlug, rawBuf := t.ID, t.Slug, t.Raw[:0]
 	type alias Tag
-	out := alias(*t)
+	var out alias
 	if err := json.Unmarshal(data, &out); err != nil {
 		return err
 	}
 	*t = Tag(out)
-	t.Raw = append(t.Raw[:0], data...)
+	if t.ID == 0 {
+		t.ID = prevID
+	}
+	if t.Slug == "" {
+		t.Slug = prevSlug
+	}
+	t.Raw = append(rawBuf, data...)
 	return nil
 }
 
 func (c *Comment) UnmarshalJSON(data []byte) error {
+	rawBuf := c.Raw[:0]
 	type alias Comment
-	out := alias(*c)
+	var out alias
 	if err := json.Unmarshal(data, &out); err != nil {
 		return err
 	}
 	*c = Comment(out)
-	c.Raw = append(c.Raw[:0], data...)
+	c.Raw = append(rawBuf, data...)
 	return nil
 }
 
 func (p *PublicProfile) UnmarshalJSON(data []byte) error {
+	prevAddr, rawBuf := p.Address, p.Raw[:0]
 	type alias PublicProfile
-	aux := struct {
+	var aux struct {
 		alias
 		ProfileImageOptimizedRaw json.RawMessage `json:"profileImageOptimized"`
-	}{
-		alias: alias(*p),
 	}
 	if err := json.Unmarshal(data, &aux); err != nil {
 		return err
 	}
 	*p = PublicProfile(aux.alias)
+	if p.Address == "" {
+		p.Address = prevAddr
+	}
 	if raw := bytes.TrimSpace(aux.ProfileImageOptimizedRaw); len(raw) > 0 && !bytes.Equal(raw, []byte("null")) {
-		var s string
-		if err := json.Unmarshal(raw, &s); err == nil {
+		if raw[0] == '"' {
+			var s string
+			if err := json.Unmarshal(raw, &s); err != nil {
+				return err
+			}
 			p.ProfileImageOptimized = s
 		} else {
 			var obj ImageOptimization
@@ -760,7 +802,7 @@ func (p *PublicProfile) UnmarshalJSON(data []byte) error {
 			}
 		}
 	}
-	p.Raw = append(p.Raw[:0], data...)
+	p.Raw = append(rawBuf, data...)
 	return nil
 }
 
@@ -770,7 +812,7 @@ type MarketGetOptions struct {
 	Locale     string
 }
 
-func (o MarketGetOptions) appendQuery(q url.Values) {
+func (o *MarketGetOptions) appendQuery(q url.Values) {
 	setBool(q, "include_tag", o.IncludeTag)
 	setString(q, "locale", o.Locale)
 }
@@ -783,7 +825,7 @@ type EventGetOptions struct {
 	Locale           string
 }
 
-func (o EventGetOptions) appendQuery(q url.Values) {
+func (o *EventGetOptions) appendQuery(q url.Values) {
 	setBool(q, "include_chat", o.IncludeChat)
 	setBool(q, "include_template", o.IncludeTemplate)
 	setBool(q, "include_best_lines", o.IncludeBestLines)
@@ -796,7 +838,7 @@ type TagGetOptions struct {
 	Locale          string
 }
 
-func (o TagGetOptions) appendQuery(q url.Values) {
+func (o *TagGetOptions) appendQuery(q url.Values) {
 	setBool(q, "include_template", o.IncludeTemplate)
 	setString(q, "locale", o.Locale)
 }
@@ -807,7 +849,7 @@ type SeriesGetOptions struct {
 	Locale      string
 }
 
-func (o SeriesGetOptions) appendQuery(q url.Values) {
+func (o *SeriesGetOptions) appendQuery(q url.Values) {
 	setBool(q, "include_chat", o.IncludeChat)
 	setString(q, "locale", o.Locale)
 }
@@ -857,7 +899,7 @@ type MarketFilterParams struct {
 	Locale              string
 }
 
-func (p MarketFilterParams) appendQuery(q url.Values) {
+func (p *MarketFilterParams) appendQuery(q url.Values) {
 	setIntSlice(q, "id", p.IDs)
 	setStringSlice(q, "slug", p.Slugs)
 	if p.Slug != "" {
@@ -941,7 +983,7 @@ type EventFilterParams struct {
 	Locale          string
 }
 
-func (p EventFilterParams) appendQuery(q url.Values) {
+func (p *EventFilterParams) appendQuery(q url.Values) {
 	setIntSlice(q, "id", p.IDs)
 	setStringSlice(q, "slug", p.Slugs)
 	if p.Slug != "" {
@@ -1064,7 +1106,7 @@ type MarketKeysetParams struct {
 	Locale string
 }
 
-func (p MarketKeysetParams) appendQuery(q url.Values) {
+func (p *MarketKeysetParams) appendQuery(q url.Values) {
 	setInt(q, "limit", p.Limit)
 	setString(q, "order", p.Order)
 	setBool(q, "ascending", p.Ascending)
@@ -1203,7 +1245,7 @@ type EventKeysetParams struct {
 	Locale string
 }
 
-func (p EventKeysetParams) appendQuery(q url.Values) {
+func (p *EventKeysetParams) appendQuery(q url.Values) {
 	setInt(q, "limit", p.Limit)
 	setString(q, "order", p.Order)
 	setBool(q, "ascending", p.Ascending)
@@ -1272,7 +1314,7 @@ type SeriesFilterParams struct {
 	Locale           string
 }
 
-func (p SeriesFilterParams) appendQuery(q url.Values) {
+func (p *SeriesFilterParams) appendQuery(q url.Values) {
 	setInt(q, "limit", p.Limit)
 	setInt(q, "offset", p.Offset)
 	setBool(q, "active", p.Active)
@@ -1304,7 +1346,7 @@ type TagFilterParams struct {
 	Locale          string
 }
 
-func (p TagFilterParams) appendQuery(q url.Values) {
+func (p *TagFilterParams) appendQuery(q url.Values) {
 	setInt(q, "limit", p.Limit)
 	setInt(q, "offset", p.Offset)
 	setString(q, "order", p.Order)
@@ -1326,7 +1368,7 @@ type TeamFilterParams struct {
 	ProviderIDs   []int
 }
 
-func (p TeamFilterParams) appendQuery(q url.Values) {
+func (p *TeamFilterParams) appendQuery(q url.Values) {
 	setInt(q, "limit", p.Limit)
 	setInt(q, "offset", p.Offset)
 	setString(q, "order", p.Order)
@@ -1356,8 +1398,8 @@ type SearchParams struct {
 	Presets           []string
 }
 
-func (p SearchParams) appendQuery(q url.Values) {
-	setString(q, "q", p.Q)
+func (p *SearchParams) appendQuery(q url.Values) {
+	setString(q, "q", strings.TrimSpace(p.Q))
 	setBool(q, "cache", p.Cache)
 	setString(q, "events_status", p.EventsStatus)
 	setInt(q, "limit_per_type", p.LimitPerType)
@@ -1391,7 +1433,7 @@ type MarketClarificationParams struct {
 	TxHash         string
 }
 
-func (p MarketClarificationParams) appendQuery(q url.Values) {
+func (p *MarketClarificationParams) appendQuery(q url.Values) {
 	setInt(q, "limit", p.Limit)
 	setInt(q, "offset", p.Offset)
 	setString(q, "order", p.Order)
@@ -1417,7 +1459,7 @@ type RelatedTagParams struct {
 	Locale string
 }
 
-func (p RelatedTagParams) appendQuery(q url.Values) {
+func (p *RelatedTagParams) appendQuery(q url.Values) {
 	setBool(q, "omit_empty", p.OmitEmpty)
 	setString(q, "status", p.Status)
 	setString(q, "locale", p.Locale)
@@ -1441,7 +1483,7 @@ type CommentFilterParams struct {
 	HoldersOnly      *bool
 }
 
-func (p CommentFilterParams) appendQuery(q url.Values) {
+func (p *CommentFilterParams) appendQuery(q url.Values) {
 	setInt(q, "limit", p.Limit)
 	setInt(q, "offset", p.Offset)
 	setString(q, "order", p.Order)
@@ -1462,7 +1504,7 @@ type CommentKeysetParams struct {
 	ParentEntityID   int
 }
 
-func (p CommentKeysetParams) appendQuery(q url.Values) {
+func (p *CommentKeysetParams) appendQuery(q url.Values) {
 	setInt(q, "limit", p.Limit)
 	setString(q, "order", p.Order)
 	setBool(q, "ascending", p.Ascending)
@@ -1479,7 +1521,7 @@ type UserCommentsParams struct {
 	Ascending *bool
 }
 
-func (p UserCommentsParams) appendQuery(q url.Values) {
+func (p *UserCommentsParams) appendQuery(q url.Values) {
 	setInt(q, "limit", p.Limit)
 	setInt(q, "offset", p.Offset)
 	setString(q, "order", p.Order)

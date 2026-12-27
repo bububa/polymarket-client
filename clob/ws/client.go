@@ -67,10 +67,15 @@ type Client struct {
 	onDisconnected Callback
 
 	lifecycleMu          sync.Mutex
+	connCancel           context.CancelFunc
+	wg                   sync.WaitGroup
+	writeMu              sync.Mutex
+	marketOpMu           sync.Mutex
 	marketMu             sync.Mutex
 	marketSubs           marketSubscriptionState
 	initialMarketSubSent bool
 
+	userOpMu           sync.Mutex
 	userSubsMu         sync.Mutex
 	userMarkets        map[string]int
 	userAllSubs        int
@@ -249,7 +254,9 @@ func New(opts ...Option) *Client {
 		userMarkets: make(map[string]int),
 	}
 	for _, opt := range opts {
-		opt(clt)
+		if opt != nil {
+			opt(clt)
+		}
 	}
 	return clt
 }
@@ -317,6 +324,13 @@ func (c *Client) connect(ctx context.Context, url string) error {
 	if c.readLimit > 0 {
 		conn.SetReadLimit(c.readLimit)
 	}
+
+	marketReplayed, userReplayed, replayErr := c.replaySubscriptions(ctx, conn)
+	if replayErr != nil {
+		_ = conn.CloseNow()
+		return replayErr
+	}
+
 	c.lifecycleMu.Lock()
 	if c.closed.Load() || c.ctx.Err() != nil {
 		c.lifecycleMu.Unlock()
@@ -325,36 +339,25 @@ func (c *Client) connect(ctx context.Context, url string) error {
 	}
 
 	c.marketMu.Lock()
-	c.userSubsMu.Lock()
-	marketReplayed, userReplayed, replayErr := c.replaySubscriptionsLocked(ctx, conn)
-	if replayErr != nil {
-		c.userSubsMu.Unlock()
-		c.marketMu.Unlock()
-		c.lifecycleMu.Unlock()
-		_ = conn.CloseNow()
-		return replayErr
-	}
 	c.initialMarketSubSent = marketReplayed
-	c.initialUserSubSent = userReplayed
-	oldConn := c.conn.Swap(conn)
-	c.userSubsMu.Unlock()
 	c.marketMu.Unlock()
+	c.userSubsMu.Lock()
+	c.initialUserSubSent = userReplayed
+	c.userSubsMu.Unlock()
+
+	connCtx, connCancel := context.WithCancel(c.ctx)
+	oldConn := c.conn.Swap(conn)
+	oldCancel := c.connCancel
+	c.connCancel = connCancel
 
 	c.disconnectedNotified.Store(false)
 	reconnected := !c.connected.CompareAndSwap(false, true)
-	go c.readLoop(c.ctx, conn)
-	if c.heartbeatInterval > 0 && !c.isSports.Load() {
-		go c.heartbeat(c.ctx, conn)
-	}
-	if c.staleTimeout > 0 {
-		c.markDataActive()
-		go c.staleWatchdog(c.ctx, conn)
-	}
-	if c.maxConnectionLifetime > 0 {
-		go c.lifetimeWatchdog(c.ctx, conn)
-	}
+	c.startConnectionLoopsLocked(connCtx, conn)
 	c.lifecycleMu.Unlock()
 
+	if oldCancel != nil {
+		oldCancel()
+	}
 	if oldConn != nil {
 		_ = oldConn.CloseNow()
 	}
@@ -370,30 +373,73 @@ func (c *Client) connect(ctx context.Context, url string) error {
 	return nil
 }
 
-// replaySubscriptionsLocked replays active market and user subscriptions onto conn.
-// Caller must hold c.marketMu and c.userSubsMu.
-func (c *Client) replaySubscriptionsLocked(ctx context.Context, conn *websocket.Conn) (marketReplayed, userReplayed bool, err error) {
+// startConnectionLoopsLocked launches per-connection background workers tracked by c.wg.
+// Caller must hold c.lifecycleMu and verify !c.closed.Load().
+func (c *Client) startConnectionLoopsLocked(connCtx context.Context, conn *websocket.Conn) {
+	c.wg.Add(1)
+	go func() {
+		defer c.wg.Done()
+		c.readLoop(connCtx, conn)
+	}()
+	if c.heartbeatInterval > 0 && !c.isSports.Load() {
+		c.wg.Add(1)
+		go func() {
+			defer c.wg.Done()
+			c.heartbeat(connCtx, conn)
+		}()
+	}
+	if c.staleTimeout > 0 {
+		c.markDataActive()
+		c.wg.Add(1)
+		go func() {
+			defer c.wg.Done()
+			c.staleWatchdog(connCtx, conn)
+		}()
+	}
+	if c.maxConnectionLifetime > 0 {
+		c.wg.Add(1)
+		go func() {
+			defer c.wg.Done()
+			c.lifetimeWatchdog(connCtx, conn)
+		}()
+	}
+}
+
+// replaySubscriptions snapshots active market and user subscriptions under short locks
+// and writes the replay frames onto conn outside of all state mutexes.
+func (c *Client) replaySubscriptions(ctx context.Context, conn *websocket.Conn) (marketReplayed, userReplayed bool, err error) {
+	c.marketMu.Lock()
 	ids := c.marketSubs.activeAssetIDs()
+	var customEnabled *bool
+	var initialDump *bool
 	if len(ids) > 0 {
-		var customEnabled *bool
 		if c.marketSubs.customActive() {
 			customEnabled = boolPtr(true)
 		}
-		if err := c.sendMarketSubscriptionOn(ctx, conn, ids, "", c.replayInitialDump(), customEnabled); err != nil {
+		initialDump = c.replayInitialDump()
+	}
+	c.marketMu.Unlock()
+
+	if len(ids) > 0 {
+		if err := c.sendMarketSubscriptionOn(ctx, conn, ids, "", initialDump, customEnabled); err != nil {
 			return false, false, fmt.Errorf("polymarket: replay websocket market subscription: %w", err)
 		}
 		marketReplayed = true
 	}
 
-	if len(c.userMarkets) > 0 || c.userAllSubs > 0 {
-		var markets []string
-		if c.userAllSubs == 0 {
-			markets = make([]string, 0, len(c.userMarkets))
-			for m := range c.userMarkets {
-				markets = append(markets, m)
-			}
-			sort.Strings(markets)
+	c.userSubsMu.Lock()
+	hasUser := len(c.userMarkets) > 0 || c.userAllSubs > 0
+	var markets []string
+	if hasUser && c.userAllSubs == 0 {
+		markets = make([]string, 0, len(c.userMarkets))
+		for m := range c.userMarkets {
+			markets = append(markets, m)
 		}
+		sort.Strings(markets)
+	}
+	c.userSubsMu.Unlock()
+
+	if hasUser {
 		if err := c.sendUserSubscriptionOn(ctx, conn, markets, ""); err != nil {
 			return marketReplayed, false, fmt.Errorf("polymarket: replay websocket user subscription: %w", err)
 		}
@@ -403,7 +449,7 @@ func (c *Client) replaySubscriptionsLocked(ctx context.Context, conn *websocket.
 	return marketReplayed, userReplayed, nil
 }
 
-// Close closes the active connection and stops background loops.
+// Close closes the active connection, cancels all per-connection workers, and waits for them to exit.
 func (c *Client) Close() error {
 	if !c.closed.CompareAndSwap(false, true) {
 		return nil
@@ -411,11 +457,17 @@ func (c *Client) Close() error {
 	c.cancel()
 	c.lifecycleMu.Lock()
 	conn := c.conn.Swap(nil)
+	connCancel := c.connCancel
+	c.connCancel = nil
 	c.notifyDisconnectedLocked()
 	c.lifecycleMu.Unlock()
+	if connCancel != nil {
+		connCancel()
+	}
 	if conn != nil {
 		_ = conn.CloseNow()
 	}
+	c.wg.Wait()
 	return nil
 }
 
@@ -546,9 +598,10 @@ func (c *Client) subscribeMarketAssets(ctx context.Context, feature marketSubscr
 		return nil
 	}
 
-	c.marketMu.Lock()
-	defer c.marketMu.Unlock()
+	c.marketOpMu.Lock()
+	defer c.marketOpMu.Unlock()
 
+	c.marketMu.Lock()
 	firstSubscribe := !c.initialMarketSubSent
 	newIDs := make([]string, 0, len(ids))
 	customEnableIDs := make([]string, 0, len(ids))
@@ -578,17 +631,22 @@ func (c *Client) subscribeMarketAssets(ctx context.Context, feature marketSubscr
 			customFeatureEnabled = nil
 		}
 	}
+	c.marketMu.Unlock()
+
 	if len(frameIDs) > 0 {
 		if err := c.sendMarketSubscription(ctx, frameIDs, operation, initialDump, customFeatureEnabled); err != nil {
 			return err
 		}
-		if firstSubscribe {
-			c.initialMarketSubSent = true
-		}
+	}
+
+	c.marketMu.Lock()
+	if firstSubscribe && len(frameIDs) > 0 {
+		c.initialMarketSubSent = true
 	}
 	for _, id := range ids {
 		c.marketSubs.increment(id, feature)
 	}
+	c.marketMu.Unlock()
 	return nil
 }
 
@@ -598,9 +656,10 @@ func (c *Client) unsubscribeMarketAssets(ctx context.Context, feature marketSubs
 		return nil
 	}
 
-	c.marketMu.Lock()
-	defer c.marketMu.Unlock()
+	c.marketOpMu.Lock()
+	defer c.marketOpMu.Unlock()
 
+	c.marketMu.Lock()
 	wasCustomActive := c.marketSubs.customActive()
 	removedIDs := make([]string, 0, len(ids))
 	decrementIDs := make([]string, 0, len(ids))
@@ -616,6 +675,7 @@ func (c *Client) unsubscribeMarketAssets(ctx context.Context, feature marketSubs
 			}
 		}
 	}
+	c.marketMu.Unlock()
 	if len(decrementIDs) == 0 {
 		return nil
 	}
@@ -625,16 +685,24 @@ func (c *Client) unsubscribeMarketAssets(ctx context.Context, feature marketSubs
 			return err
 		}
 	}
+
+	c.marketMu.Lock()
 	for _, id := range decrementIDs {
 		c.marketSubs.decrement(id, feature)
 	}
+	var disableCustomAsset string
 	if wasCustomActive && !c.marketSubs.customActive() {
 		if remaining := c.marketSubs.activeAssetIDs(); len(remaining) > 0 {
-			// CLOB applies connection-level custom_feature_enabled in place on a subscribe
-			// update frame even for an already-subscribed asset.
-			if err := c.sendMarketSubscription(ctx, []string{remaining[0]}, "subscribe", nil, boolPtr(false)); err != nil {
-				return err
-			}
+			disableCustomAsset = remaining[0]
+		}
+	}
+	c.marketMu.Unlock()
+
+	if disableCustomAsset != "" {
+		// CLOB applies connection-level custom_feature_enabled in place on a subscribe
+		// update frame even for an already-subscribed asset.
+		if err := c.sendMarketSubscription(ctx, []string{disableCustomAsset}, "subscribe", nil, boolPtr(false)); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -683,46 +751,48 @@ func (c *Client) sendMarketSubscriptionOn(ctx context.Context, conn *websocket.C
 	if operation != "unsubscribe" && c.marketLevel > 0 {
 		frame.Level = c.marketLevel
 	}
-	return wsjson.Write(ctx, conn, frame)
+	return c.writeJSON(ctx, conn, frame)
+}
+
+func (c *Client) writeJSON(ctx context.Context, conn *websocket.Conn, v any) error {
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	return wsjson.Write(ctx, conn, v)
+}
+
+func (c *Client) writeText(ctx context.Context, conn *websocket.Conn, payload []byte) error {
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	return conn.Write(ctx, websocket.MessageText, payload)
 }
 
 func (c *Client) addUserAndSend(ctx context.Context, rawMarkets []string) error {
 	markets := canonicalStrings(rawMarkets)
 
+	c.userOpMu.Lock()
+	defer c.userOpMu.Unlock()
+
 	c.userSubsMu.Lock()
-	defer c.userSubsMu.Unlock()
-
-	if !c.initialUserSubSent {
-		if err := c.sendUserSubscriptionOn(ctx, c.conn.Load(), markets, ""); err != nil {
-			return err
-		}
-		c.initialUserSubSent = true
-		if len(markets) == 0 {
-			c.userAllSubs++
-		} else {
-			for _, m := range markets {
-				c.userMarkets[m]++
-			}
-		}
-		return nil
-	}
-
-	if len(markets) == 0 {
+	firstSub := !c.initialUserSubSent
+	var sendMarkets []string
+	var sendOp string
+	shouldSend := false
+	if firstSub {
+		shouldSend = true
+		sendMarkets = markets
+		sendOp = ""
+	} else if len(markets) == 0 {
 		if c.userAllSubs == 0 && len(c.userMarkets) > 0 {
 			existing := make([]string, 0, len(c.userMarkets))
 			for m := range c.userMarkets {
 				existing = append(existing, m)
 			}
 			sort.Strings(existing)
-			if err := c.sendUserSubscriptionOn(ctx, c.conn.Load(), existing, "unsubscribe"); err != nil {
-				return err
-			}
+			shouldSend = true
+			sendMarkets = existing
+			sendOp = "unsubscribe"
 		}
-		c.userAllSubs++
-		return nil
-	}
-
-	if c.userAllSubs == 0 {
+	} else if c.userAllSubs == 0 {
 		newMarkets := make([]string, 0, len(markets))
 		for _, m := range markets {
 			if c.userMarkets[m] == 0 {
@@ -730,38 +800,64 @@ func (c *Client) addUserAndSend(ctx context.Context, rawMarkets []string) error 
 			}
 		}
 		if len(newMarkets) > 0 {
-			if err := c.sendUserSubscriptionOn(ctx, c.conn.Load(), newMarkets, "subscribe"); err != nil {
-				return err
-			}
+			shouldSend = true
+			sendMarkets = newMarkets
+			sendOp = "subscribe"
 		}
 	}
-	for _, m := range markets {
-		c.userMarkets[m]++
+	c.userSubsMu.Unlock()
+
+	if shouldSend {
+		if err := c.sendUserSubscriptionOn(ctx, c.conn.Load(), sendMarkets, sendOp); err != nil {
+			return err
+		}
 	}
+
+	c.userSubsMu.Lock()
+	if firstSub {
+		c.initialUserSubSent = true
+	}
+	if len(markets) == 0 {
+		c.userAllSubs++
+	} else {
+		for _, m := range markets {
+			c.userMarkets[m]++
+		}
+	}
+	c.userSubsMu.Unlock()
 	return nil
 }
 
 func (c *Client) removeUserAndSend(ctx context.Context, rawMarkets []string) error {
 	markets := canonicalStrings(rawMarkets)
 
-	c.userSubsMu.Lock()
-	defer c.userSubsMu.Unlock()
+	c.userOpMu.Lock()
+	defer c.userOpMu.Unlock()
 
+	c.userSubsMu.Lock()
 	if len(markets) == 0 {
 		if c.userAllSubs == 0 {
+			c.userSubsMu.Unlock()
 			return nil
 		}
+		var remaining []string
 		if c.userAllSubs == 1 && len(c.userMarkets) > 0 {
-			remaining := make([]string, 0, len(c.userMarkets))
+			remaining = make([]string, 0, len(c.userMarkets))
 			for m := range c.userMarkets {
 				remaining = append(remaining, m)
 			}
 			sort.Strings(remaining)
+		}
+		c.userSubsMu.Unlock()
+
+		if len(remaining) > 0 {
 			if err := c.sendUserSubscriptionOn(ctx, c.conn.Load(), remaining, "subscribe"); err != nil {
 				return err
 			}
 		}
+		c.userSubsMu.Lock()
 		c.userAllSubs--
+		c.userSubsMu.Unlock()
 		return nil
 	}
 
@@ -777,14 +873,19 @@ func (c *Client) removeUserAndSend(ctx context.Context, rawMarkets []string) err
 			removed = append(removed, m)
 		}
 	}
+	shouldSend := c.userAllSubs == 0 && len(removed) > 0
+	c.userSubsMu.Unlock()
+
 	if len(decrement) == 0 {
 		return nil
 	}
-	if c.userAllSubs == 0 && len(removed) > 0 {
+	if shouldSend {
 		if err := c.sendUserSubscriptionOn(ctx, c.conn.Load(), removed, "unsubscribe"); err != nil {
 			return err
 		}
 	}
+
+	c.userSubsMu.Lock()
 	for _, m := range decrement {
 		if c.userMarkets[m] <= 1 {
 			delete(c.userMarkets, m)
@@ -792,6 +893,7 @@ func (c *Client) removeUserAndSend(ctx context.Context, rawMarkets []string) err
 			c.userMarkets[m]--
 		}
 	}
+	c.userSubsMu.Unlock()
 	return nil
 }
 
@@ -804,13 +906,13 @@ func (c *Client) sendUserSubscriptionOn(ctx context.Context, conn *websocket.Con
 		if err != nil {
 			return err
 		}
-		return wsjson.Write(ctx, conn, userSubscriptionFrame{
+		return c.writeJSON(ctx, conn, userSubscriptionFrame{
 			Type:    ChannelUser,
 			Auth:    &auth,
 			Markets: markets,
 		})
 	}
-	return wsjson.Write(ctx, conn, userSubscriptionFrame{
+	return c.writeJSON(ctx, conn, userSubscriptionFrame{
 		Markets:   markets,
 		Operation: operation,
 	})
@@ -842,7 +944,7 @@ func (c *Client) readLoop(ctx context.Context, conn *websocket.Conn) {
 			continue
 		} else if bytes.EqualFold(trimmed, []byte("PING")) {
 			writeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-			err := conn.Write(writeCtx, websocket.MessageText, []byte("pong"))
+			err := c.writeText(writeCtx, conn, []byte("pong"))
 			cancel()
 			if err != nil {
 				c.handleConnectionFailure(conn, "pong", err)
@@ -912,20 +1014,20 @@ func (c *Client) lifetimeWatchdog(ctx context.Context, conn *websocket.Conn) {
 	}
 	backoff := time.Second
 	for {
-		if c.closed.Load() || c.conn.Load() != conn {
+		if ctx.Err() != nil || c.closed.Load() || c.conn.Load() != conn {
 			return
 		}
 		targetURL := c.url.Load()
 		if targetURL == "" {
 			return
 		}
-		dialCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		dialCtx, cancel := context.WithTimeout(c.ctx, 15*time.Second)
 		err := c.rotateConnection(dialCtx, conn, targetURL)
 		cancel()
 		if err == nil {
 			return
 		}
-		if c.closed.Load() || c.ctx.Err() != nil || c.conn.Load() != conn {
+		if ctx.Err() != nil || c.closed.Load() || c.ctx.Err() != nil || c.conn.Load() != conn {
 			return
 		}
 		c.sendErr(newConnectionError("max_lifetime", err))
@@ -957,6 +1059,12 @@ func (c *Client) rotateConnection(ctx context.Context, oldConn *websocket.Conn, 
 		newConn.SetReadLimit(c.readLimit)
 	}
 
+	marketReplayed, userReplayed, replayErr := c.replaySubscriptions(ctx, newConn)
+	if replayErr != nil {
+		_ = newConn.CloseNow()
+		return replayErr
+	}
+
 	c.lifecycleMu.Lock()
 	if c.closed.Load() || c.ctx.Err() != nil || c.conn.Load() != oldConn {
 		c.lifecycleMu.Unlock()
@@ -964,44 +1072,29 @@ func (c *Client) rotateConnection(ctx context.Context, oldConn *websocket.Conn, 
 		return nil
 	}
 
-	c.marketMu.Lock()
-	c.userSubsMu.Lock()
-
-	marketReplayed, userReplayed, replayErr := c.replaySubscriptionsLocked(ctx, newConn)
-	if replayErr != nil {
-		c.userSubsMu.Unlock()
-		c.marketMu.Unlock()
-		c.lifecycleMu.Unlock()
-		_ = newConn.CloseNow()
-		return replayErr
-	}
-
 	if !c.conn.CompareAndSwap(oldConn, newConn) {
-		c.userSubsMu.Unlock()
-		c.marketMu.Unlock()
 		c.lifecycleMu.Unlock()
 		_ = newConn.CloseNow()
 		return nil
 	}
+	c.marketMu.Lock()
 	c.initialMarketSubSent = marketReplayed
+	c.marketMu.Unlock()
+	c.userSubsMu.Lock()
 	c.initialUserSubSent = userReplayed
 	c.userSubsMu.Unlock()
-	c.marketMu.Unlock()
+
+	connCtx, connCancel := context.WithCancel(c.ctx)
+	oldCancel := c.connCancel
+	c.connCancel = connCancel
 
 	c.disconnectedNotified.Store(false)
-	go c.readLoop(c.ctx, newConn)
-	if c.heartbeatInterval > 0 && !c.isSports.Load() {
-		go c.heartbeat(c.ctx, newConn)
-	}
-	if c.staleTimeout > 0 {
-		c.markDataActive()
-		go c.staleWatchdog(c.ctx, newConn)
-	}
-	if c.maxConnectionLifetime > 0 {
-		go c.lifetimeWatchdog(c.ctx, newConn)
-	}
+	c.startConnectionLoopsLocked(connCtx, newConn)
 	c.lifecycleMu.Unlock()
 
+	if oldCancel != nil {
+		oldCancel()
+	}
 	_ = oldConn.CloseNow()
 	if c.onReconnected != nil {
 		go c.onReconnected()
@@ -1042,7 +1135,7 @@ func (c *Client) heartbeat(ctx context.Context, conn *websocket.Conn) {
 				return
 			}
 			writeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-			err := conn.Write(writeCtx, websocket.MessageText, []byte("PING"))
+			err := c.writeText(writeCtx, conn, []byte("PING"))
 			cancel()
 			if err != nil {
 				c.handleConnectionFailure(conn, "ping", err)
@@ -1083,49 +1176,59 @@ func decodeEvents(data []byte) []decodedEvent {
 	return decodeSingleObject(trimmed)
 }
 
+type eventFrameHeader struct {
+	EventType          EventType       `json:"event_type"`
+	PriceChanges       json.RawMessage `json:"price_changes"`
+	GameID             json.RawMessage `json:"gameId"`
+	LeagueAbbreviation string          `json:"leagueAbbreviation"`
+}
+
+func rawJSONPresent(raw json.RawMessage) bool {
+	trimmed := bytes.TrimSpace(raw)
+	return len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null"))
+}
+
 func decodeSingleObject(raw []byte) []decodedEvent {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 || trimmed[0] != '{' {
 		return nil
 	}
-	if bytes.Contains(trimmed, []byte(`"event_type"`)) {
-		var batchProbe struct {
-			BaseEvent
-			Market       string              `json:"market"`
-			Timestamp    clob.Time           `json:"timestamp"`
-			PriceChanges *[]PriceChangeEvent `json:"price_changes"`
+	var header eventFrameHeader
+	if err := json.Unmarshal(trimmed, &header); err != nil {
+		if bytes.Contains(trimmed, []byte(`"event_type"`)) {
+			return []decodedEvent{{err: err}}
 		}
-		if err := json.Unmarshal(trimmed, &batchProbe); err == nil &&
-			batchProbe.EventType == EventTypePriceChange &&
-			batchProbe.PriceChanges != nil {
-			changes := *batchProbe.PriceChanges
-			if len(changes) == 0 {
+		return nil
+	}
+	if header.EventType != "" {
+		hasPriceChanges := rawJSONPresent(header.PriceChanges)
+		if header.EventType == EventTypePriceChange && hasPriceChanges {
+			var batch PriceChangeBatchEvent
+			if err := json.Unmarshal(trimmed, &batch); err != nil {
+				return []decodedEvent{{err: err}}
+			}
+			if len(batch.PriceChanges) == 0 {
 				return nil
 			}
-			out := make([]decodedEvent, 0, len(changes))
-			for i := range changes {
-				change := changes[i]
-				change.BaseEvent = batchProbe.BaseEvent
+			out := make([]decodedEvent, len(batch.PriceChanges))
+			for i := range batch.PriceChanges {
+				change := &batch.PriceChanges[i]
+				change.BaseEvent = batch.BaseEvent
 				if change.Market == "" {
-					change.Market = batchProbe.Market
+					change.Market = batch.Market
 				}
 				if change.Timestamp.IsZero() {
-					change.Timestamp = batchProbe.Timestamp
+					change.Timestamp = batch.Timestamp
 				}
-				out = append(out, decodedEvent{event: &change})
+				out[i] = decodedEvent{event: change}
 			}
 			return out
 		}
-		event, err := DecodeEvent(trimmed)
+		event, err := decodeEventWithType(trimmed, header.EventType, hasPriceChanges)
 		return []decodedEvent{{event: event, err: err}}
 	}
 
-	var sportsProbe struct {
-		GameID             *json.RawMessage `json:"gameId"`
-		LeagueAbbreviation string           `json:"leagueAbbreviation"`
-	}
-	if err := json.Unmarshal(trimmed, &sportsProbe); err == nil &&
-		(sportsProbe.GameID != nil || sportsProbe.LeagueAbbreviation != "") {
+	if rawJSONPresent(header.GameID) || header.LeagueAbbreviation != "" {
 		var update SportsResultUpdate
 		if err := json.Unmarshal(trimmed, &update); err != nil {
 			return []decodedEvent{{err: err}}
@@ -1133,23 +1236,6 @@ func decodeSingleObject(raw []byte) []decodedEvent {
 		return []decodedEvent{{event: &update}}
 	}
 	return nil
-}
-
-func sameStrings(a, b []string) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	seen := make(map[string]int, len(a))
-	for _, value := range a {
-		seen[value]++
-	}
-	for _, value := range b {
-		if seen[value] == 0 {
-			return false
-		}
-		seen[value]--
-	}
-	return true
 }
 
 func canonicalStrings(values []string) []string {

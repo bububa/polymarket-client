@@ -87,7 +87,7 @@ func (c *Client) DepositWalletBatchRelayerRequest(
 		return err
 	}
 
-	typedData, err := BuildDepositWalletBatchTypedData(
+	typedData, err := buildDepositWalletBatchTypedDataNormalized(
 		c.auth.ChainID,
 		depositWallet,
 		nonce,
@@ -98,7 +98,7 @@ func (c *Client) DepositWalletBatchRelayerRequest(
 		return err
 	}
 
-	signature, err := polyauth.SignTypedData(c.auth.Signer, typedData)
+	signature, err := polyauth.SignTypedData(c.auth.Signer, &typedData)
 	if err != nil {
 		return fmt.Errorf("polymarket: sign deposit wallet batch: %w", err)
 	}
@@ -151,23 +151,31 @@ func BuildDepositWalletBatchTypedData(
 	deadline string,
 	calls []relayer.DepositWalletCall,
 ) (apitypes.TypedData, error) {
+	normalizedCalls, err := normalizeDepositWalletBatchCalls(calls)
+	if err != nil {
+		return apitypes.TypedData{}, err
+	}
+	return buildDepositWalletBatchTypedDataNormalized(chainID, depositWallet, nonce, deadline, normalizedCalls)
+}
+
+func buildDepositWalletBatchTypedDataNormalized(
+	chainID int64,
+	depositWallet string,
+	nonce string,
+	deadline string,
+	normalizedCalls []relayer.DepositWalletCall,
+) (apitypes.TypedData, error) {
 	if chainID <= 0 {
 		return apitypes.TypedData{}, errors.New("polymarket: chain id is required")
 	}
 	if !common.IsHexAddress(depositWallet) {
 		return apitypes.TypedData{}, fmt.Errorf("polymarket: deposit wallet must be a valid hex address")
 	}
-
 	nonceInt, err := parseUint256Big("nonce", nonce)
 	if err != nil {
 		return apitypes.TypedData{}, err
 	}
 	deadlineInt, err := parseUint256Big("deadline", deadline)
-	if err != nil {
-		return apitypes.TypedData{}, err
-	}
-
-	normalizedCalls, err := normalizeDepositWalletBatchCalls(calls)
 	if err != nil {
 		return apitypes.TypedData{}, err
 	}

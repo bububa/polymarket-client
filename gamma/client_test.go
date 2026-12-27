@@ -3,6 +3,7 @@ package gamma
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -53,14 +54,14 @@ func TestGammaIntegerIDEndpoints(t *testing.T) {
 	if err := client.GetTag(context.Background(), &tag); err != nil || int(tag.ID) != 456 {
 		t.Fatalf("tag=%+v err=%v", tag, err)
 	}
-	relationships, err := client.GetRelatedTagRelationships(context.Background(), 456, RelatedTagParams{Status: "active"})
+	relationships, err := client.GetRelatedTagRelationships(context.Background(), 456, &RelatedTagParams{Status: "active"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(relationships) != 1 || int(relationships[0].TagID) != 456 || int(relationships[0].Rank) != 2 {
 		t.Fatalf("relationships=%+v", relationships)
 	}
-	related, err := client.GetRelatedTags(context.Background(), 456, RelatedTagParams{})
+	related, err := client.GetRelatedTags(context.Background(), 456, &RelatedTagParams{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -108,13 +109,13 @@ func TestGammaIntegerIDFilters(t *testing.T) {
 	defer srv.Close()
 
 	client := New(Config{Host: srv.URL})
-	if _, err := client.GetMarkets(context.Background(), MarketFilterParams{TagID: 12, EventID: 34}); err != nil {
+	if _, err := client.GetMarkets(context.Background(), &MarketFilterParams{TagID: 12, EventID: 34}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := client.ListSeries(context.Background(), SeriesFilterParams{TagID: 56}); err != nil {
+	if _, err := client.ListSeries(context.Background(), &SeriesFilterParams{TagID: 56}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := client.GetComments(context.Background(), CommentFilterParams{ParentEntityType: "Event", ParentEntityID: 78}); err != nil {
+	if _, err := client.GetComments(context.Background(), &CommentFilterParams{ParentEntityType: "Event", ParentEntityID: 78}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -176,7 +177,8 @@ func TestGammaKeysetEndpoints(t *testing.T) {
 	defer srv.Close()
 
 	client := New(Config{Host: srv.URL})
-	events, err := client.ListEventsKeyset(context.Background(), EventKeysetParams{
+	var events EventKeysetPage
+	err := client.ListEventsKeyset(context.Background(), &EventKeysetParams{
 		Limit:            50,
 		AfterCursor:      "evt-cursor",
 		Ascending:        &no,
@@ -189,7 +191,7 @@ func TestGammaKeysetEndpoints(t *testing.T) {
 		IncludeChat:      &yes,
 		IncludeBestLines: &yes,
 		Locale:           "en-US",
-	})
+	}, &events)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -197,7 +199,8 @@ func TestGammaKeysetEndpoints(t *testing.T) {
 		t.Fatalf("events=%+v", events)
 	}
 
-	markets, err := client.ListMarketsKeyset(context.Background(), MarketKeysetParams{
+	var markets MarketKeysetPage
+	err = client.ListMarketsKeyset(context.Background(), &MarketKeysetParams{
 		Limit:               25,
 		AfterCursor:         "mkt-cursor",
 		Ascending:           &yes,
@@ -207,7 +210,7 @@ func TestGammaKeysetEndpoints(t *testing.T) {
 		VolumeNumMin:        &volumeMin,
 		IncludeTag:          &yes,
 		UMAResolutionStatus: "resolved",
-	})
+	}, &markets)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -285,14 +288,14 @@ func TestGammaFixedPathsNewEndpointsAndV2MarketVersion(t *testing.T) {
 		t.Fatalf("GetMarketTags = %+v, err=%v", mtags, err)
 	}
 
-	clarifs, err := client.ListMarketClarifications(ctx, MarketClarificationParams{MarketIDs: []int{123}})
+	clarifs, err := client.ListMarketClarifications(ctx, &MarketClarificationParams{MarketIDs: []int{123}})
 	if err != nil || len(clarifs) != 1 || clarifs[0].Content == nil || *clarifs[0].Content != "Clarified" {
 		t.Fatalf("ListMarketClarifications = %+v, err=%v", clarifs, err)
 	}
 
 	yes := true
 	var sr SearchResults
-	if err := client.Search(ctx, SearchParams{Q: "btc", SearchProfiles: &yes, LimitPerType: 5}, &sr); err != nil || len(sr.Profiles) != 1 || sr.Pagination == nil || sr.Pagination.TotalResults != 2 {
+	if err := client.Search(ctx, &SearchParams{Q: "btc", SearchProfiles: &yes, LimitPerType: 5}, &sr); err != nil || len(sr.Profiles) != 1 || sr.Pagination == nil || sr.Pagination.TotalResults != 2 {
 		t.Fatalf("Search = %+v, err=%v", sr, err)
 	}
 
@@ -410,19 +413,19 @@ func TestGammaSDKParityRemediation(t *testing.T) {
 	ctx := context.Background()
 
 	var sr SearchResults
-	if err := client.Search(ctx, SearchParams{Q: "nba", Presets: []string{"sports"}}, &sr); err != nil {
+	if err := client.Search(ctx, &SearchParams{Q: "nba", Presets: []string{"sports"}}, &sr); err != nil {
 		t.Fatal(err)
 	}
 	if len(sr.Profiles) != 1 || sr.Profiles[0].ProfileImageOptimized == nil || sr.Profiles[0].ProfileImageOptimized.ImageURLOptimized != "https://cdn/alice.webp" {
 		t.Fatalf("Search profiles = %+v", sr.Profiles)
 	}
 
-	cPage, err := client.ListCommentsKeyset(ctx, CommentKeysetParams{Limit: 5, AfterCursor: "cur1", ParentEntityType: "Event", ParentEntityID: 42})
-	if err != nil || cPage.NextCursor != "cur2" || len(cPage.Comments) != 1 || cPage.Comments[0].TradeAsset != "100" {
+	var cPage CommentKeysetPage
+	if err := client.ListCommentsKeyset(ctx, &CommentKeysetParams{Limit: 5, AfterCursor: "cur1", ParentEntityType: "Event", ParentEntityID: 42}, &cPage); err != nil || cPage.NextCursor != "cur2" || len(cPage.Comments) != 1 || cPage.Comments[0].TradeAsset != "100" {
 		t.Fatalf("ListCommentsKeyset = %+v, err=%v", cPage, err)
 	}
 
-	clars, err := client.ListMarketClarifications(ctx, MarketClarificationParams{State: "success", ShowInFrontend: &yes})
+	clars, err := client.ListMarketClarifications(ctx, &MarketClarificationParams{State: "success", ShowInFrontend: &yes})
 	if err != nil || len(clars) != 1 || clars[0].TxTimestamp == nil || clars[0].TxTimestamp.Time().IsZero() {
 		t.Fatalf("ListMarketClarifications = %+v, err=%v", clars, err)
 	}
@@ -443,7 +446,7 @@ func TestGammaSDKParityRemediation(t *testing.T) {
 		t.Fatalf("GetEvent = %+v", ev)
 	}
 
-	if _, err := client.GetMarkets(ctx, MarketFilterParams{
+	if _, err := client.GetMarkets(ctx, &MarketFilterParams{
 		Slugs:            []string{"s1"},
 		Slug:             "s2",
 		ClosedAny:        true,
@@ -456,7 +459,7 @@ func TestGammaSDKParityRemediation(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, err := client.GetEvents(ctx, EventFilterParams{
+	if _, err := client.GetEvents(ctx, &EventFilterParams{
 		Slugs:     []string{"e1"},
 		Slug:      "e2",
 		ClosedAny: true,
@@ -482,19 +485,19 @@ func TestGammaSDKParityRemediation(t *testing.T) {
 	}
 
 	// Wave 4 guards: empty slug, non-positive IDs, whitespace-only Search, Reward.Raw, object profileImageOptimized
-	if err := client.Search(ctx, SearchParams{Q: "   "}, &SearchResults{}); err == nil {
+	if err := client.Search(ctx, &SearchParams{Q: "   "}, &SearchResults{}); err == nil {
 		t.Fatal("expected error for whitespace-only Search Q")
 	}
-	if _, err := client.GetRelatedTagRelationships(ctx, 0, RelatedTagParams{}); err == nil {
+	if _, err := client.GetRelatedTagRelationships(ctx, 0, &RelatedTagParams{}); err == nil {
 		t.Fatal("expected error for id <= 0 on GetRelatedTagRelationships")
 	}
-	if _, err := client.GetRelatedTagRelationshipsBySlug(ctx, "  ", RelatedTagParams{}); err == nil {
+	if _, err := client.GetRelatedTagRelationshipsBySlug(ctx, "  ", &RelatedTagParams{}); err == nil {
 		t.Fatal("expected error for empty slug on GetRelatedTagRelationshipsBySlug")
 	}
-	if _, err := client.GetRelatedTags(ctx, -1, RelatedTagParams{}); err == nil {
+	if _, err := client.GetRelatedTags(ctx, -1, &RelatedTagParams{}); err == nil {
 		t.Fatal("expected error for id <= 0 on GetRelatedTags")
 	}
-	if _, err := client.GetRelatedTagsBySlug(ctx, "", RelatedTagParams{}); err == nil {
+	if _, err := client.GetRelatedTagsBySlug(ctx, "", &RelatedTagParams{}); err == nil {
 		t.Fatal("expected error for empty slug on GetRelatedTagsBySlug")
 	}
 	if _, err := client.GetComment(ctx, 0); err == nil {
@@ -579,5 +582,53 @@ func TestWave6GammaDirectionalMetadata(t *testing.T) {
 	}
 	if inst2 := ev.Markets[2].Instrument(); inst2 != nil {
 		t.Fatalf("Markets[2].Instrument() = %+v, want nil when instrumentIndex is missing", inst2)
+	}
+}
+
+func TestGammaUnmarshalReuseClearsStaleFieldsAndNilOutGuards(t *testing.T) {
+	// Reusing Market / Event / PublicProfile across unmarshals clears stale fields.
+	var m Market
+	if err := json.Unmarshal([]byte(`{"id":1,"question":"old","version":"v2","resolutionStatus":"resolved"}`), &m); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(`{"id":2,"question":"new"}`), &m); err != nil {
+		t.Fatal(err)
+	}
+	if int(m.ID) != 2 || m.Question != "new" || m.Version != "" || m.ResolutionStatus != "" {
+		t.Fatalf("stale Market fields retained on reuse: %+v", m)
+	}
+
+	var ev Event
+	if err := json.Unmarshal([]byte(`{"id":1,"sport":{"id":10,"sport":"nba","ordering":"away"}}`), &ev); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(`{"id":2,"sport":"nfl"}`), &ev); err != nil {
+		t.Fatal(err)
+	}
+	if int(ev.ID) != 2 || ev.Sport != "nfl" || ev.SportObj != nil {
+		t.Fatalf("stale Event.SportObj retained on reuse: %+v", ev)
+	}
+
+	var pp PublicProfile
+	if err := json.Unmarshal([]byte(`{"name":"alice","bio":"old","profileImageOptimized":{"id":"1","imageUrlOptimized":"https://cdn/old.png"}}`), &pp); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(`{"name":"bob","profileImageOptimized":"https://cdn/new.png"}`), &pp); err != nil {
+		t.Fatal(err)
+	}
+	if pp.Name != "bob" || pp.Bio != "" || pp.ProfileImageOptimized != "https://cdn/new.png" || pp.ProfileImageOptimizedObj != nil {
+		t.Fatalf("stale PublicProfile fields retained on reuse: %+v", pp)
+	}
+
+	client := New(Config{Host: "http://127.0.0.1:1"})
+	ctx := context.Background()
+	if err := client.GetMarket(ctx, nil); !errors.Is(err, ErrNilOutput) {
+		t.Fatalf("GetMarket(nil) = %v, want ErrNilOutput", err)
+	}
+	if err := client.ListEventsKeyset(ctx, nil, nil); !errors.Is(err, ErrNilOutput) {
+		t.Fatalf("ListEventsKeyset(nil out) = %v, want ErrNilOutput", err)
+	}
+	if err := client.Search(ctx, &SearchParams{Q: "btc"}, nil); !errors.Is(err, ErrNilOutput) {
+		t.Fatalf("Search(nil out) = %v, want ErrNilOutput", err)
 	}
 }

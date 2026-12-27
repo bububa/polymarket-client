@@ -80,12 +80,13 @@ func TestWave3OrderValidationAndRounding(t *testing.T) {
 
 	// 4. Market order price = 1.0 rejected when TickSize = "0.01" (must be in [0.01, 0.99])
 	b := NewOrderBuilder(client)
-	if _, err := b.BuildMarketOrder(MarketOrderArgsV2{
+	var mktOrd SignedOrder
+	if err := b.BuildMarketOrder(&MarketOrderArgsV2{
 		TokenID: "123",
 		Price:   "1.00",
 		Amount:  "10",
 		Side:    Buy,
-	}, CreateOrderOptions{TickSize: "0.01"}); err == nil {
+	}, &CreateOrderOptions{TickSize: "0.01"}, &mktOrd); err == nil {
 		t.Fatal("expected error for price 1.00 with tickSize 0.01")
 	}
 
@@ -128,14 +129,15 @@ func TestOrderBuilderForTokenPropagatesSessionSigner(t *testing.T) {
 	client := NewClient(srv.URL, WithSigner(signer), WithChainID(PolygonChainID))
 	b := NewOrderBuilder(client, WithOrderBuilderSessionSigner(true))
 
-	order, err := b.BuildOrderForToken(context.Background(), OrderArgsV2{
+	var order SignedOrder
+	err := b.BuildOrderForToken(context.Background(), &OrderArgsV2{
 		TokenID:       "123456",
 		Price:         "0.45",
 		Size:          "10",
 		Side:          Buy,
 		SignatureType: &sigType,
 		Maker:         "0x0000000000000000000000000000000000000002",
-	})
+	}, &order)
 	if err != nil {
 		t.Fatalf("BuildOrderForToken: %v", err)
 	}
@@ -304,7 +306,7 @@ func TestCollectionIDAndPositionIDMainnetVectorAndSafety(t *testing.T) {
 	var splitTx, mergeTx CTFTransaction
 	splitReq := SplitBinary(cc.Collateral, condID, big.NewInt(1_000_000))
 	splitReq.NegRisk = true
-	if err := client.BuildSplitPositionTx(&splitReq, &splitTx); err != nil {
+	if err := client.BuildSplitPositionTx(splitReq, &splitTx); err != nil {
 		t.Fatalf("BuildSplitPositionTx(NegRisk): %v", err)
 	}
 	if splitTx.To != cc.NegRiskCTFCollateralAdapter {
@@ -312,14 +314,14 @@ func TestCollectionIDAndPositionIDMainnetVectorAndSafety(t *testing.T) {
 	}
 	mergeReq := MergeBinary(cc.Collateral, condID, big.NewInt(1_000_000))
 	mergeReq.NegRisk = true
-	if err := client.BuildMergePositionsTx(&mergeReq, &mergeTx); err != nil {
+	if err := client.BuildMergePositionsTx(mergeReq, &mergeTx); err != nil {
 		t.Fatalf("BuildMergePositionsTx(NegRisk): %v", err)
 	}
 	if mergeTx.To != cc.NegRiskCTFCollateralAdapter {
 		t.Fatalf("mergeTx.To = %s, want NegRiskCTFCollateralAdapter %s", mergeTx.To, cc.NegRiskCTFCollateralAdapter)
 	}
 	splitReq.Amount = overflow
-	if err := client.BuildSplitPositionTx(&splitReq, &splitTx); err == nil {
+	if err := client.BuildSplitPositionTx(splitReq, &splitTx); err == nil {
 		t.Fatal("expected uint256 overflow error on split amount")
 	}
 	if err := client.sendCTFTxAndWait(context.Background(), &splitTx, nil); err == nil {
@@ -375,8 +377,8 @@ func TestWithSignOrderSaltValidationAndGetOrderNullAndTradesReadonly(t *testing.
 	defer srv.Close()
 
 	var gotRL RateLimitInfo
-	l2Client := NewClient(srv.URL, WithSigner(signer), WithCredentials(Credentials{Key: "k", Secret: "c2VjcmV0", Passphrase: "p"}), WithRateLimitHandler(func(info RateLimitInfo) {
-		gotRL = info
+	l2Client := NewClient(srv.URL, WithSigner(signer), WithCredentials(Credentials{Key: "k", Secret: "c2VjcmV0", Passphrase: "p"}), WithRateLimitHandler(func(info *RateLimitInfo) {
+		gotRL = *info
 	}))
 	ord := OpenOrder{ID: "missing"}
 	if err := l2Client.GetOrder(context.Background(), &ord); !errors.Is(err, ErrOrderNotFound) {
@@ -391,7 +393,7 @@ func TestWithSignOrderSaltValidationAndGetOrderNullAndTradesReadonly(t *testing.
 	}
 
 	roClient := NewClient(srv.URL, WithReadonlyAPIKey("ro-key", signer.Address().Hex()))
-	trades, err := roClient.GetTrades(context.Background(), TradeParams{})
+	trades, err := roClient.GetTrades(context.Background(), nil)
 	if err != nil {
 		t.Fatalf("GetTrades(readonly): %v", err)
 	}

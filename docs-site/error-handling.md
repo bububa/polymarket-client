@@ -21,7 +21,11 @@ When a `/v1/heartbeats` request fails due to a stale `heartbeat_id`, `apiErr.Exp
 ## Sentinel Errors
 
 - `clob.ErrOrderNotFound`: returned by `clob.Client.GetOrder` when the server responds with HTTP `200 null`.
+- `data.ErrNotFound`: returned by `data.Client.GetUserStats` and `data.Client.GetUserLeaderboardRank` when the server responds with `{"data":null}`.
+- `polybolt.ErrEmptyPayload`: returned by `(*Envelope).DecodeBestBidAsk` and `(*Envelope).DecodeEsportsSeries` on cold-token `[]` or `null` snapshots.
 - `relayer.ErrTransactionNotFound`: wrapped by `relayer.Client.GetTransaction` when `/transaction` returns `[]` (`relayer.Client.WaitTransaction` automatically continues polling on this error).
+- `ErrNilOutput`: exported by `clob`, `data`, `gamma`, `bridge`, `relayer`, `combo`, `combo/ws`, and `clob/ws/polybolt` when a caller passes a `nil` output pointer (validated before HTTP I/O).
+- `combo/ws.ErrSessionClosed`: returned when an operation is attempted on a closed `combo/ws.Session`.
 
 ## Handle Status Codes by Category
 
@@ -54,7 +58,7 @@ client := clob.NewClient("",
 
 ## Rate Limits & Retry-After
 
-Use `client.GetRateLimitTier(ctx, &tier)` (L2) to inspect your active API rate-limit tier (including `tier.RateLimitMultiplier` and `tier.EffectiveLimits`), or register `clob.WithRateLimitHandler(func(info clob.RateLimitInfo) { ... })` to observe `Poly-RateLimit-Remaining`, `Poly-RateLimit-Reset`, `Poly-RateLimit-Tier`, and `Poly-RateLimit-Warning` headers on every CLOB response. On `429 Too Many Requests`, honor `apiErr.RetryAfter` (parsed automatically from HTTP `Retry-After` headers in seconds or HTTP-date format).
+Use `client.GetRateLimitTier(ctx, &tier)` (L2) to inspect your active API rate-limit tier (including `tier.RateLimitMultiplier` and `tier.EffectiveLimits`), or register `clob.WithRateLimitHandler(func(info *clob.RateLimitInfo) { ... })` to observe `Poly-RateLimit-Remaining`, `Poly-RateLimit-Reset`, `Poly-RateLimit-Tier`, and `Poly-RateLimit-Warning` headers on every CLOB response. On `429 Too Many Requests`, honor `apiErr.RetryAfter` (parsed automatically from HTTP `Retry-After` headers in seconds or HTTP-date format).
 
 ## Example
 

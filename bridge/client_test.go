@@ -3,6 +3,7 @@ package bridge
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -60,7 +61,7 @@ func TestBridgeEndpointsBuilderCodeAndPagination(t *testing.T) {
 
 	var wd WithdrawResponse
 	override := "0x00000000000000000000000000000000000000000000000000000000deadbeef"
-	if err := client.Withdraw(context.Background(), WithdrawRequest{
+	if err := client.Withdraw(context.Background(), &WithdrawRequest{
 		Address:        "0x56687bf447db6ffa42ffe2204a05edaa20f55839",
 		ToChainID:      1,
 		ToTokenAddress: "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48",
@@ -117,14 +118,14 @@ func TestBridgeValidation(t *testing.T) {
 		t.Fatal("expected error for empty address on CreateDepositAddress")
 	}
 	var qr QuoteResponse
-	if err := okClient.GetQuote(context.Background(), QuoteRequest{}, &qr); err == nil {
+	if err := okClient.GetQuote(context.Background(), &QuoteRequest{}, &qr); err == nil {
 		t.Fatal("expected error for missing required fields on GetQuote")
 	}
 	var wr WithdrawResponse
-	if err := okClient.Withdraw(context.Background(), WithdrawRequest{Address: "0xabc"}, &wr); err == nil {
+	if err := okClient.Withdraw(context.Background(), &WithdrawRequest{Address: "0xabc"}, &wr); err == nil {
 		t.Fatal("expected error for missing required fields on Withdraw")
 	}
-	if err := okClient.GetQuote(context.Background(), QuoteRequest{
+	if err := okClient.GetQuote(context.Background(), &QuoteRequest{
 		FromAmountBaseUnit: "100",
 		FromChainID:        -1,
 		ToChainID:          137,
@@ -134,13 +135,26 @@ func TestBridgeValidation(t *testing.T) {
 	}, &qr); err == nil {
 		t.Fatal("expected error for negative FromChainID on GetQuote")
 	}
-	if err := okClient.Withdraw(context.Background(), WithdrawRequest{
+	if err := okClient.Withdraw(context.Background(), &WithdrawRequest{
 		Address:        "0xabc",
 		ToChainID:      -137,
 		ToTokenAddress: "0x1",
 		RecipientAddr:  "0x2",
 	}, &wr); err == nil {
 		t.Fatal("expected error for negative ToChainID on Withdraw")
+	}
+	if err := okClient.GetSupportedAssets(context.Background(), nil); !errors.Is(err, ErrNilOutput) {
+		t.Fatalf("GetSupportedAssets(nil) = %v, want ErrNilOutput", err)
+	}
+	if err := okClient.GetQuote(context.Background(), &QuoteRequest{
+		FromAmountBaseUnit: "100",
+		FromChainID:        1,
+		ToChainID:          137,
+		FromTokenAddress:   "0x1",
+		ToTokenAddress:     "0x2",
+		RecipientAddress:   "0x3",
+	}, nil); !errors.Is(err, ErrNilOutput) {
+		t.Fatalf("GetQuote(nil out) = %v, want ErrNilOutput", err)
 	}
 }
 

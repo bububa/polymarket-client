@@ -13,6 +13,12 @@ import (
 	"time"
 )
 
+const (
+	// DefaultMaxResponseBytes caps HTTP response bodies at 32 MiB to prevent OOM
+	// on malformed or unbounded responses.
+	DefaultMaxResponseBytes int64 = 32 << 20
+)
+
 type AuthLevel int
 
 const (
@@ -23,11 +29,18 @@ const (
 
 type HeaderFunc func(ctx context.Context, method, path string, body []byte, level AuthLevel, nonce *int64) (map[string]string, error)
 
+// HeaderWriterFunc writes authentication headers directly into dst without allocating
+// an intermediate map[string]string on every request.
+type HeaderWriterFunc func(ctx context.Context, dst http.Header, method, path string, body []byte, level AuthLevel, nonce *int64) error
+
 type Client struct {
-	BaseURL    string
-	HTTPClient *http.Client
-	UserAgent  string
-	Headers    HeaderFunc
+	BaseURL          string
+	HTTPClient       *http.Client
+	UserAgent        string
+	Headers          HeaderFunc
+	WriteHeaders     HeaderWriterFunc
+	OnResponse       func(*http.Response)
+	MaxResponseBytes int64
 }
 
 type APIError struct {
@@ -84,7 +97,10 @@ func (c *Client) DoJSONWithHeaders(ctx context.Context, method, path string, que
 	if err != nil {
 		return err
 	}
-	fullURL := strings.TrimRight(c.BaseURL, "/") + path
+	fullURL := path
+	if !strings.HasPrefix(path, "http://") && !strings.HasPrefix(path, "https://") {
+		fullURL = strings.TrimRight(c.BaseURL, "/") + path
+	}
 	if len(query) > 0 {
 		fullURL += "?" + query.Encode()
 	}
@@ -97,8 +113,9 @@ func (c *Client) DoJSONWithHeaders(ctx context.Context, method, path string, que
 		return fmt.Errorf("create request: %w", err)
 	}
 	req.Header.Set("Accept", "application/json")
-	req.Header.Set("Connection", "keep-alive")
-	req.Header.Set("User-Agent", c.UserAgent)
+	if c.UserAgent != "" {
+		req.Header.Set("User-Agent", c.UserAgent)
+	}
 	if len(requestBody) > 0 {
 		req.Header.Set("Content-Type", "application/json")
 	}
@@ -107,7 +124,11 @@ func (c *Client) DoJSONWithHeaders(ctx context.Context, method, path string, que
 			req.Header.Set(key, value)
 		}
 	}
-	if c.Headers != nil {
+	if c.WriteHeaders != nil {
+		if err := c.WriteHeaders(ctx, req.Header, method, path, requestBody, auth, nonce); err != nil {
+			return err
+		}
+	} else if c.Headers != nil {
 		headers, err := c.Headers(ctx, method, path, requestBody, auth, nonce)
 		if err != nil {
 			return err
@@ -116,16 +137,23 @@ func (c *Client) DoJSONWithHeaders(ctx context.Context, method, path string, que
 			req.Header.Set(key, value)
 		}
 	}
-	resp, err := c.HTTPClient.Do(req)
+	httpClient := c.HTTPClient
+	if httpClient == nil {
+		httpClient = NewDefaultHTTPClient()
+	}
+	resp, err := httpClient.Do(req)
 	if err != nil {
 		return fmt.Errorf("perform request: %w", err)
 	}
 	defer resp.Body.Close()
-	payload, err := io.ReadAll(resp.Body)
+	if c.OnResponse != nil {
+		c.OnResponse(resp)
+	}
+	payload, err := ReadResponseBody(resp.Body, c.MaxResponseBytes)
 	if err != nil {
 		return fmt.Errorf("read response: %w", err)
 	}
-	if resp.StatusCode >= http.StatusBadRequest {
+	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
 		return NewAPIError(resp, payload, requestBody)
 	}
 	if out == nil || len(bytes.TrimSpace(payload)) == 0 {
@@ -147,12 +175,31 @@ func (c *Client) DoJSONWithHeaders(ctx context.Context, method, path string, que
 			*target = strings.TrimSpace(string(payload))
 		}
 		return nil
+	case *[]byte:
+		*target = append((*target)[:0], payload...)
+		return nil
 	default:
 		if err := json.Unmarshal(payload, out); err != nil {
 			return fmt.Errorf("decode response: %w", err)
 		}
 		return nil
 	}
+}
+
+// ReadResponseBody reads r up to maxBytes (defaulting to DefaultMaxResponseBytes
+// when maxBytes <= 0) and returns an error if the response body exceeds the limit.
+func ReadResponseBody(r io.Reader, maxBytes int64) ([]byte, error) {
+	if maxBytes <= 0 {
+		maxBytes = DefaultMaxResponseBytes
+	}
+	data, err := io.ReadAll(io.LimitReader(r, maxBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > maxBytes {
+		return nil, fmt.Errorf("response body exceeds limit of %d bytes", maxBytes)
+	}
+	return data, nil
 }
 
 func marshalBody(body any) ([]byte, error) {

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"strconv"
 	"strings"
 
 	"github.com/ethereum/go-ethereum/accounts"
@@ -30,6 +31,21 @@ const (
 	proxyMinExecutionBuffer = 500000
 )
 
+var proxyBatchArgs abi.Arguments
+
+func init() {
+	arrayT, err := abi.NewType("tuple[]", "", []abi.ArgumentMarshaling{
+		{Name: "typeCode", Type: "uint8"},
+		{Name: "to", Type: "address"},
+		{Name: "value", Type: "uint256"},
+		{Name: "data", Type: "bytes"},
+	})
+	if err != nil {
+		panic("relayer: invalid proxy batch ABI type: " + err.Error())
+	}
+	proxyBatchArgs = abi.Arguments{{Type: arrayT}}
+}
+
 // CalculateProxyGasLimit mirrors the official proxy relayer example gas limit heuristic.
 func CalculateProxyGasLimit(transactionCount int) string {
 	if transactionCount <= 0 {
@@ -42,7 +58,7 @@ func CalculateProxyGasLimit(transactionCount int) string {
 	executionNeeds := txGas + proxyMinExecutionBuffer
 
 	gasLimit := min(max(executionNeeds, 3000000), maxSignable)
-	return fmt.Sprintf("%d", gasLimit)
+	return strconv.Itoa(gasLimit)
 }
 
 // EncodeProxyTransactionData encodes a PROXY transaction batch.
@@ -51,16 +67,6 @@ func CalculateProxyGasLimit(transactionCount int) string {
 func EncodeProxyTransactionData(txs []ProxyTransaction) (string, error) {
 	if len(txs) == 0 {
 		return "", errors.New("relayer: no proxy transactions")
-	}
-
-	arrayT, err := abi.NewType("tuple[]", "", []abi.ArgumentMarshaling{
-		{Name: "typeCode", Type: "uint8"},
-		{Name: "to", Type: "address"},
-		{Name: "value", Type: "uint256"},
-		{Name: "data", Type: "bytes"},
-	})
-	if err != nil {
-		return "", err
 	}
 
 	type proxyTuple struct {
@@ -73,7 +79,7 @@ func EncodeProxyTransactionData(txs []ProxyTransaction) (string, error) {
 	values := make([]proxyTuple, 0, len(txs))
 	for _, tx := range txs {
 		if !common.IsHexAddress(tx.To) {
-			return "", fmt.Errorf("relayer: proxy tx to must be a valid address")
+			return "", errors.New("relayer: proxy tx to must be a valid address")
 		}
 
 		typeCode, err := parseCallType(tx.TypeCode)
@@ -103,8 +109,7 @@ func EncodeProxyTransactionData(txs []ProxyTransaction) (string, error) {
 		})
 	}
 
-	args := abi.Arguments{{Type: arrayT}}
-	encoded, err := args.Pack(values)
+	encoded, err := proxyBatchArgs.Pack(values)
 	if err != nil {
 		return "", fmt.Errorf("relayer: encode proxy transaction data: %w", err)
 	}
@@ -135,7 +140,7 @@ func (c *Client) ProxySubmitTransactionRequest(
 		from = signer.Address().Hex()
 	}
 	if !common.IsHexAddress(from) {
-		return fmt.Errorf("relayer: from must be a valid address")
+		return errors.New("relayer: from must be a valid address")
 	}
 	from = common.HexToAddress(from).Hex()
 
@@ -144,7 +149,7 @@ func (c *Client) ProxySubmitTransactionRequest(
 		proxyWallet = DeriveProxyWalletAddress(common.HexToAddress(from)).Hex()
 	}
 	if !common.IsHexAddress(proxyWallet) {
-		return fmt.Errorf("relayer: proxy wallet must be a valid address")
+		return errors.New("relayer: proxy wallet must be a valid address")
 	}
 	proxyWallet = common.HexToAddress(proxyWallet).Hex()
 
@@ -164,7 +169,7 @@ func (c *Client) ProxySubmitTransactionRequest(
 		return errors.New("relayer: empty relay address")
 	}
 	if !common.IsHexAddress(relayPayload.Address) {
-		return fmt.Errorf("relayer: relay address must be valid")
+		return errors.New("relayer: relay address must be valid")
 	}
 	if relayPayload.Nonce == "" {
 		return errors.New("relayer: empty relay nonce")
@@ -258,15 +263,20 @@ func createProxyRelayHash(
 		return nil, err
 	}
 
-	buf := make([]byte, 0, 3+20+20+len(data)+32*4+20+20)
-	buf = append(buf, []byte("rlx:")...)
+	buf := make([]byte, 0, 4+20+20+len(data)+32*4+20+20)
+	buf = append(buf, "rlx:"...)
 	buf = append(buf, from.Bytes()...)
 	buf = append(buf, to.Bytes()...)
 	buf = append(buf, data...)
-	buf = append(buf, leftPad32(relayerFeeInt)...)
-	buf = append(buf, leftPad32(gasPriceInt)...)
-	buf = append(buf, leftPad32(gasLimitInt)...)
-	buf = append(buf, leftPad32(nonceInt)...)
+	var wordBuf [32]byte
+	relayerFeeInt.FillBytes(wordBuf[:])
+	buf = append(buf, wordBuf[:]...)
+	gasPriceInt.FillBytes(wordBuf[:])
+	buf = append(buf, wordBuf[:]...)
+	gasLimitInt.FillBytes(wordBuf[:])
+	buf = append(buf, wordBuf[:]...)
+	nonceInt.FillBytes(wordBuf[:])
+	buf = append(buf, wordBuf[:]...)
 	buf = append(buf, relayHub.Bytes()...)
 	buf = append(buf, relay.Bytes()...)
 
@@ -302,12 +312,6 @@ func parseDecimalUint256(name, value string) (*big.Int, error) {
 		return nil, fmt.Errorf("relayer: %s overflows uint256", name)
 	}
 	return n, nil
-}
-
-func leftPad32(n *big.Int) []byte {
-	out := make([]byte, 32)
-	n.FillBytes(out)
-	return out
 }
 
 func parseCallType(v CallType) (uint8, error) {

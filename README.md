@@ -102,12 +102,13 @@ func main() {
     b := clob.NewOrderBuilder(client)
 
     // Place a limit order (auto-fetches tickSize and negRisk)
-    resp, err := b.CreateAndPostOrderForToken(context.Background(), clob.OrderArgsV2{
+    var resp clob.PostOrderResponse
+    err = b.CreateAndPostOrderForToken(context.Background(), &clob.OrderArgsV2{
         TokenID: "your-token-id",
         Price:   "0.50",   // price per share
         Size:    "10.0",   // number of shares
         Side:    clob.Buy,
-    }, clob.GTC, nil)
+    }, clob.GTC, nil, &resp)
     if err != nil {
         panic(err)
     }
@@ -121,21 +122,22 @@ For advanced use cases (pre-fetched market options, custom tick-size handling):
 b := clob.NewOrderBuilder(client)
 
 // Advanced: manually supply tickSize and negRisk
-args := clob.OrderArgsV2{
+args := &clob.OrderArgsV2{
     TokenID: "your-token-id",
     Price:   "0.50",
     Size:    "10.0",
     Side:    clob.Buy,
 }
-opts := clob.CreateOrderOptions{TickSize: "0.01", NegRisk: false}
+opts := &clob.CreateOrderOptions{TickSize: "0.01", NegRisk: false}
 
-order, err := b.BuildOrder(args, opts)
-if err != nil {
+var order clob.SignedOrder
+if err := b.BuildOrder(args, opts, &order); err != nil {
     panic(err)
 }
 
 // Then post manually
-resp, err := b.CreateAndPostOrder(ctx, args, opts, clob.GTC, nil)
+var resp clob.PostOrderResponse
+err := b.CreateAndPostOrder(ctx, args, opts, clob.GTC, nil, &resp)
 ```
 
 > **Note**: `OrderBuilder` only constructs, validates, signs, and optionally
@@ -150,15 +152,18 @@ resp, err := b.CreateAndPostOrder(ctx, args, opts, clob.GTC, nil)
 import "github.com/bububa/polymarket-client/data"
 
 dataClient := data.New(data.Config{})
-positionsPage, _ := dataClient.GetPositions(ctx, data.PositionParams{User: "0x...", Limit: 50})
+var positionsPage data.Page[data.Position]
+_ = dataClient.GetPositions(ctx, &data.PositionParams{User: "0x...", Limit: 50}, &positionsPage)
 
 // Gamma API — events, markets search, clarifications, tiers (no auth)
 import "github.com/bububa/polymarket-client/gamma"
 
 gammaClient := gamma.New(gamma.Config{})
-markets, _ := gammaClient.GetMarkets(ctx, gamma.MarketFilterParams{/* ... */})
-eventPage, _ := gammaClient.ListEventsKeyset(ctx, gamma.EventKeysetParams{Limit: 100})
-marketPage, _ := gammaClient.ListMarketsKeyset(ctx, gamma.MarketKeysetParams{Limit: 100})
+markets, _ := gammaClient.GetMarkets(ctx, &gamma.MarketFilterParams{/* ... */})
+var eventPage gamma.EventKeysetPage
+_ = gammaClient.ListEventsKeyset(ctx, &gamma.EventKeysetParams{Limit: 100}, &eventPage)
+var marketPage gamma.MarketKeysetPage
+_ = gammaClient.ListMarketsKeyset(ctx, &gamma.MarketKeysetParams{Limit: 100}, &marketPage)
 eventTags, _ := gammaClient.GetEventTags(ctx, 123)
 marketTags, _ := gammaClient.GetMarketTags(ctx, 456)
 
@@ -392,7 +397,7 @@ func main() {
     }
 
     var allowance clob.BalanceAllowanceResponse
-    err = client.UpdateBalanceAllowance(ctx, clob.BalanceAllowanceParams{
+    err = client.UpdateBalanceAllowance(ctx, &clob.BalanceAllowanceParams{
         AssetType:     clob.AssetCollateral,
         SignatureType: clob.SignatureTypePoly1271,
     }, &allowance)
@@ -403,14 +408,15 @@ func main() {
     b := clob.NewOrderBuilder(client)
     sigType := clob.SignatureTypePoly1271
 
-    orderResp, err := b.CreateAndPostOrderForToken(ctx, clob.OrderArgsV2{
+    var orderResp clob.PostOrderResponse
+    err = b.CreateAndPostOrderForToken(ctx, &clob.OrderArgsV2{
         TokenID:       "token-id",
         Price:         "0.42",
         Size:          "10",
         Side:          clob.Buy,
         SignatureType: &sigType,
         Maker:         depositWallet.Hex(),
-    }, clob.GTC, nil)
+    }, clob.GTC, nil, &orderResp)
     if err != nil {
         panic(err)
     }
@@ -429,17 +435,18 @@ if err != nil {
     panic(err)
 }
 
-order, err := b.BuildOrder(clob.OrderArgsV2{
+var order clob.SignedOrder
+err = b.BuildOrder(&clob.OrderArgsV2{
     TokenID:       "token-id",
     Price:         "0.42",
     Size:          "10",
     Side:          clob.Buy,
     SignatureType: &sigType,
     Maker:         depositWallet.Hex(),
-}, clob.CreateOrderOptions{
+}, &clob.CreateOrderOptions{
     TickSize: "0.01",
     NegRisk:  false,
-})
+}, &order)
 if err != nil {
     panic(err)
 }
@@ -449,7 +456,7 @@ After funding or changing approvals for a deposit wallet, refresh balance/allowa
 
 ```go
 var allowance clob.BalanceAllowanceResponse
-err := client.UpdateBalanceAllowance(ctx, clob.BalanceAllowanceParams{
+err := client.UpdateBalanceAllowance(ctx, &clob.BalanceAllowanceParams{
     AssetType:     clob.AssetCollateral,
     SignatureType: clob.SignatureTypePoly1271,
 }, &allowance)
@@ -458,7 +465,7 @@ if err != nil {
 }
 
 // Conditional-token allowance refresh also includes token_id.
-err = client.UpdateBalanceAllowance(ctx, clob.BalanceAllowanceParams{
+err = client.UpdateBalanceAllowance(ctx, &clob.BalanceAllowanceParams{
     AssetType:     clob.AssetConditional,
     TokenID:       "token-id",
     SignatureType: clob.SignatureTypePoly1271,
@@ -549,40 +556,44 @@ The `OrderBuilder` provides a high-level API that automatically fetches
 b := clob.NewOrderBuilder(client)
 
 // Limit order — auto-fetches tickSize + negRisk
-resp, err := b.CreateAndPostOrderForToken(ctx, clob.OrderArgsV2{
+var resp clob.PostOrderResponse
+err := b.CreateAndPostOrderForToken(ctx, &clob.OrderArgsV2{
     TokenID: "token-id",
     Price:   "0.50",
     Size:    "10.0",
     Side:    clob.Buy,
-}, clob.GTC, nil)
+}, clob.GTC, nil, &resp)
 
 // Market order — Amount is USDC for BUY, shares for SELL
-resp, err := b.CreateAndPostMarketOrderForToken(ctx, clob.MarketOrderArgsV2{
+err = b.CreateAndPostMarketOrderForToken(ctx, &clob.MarketOrderArgsV2{
     TokenID: "token-id",
     Price:   "0.50",   // worst-price limit
     Amount:  "100",    // BUY: USDC to spend / SELL: shares to sell
     Side:    clob.Buy,
-}, clob.FOK, nil)
+}, clob.FOK, nil, &resp)
 ```
 
 **Token-based builders** (auto-fetch market options, build + sign only):
 
 ```go
 // Build only (no submit)
-order, err := b.BuildOrderForToken(ctx, clob.OrderArgsV2{...})
-marketOrder, err := b.BuildMarketOrderForToken(ctx, clob.MarketOrderArgsV2{...})
+var order, marketOrder clob.SignedOrder
+err := b.BuildOrderForToken(ctx, &clob.OrderArgsV2{...}, &order)
+err = b.BuildMarketOrderForToken(ctx, &clob.MarketOrderArgsV2{...}, &marketOrder)
 ```
 
 **Advanced builders** (manually supply tickSize and negRisk):
 
 ```go
-args := clob.OrderArgsV2{TokenID: "...", Price: "0.50", Size: "10.0", Side: clob.Buy}
-opts := clob.CreateOrderOptions{TickSize: "0.01", NegRisk: false}
+args := &clob.OrderArgsV2{TokenID: "...", Price: "0.50", Size: "10.0", Side: clob.Buy}
+opts := &clob.CreateOrderOptions{TickSize: "0.01", NegRisk: false}
 
-order, err := b.BuildOrder(args, opts)
-marketOrder, err := b.BuildMarketOrder(clob.MarketOrderArgsV2{...}, opts)
-resp, err := b.CreateAndPostOrder(ctx, args, opts, clob.GTC, nil)
-resp, err := b.CreateAndPostMarketOrder(ctx, mktArgs, opts, clob.FOK, nil)
+var order, marketOrder clob.SignedOrder
+var resp clob.PostOrderResponse
+err := b.BuildOrder(args, opts, &order)
+err = b.BuildMarketOrder(&clob.MarketOrderArgsV2{...}, opts, &marketOrder)
+err = b.CreateAndPostOrder(ctx, args, opts, clob.GTC, nil, &resp)
+err = b.CreateAndPostMarketOrder(ctx, mktArgs, opts, clob.FOK, nil, &resp)
 ```
 
 **Order types**: `GTC`, `GTD` for limit orders; `FOK`, `FAK` for market orders.
@@ -605,7 +616,7 @@ rest := combo.NewClient("",
 )
 
 var markets combo.MarketPage
-err := rest.GetMarkets(ctx, combo.MarketParams{Limit: 50}, &markets)
+err := rest.GetMarkets(ctx, &combo.MarketParams{Limit: 50}, &markets)
 
 rfq := combows.New(
     combows.WithCredentials(credentials),
@@ -617,9 +628,10 @@ if err != nil { /* handle */ }
 defer session.Close()
 
 for event := range session.Events() {
-    request, ok := event.(combows.QuoteRequestEvent)
+    request, ok := event.(*combows.QuoteRequestEvent)
     if !ok { continue }
-    _, err = session.Quote(ctx, request, combo.QuoteOptions{Price: "0.45"})
+    var ref combows.QuoteReference
+    err = session.Quote(ctx, request, &combo.QuoteOptions{Price: "0.45"}, &ref)
 }
 ```
 
@@ -857,10 +869,12 @@ if err != nil {
 }
 fmt.Printf("served providers: %+v\n", acks)
 
+var pt polybolt.EquityPoint
 for env := range client.Events() {
     if env.Channel == polybolt.ChannelPriceEquity && !env.Snapshot {
-        pt, _ := env.DecodeEquityPoint()
-        fmt.Printf("%s = %s (status=%s, source=%s)\n", pt.Symbol, pt.FullAccuracyValue, pt.MarketStatus, pt.Source)
+        if err := env.DecodeEquityPoint(&pt); err == nil {
+            fmt.Printf("%s = %s (status=%s, source=%s)\n", pt.Symbol, pt.FullAccuracyValue, pt.MarketStatus, pt.Source)
+        }
     }
 }
 ```

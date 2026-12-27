@@ -14,6 +14,14 @@ import (
 
 const DefaultHost = "https://data-api.polymarket.com"
 
+var (
+	// ErrNilOutput is returned when a caller passes a nil output pointer.
+	ErrNilOutput = errors.New("data: output pointer is nil")
+	// ErrNotFound is returned when the Data API returns data: null for a single-record lookup
+	// (such as GetUserStats or GetUserLeaderboardRank).
+	ErrNotFound = errors.New("data: record not found")
+)
+
 type Client struct {
 	host string
 	http *polyhttp.Client
@@ -28,8 +36,9 @@ type Config struct {
 
 // New creates a Data API v2 client.
 func New(config Config) *Client {
-	if config.Host == "" {
-		config.Host = DefaultHost
+	host := strings.TrimSpace(config.Host)
+	if host == "" {
+		host = DefaultHost
 	}
 	if config.HTTPClient == nil {
 		config.HTTPClient = polyhttp.NewDefaultHTTPClient()
@@ -38,8 +47,8 @@ func New(config Config) *Client {
 		config.UserAgent = "polymarket-client-go/data"
 	}
 	return &Client{
-		host: config.Host,
-		http: &polyhttp.Client{BaseURL: config.Host, HTTPClient: config.HTTPClient, UserAgent: config.UserAgent},
+		host: host,
+		http: &polyhttp.Client{BaseURL: host, HTTPClient: config.HTTPClient, UserAgent: config.UserAgent},
 	}
 }
 
@@ -49,7 +58,7 @@ func (c *Client) Host() string { return c.host }
 // GetStatus returns Data API ingestion and serving freshness via GET /v2/status.
 func (c *Client) GetStatus(ctx context.Context, out *ServiceStatus) error {
 	if out == nil {
-		return errors.New("data: status output is nil")
+		return ErrNilOutput
 	}
 	var env Envelope[ServiceStatus]
 	if err := c.http.GetJSON(ctx, "/v2/status", nil, polyhttp.AuthNone, &env); err != nil {
@@ -59,65 +68,80 @@ func (c *Client) GetStatus(ctx context.Context, out *ServiceStatus) error {
 	return nil
 }
 
-// GetPositions returns a cursor-paginated page of positions via GET /v2/positions.
+// GetPositions writes a cursor-paginated page of positions into out via GET /v2/positions.
 // Covers open, redeemable, redeemable-lost, mergeable, closed, and market-anchored reads.
-func (c *Client) GetPositions(ctx context.Context, params PositionParams) (*Page[Position], error) {
-	params.User = strings.TrimSpace(params.User)
-	params.Conditions = cleanStringSlice(params.Conditions)
-	if params.User == "" && len(params.Conditions) == 0 {
-		return nil, errors.New("data: positions requires user or condition")
+func (c *Client) GetPositions(ctx context.Context, params *PositionParams, out *Page[Position]) error {
+	if params == nil {
+		return errors.New("data: position params are nil")
 	}
-	if params.User == "" && len(params.Conditions) != 1 {
-		return nil, errors.New("data: market-anchored positions (empty user) requires exactly 1 condition")
+	if out == nil {
+		return ErrNilOutput
 	}
-	if err := validateConditionsLimit(params.Conditions, MaxConditionsPerQuery); err != nil {
-		return nil, err
+	user := strings.TrimSpace(params.User)
+	conditions := cleanStringSlice(params.Conditions)
+	if user == "" && len(conditions) == 0 {
+		return errors.New("data: positions requires user or condition")
+	}
+	if user == "" && len(conditions) != 1 {
+		return errors.New("data: market-anchored positions (empty user) requires exactly 1 condition")
+	}
+	if err := validateConditionsLimit(conditions, MaxConditionsPerQuery); err != nil {
+		return err
 	}
 	if err := validatePositiveIntList("event_id", params.EventIDs, MaxConditionsPerQuery); err != nil {
-		return nil, err
+		return err
 	}
 	if len(params.EventIDs) > 0 {
-		if params.User == "" {
-			return nil, errors.New("data: positions event_id filter requires user")
+		if user == "" {
+			return errors.New("data: positions event_id filter requires user")
 		}
-		if len(params.Conditions) > 0 {
-			return nil, errors.New("data: positions cannot combine condition and event_id filters")
+		if len(conditions) > 0 {
+			return errors.New("data: positions cannot combine condition and event_id filters")
 		}
 	}
 	if params.IncludeArchived != nil && *params.IncludeArchived && params.Status == PositionStatusClosed {
-		return nil, errors.New("data: include_archived=true is not supported for status=CLOSED")
+		return errors.New("data: include_archived=true is not supported for status=CLOSED")
 	}
-	if params.Status == PositionStatusRedeemableLost && params.User == "" {
-		return nil, errors.New("data: status=REDEEMABLE_LOST requires user")
+	if params.Status == PositionStatusRedeemableLost && user == "" {
+		return errors.New("data: status=REDEEMABLE_LOST requires user")
 	}
 	if err := validatePageLimit("positions", params.Limit, 1000); err != nil {
-		return nil, err
+		return err
 	}
 	if strings.EqualFold(params.SortBy, "AVG_PRICE") &&
-		(params.Status == PositionStatusRedeemableLost || (params.Status == PositionStatusClosed && params.User != "")) {
-		return nil, fmt.Errorf("data: sort_by=AVG_PRICE is not supported for status=%s", params.Status)
+		(params.Status == PositionStatusRedeemableLost || (params.Status == PositionStatusClosed && user != "")) {
+		return fmt.Errorf("data: sort_by=AVG_PRICE is not supported for status=%s", params.Status)
 	}
-	var out Page[Position]
-	return &out, c.http.GetJSON(ctx, "/v2/positions", params.values(), polyhttp.AuthNone, &out)
+	return c.http.GetJSON(ctx, "/v2/positions", params.valuesWith(user, conditions), polyhttp.AuthNone, out)
 }
 
-// GetPositionsSnapshot returns a wallet's positions at the end of a closed UTC day
+// GetPositionsSnapshot writes a wallet's end-of-day positions snapshot into out
 // via GET /v2/positions/snapshot (for tax and accounting exports).
-func (c *Client) GetPositionsSnapshot(ctx context.Context, params PositionsSnapshotParams) (*PositionsSnapshotPage, error) {
-	params.User = strings.TrimSpace(params.User)
-	params.Date = strings.TrimSpace(params.Date)
-	params.Cursor = strings.TrimSpace(params.Cursor)
-	if params.User == "" {
-		return nil, errors.New("data: user is required")
+func (c *Client) GetPositionsSnapshot(ctx context.Context, params *PositionsSnapshotParams, out *PositionsSnapshotPage) error {
+	if params == nil {
+		return errors.New("data: positions snapshot params are nil")
 	}
-	if params.Date == "" && params.Cursor == "" {
-		return nil, errors.New("data: date (YYYY-MM-DD) is required when cursor is empty")
+	if out == nil {
+		return ErrNilOutput
+	}
+	user := strings.TrimSpace(params.User)
+	date := strings.TrimSpace(params.Date)
+	cursor := strings.TrimSpace(params.Cursor)
+	if user == "" {
+		return errors.New("data: user is required")
+	}
+	if date == "" && cursor == "" {
+		return errors.New("data: date (YYYY-MM-DD) is required when cursor is empty")
 	}
 	if err := validatePageLimit("positions snapshot", params.Limit, 1000); err != nil {
-		return nil, err
+		return err
 	}
-	var out PositionsSnapshotPage
-	return &out, c.http.GetJSON(ctx, "/v2/positions/snapshot", params.values(), polyhttp.AuthNone, &out)
+	q := url.Values{}
+	setString(q, "user", user)
+	setString(q, "date", date)
+	setInt(q, "limit", params.Limit)
+	setString(q, "cursor", cursor)
+	return c.http.GetJSON(ctx, "/v2/positions/snapshot", q, polyhttp.AuthNone, out)
 }
 
 // GetValue returns a wallet's total portfolio value via GET /v2/value.
@@ -127,14 +151,14 @@ func (c *Client) GetValue(ctx context.Context, user string, conditions []string,
 		return errors.New("data: user is required")
 	}
 	if out == nil {
-		return errors.New("data: value output is nil")
+		return ErrNilOutput
 	}
 	conditions = cleanStringSlice(conditions)
 	if err := validateConditionsLimit(conditions, MaxConditionsPerQuery); err != nil {
 		return err
 	}
 	q := url.Values{"user": []string{user}}
-	setCommaList(q, "condition", conditions)
+	setJoinedList(q, "condition", conditions)
 	var env Envelope[PortfolioValue]
 	if err := c.http.GetJSON(ctx, "/v2/value", q, polyhttp.AuthNone, &env); err != nil {
 		return err
@@ -143,69 +167,85 @@ func (c *Client) GetValue(ctx context.Context, user string, conditions []string,
 	return nil
 }
 
-// GetTrades returns a cursor-paginated trade feed via GET /v2/trades.
-func (c *Client) GetTrades(ctx context.Context, params TradeParams) (*Page[Trade], error) {
-	params.Conditions = cleanStringSlice(params.Conditions)
-	if err := validateConditionsLimit(params.Conditions, MaxConditionsPerQuery); err != nil {
-		return nil, err
+// GetTrades writes a cursor-paginated trade feed into out via GET /v2/trades.
+func (c *Client) GetTrades(ctx context.Context, params *TradeParams, out *Page[Trade]) error {
+	if out == nil {
+		return ErrNilOutput
 	}
-	if err := validatePositiveIntList("event_id", params.EventIDs, MaxConditionsPerQuery); err != nil {
-		return nil, err
+	var q url.Values
+	if params != nil {
+		conditions := cleanStringSlice(params.Conditions)
+		if err := validateConditionsLimit(conditions, MaxConditionsPerQuery); err != nil {
+			return err
+		}
+		if err := validatePositiveIntList("event_id", params.EventIDs, MaxConditionsPerQuery); err != nil {
+			return err
+		}
+		if len(conditions) > 0 && len(params.EventIDs) > 0 {
+			return errors.New("data: trades cannot combine condition and event_id filters")
+		}
+		if err := validatePageLimit("trades", params.Limit, 1000); err != nil {
+			return err
+		}
+		q = params.valuesWith(conditions)
 	}
-	if len(params.Conditions) > 0 && len(params.EventIDs) > 0 {
-		return nil, errors.New("data: trades cannot combine condition and event_id filters")
-	}
-	if err := validatePageLimit("trades", params.Limit, 1000); err != nil {
-		return nil, err
-	}
-	var out Page[Trade]
-	return &out, c.http.GetJSON(ctx, "/v2/trades", params.values(), polyhttp.AuthNone, &out)
+	return c.http.GetJSON(ctx, "/v2/trades", q, polyhttp.AuthNone, out)
 }
 
-// GetActivity returns a cursor-paginated account activity feed via GET /v2/activity.
-func (c *Client) GetActivity(ctx context.Context, params ActivityParams) (*Page[Activity], error) {
-	params.User = strings.TrimSpace(params.User)
-	if params.User == "" {
-		return nil, errors.New("data: user is required")
+// GetActivity writes a cursor-paginated account activity feed into out via GET /v2/activity.
+func (c *Client) GetActivity(ctx context.Context, params *ActivityParams, out *Page[Activity]) error {
+	if params == nil {
+		return errors.New("data: activity params are nil")
 	}
-	params.Conditions = cleanStringSlice(params.Conditions)
-	if err := validateConditionsLimit(params.Conditions, MaxConditionsPerQuery); err != nil {
-		return nil, err
+	if out == nil {
+		return ErrNilOutput
+	}
+	user := strings.TrimSpace(params.User)
+	if user == "" {
+		return errors.New("data: user is required")
+	}
+	conditions := cleanStringSlice(params.Conditions)
+	if err := validateConditionsLimit(conditions, MaxConditionsPerQuery); err != nil {
+		return err
 	}
 	if err := validatePositiveIntList("event_id", params.EventIDs, MaxConditionsPerQuery); err != nil {
-		return nil, err
+		return err
 	}
-	if len(params.Conditions) > 0 && len(params.EventIDs) > 0 {
-		return nil, errors.New("data: activity cannot combine condition and event_id filters")
+	if len(conditions) > 0 && len(params.EventIDs) > 0 {
+		return errors.New("data: activity cannot combine condition and event_id filters")
 	}
 	if err := validatePageLimit("activity", params.Limit, 1000); err != nil {
-		return nil, err
+		return err
 	}
-	var out Page[Activity]
-	return &out, c.http.GetJSON(ctx, "/v2/activity", params.values(), polyhttp.AuthNone, &out)
+	return c.http.GetJSON(ctx, "/v2/activity", params.valuesWith(user, conditions), polyhttp.AuthNone, out)
 }
 
-// GetHolders returns top holders grouped by outcome token via GET /v2/holders.
-func (c *Client) GetHolders(ctx context.Context, params HoldersParams) (*Page[MetaHolder], error) {
-	params.Conditions = cleanStringSlice(params.Conditions)
-	if len(params.Conditions) == 0 {
-		return nil, errors.New("data: at least one condition is required")
+// GetHolders writes top holders grouped by outcome token into out via GET /v2/holders.
+func (c *Client) GetHolders(ctx context.Context, params *HoldersParams, out *Page[MetaHolder]) error {
+	if params == nil {
+		return errors.New("data: holders params are nil")
 	}
-	if err := validateConditionsLimit(params.Conditions, MaxConditionsPerQuery); err != nil {
-		return nil, err
+	if out == nil {
+		return ErrNilOutput
+	}
+	conditions := cleanStringSlice(params.Conditions)
+	if len(conditions) == 0 {
+		return errors.New("data: at least one condition is required")
+	}
+	if err := validateConditionsLimit(conditions, MaxConditionsPerQuery); err != nil {
+		return err
 	}
 	if params.IncludePnL != nil && *params.IncludePnL {
-		if len(params.Conditions) != 1 {
-			return nil, errors.New("data: holders include_pnl=true requires exactly 1 condition")
+		if len(conditions) != 1 {
+			return errors.New("data: holders include_pnl=true requires exactly 1 condition")
 		}
 		if err := validatePageLimit("holders include_pnl=true", params.Limit, 100); err != nil {
-			return nil, err
+			return err
 		}
 	} else if err := validatePageLimit("holders", params.Limit, 1000); err != nil {
-		return nil, err
+		return err
 	}
-	var out Page[MetaHolder]
-	return &out, c.http.GetJSON(ctx, "/v2/holders", params.values(), polyhttp.AuthNone, &out)
+	return c.http.GetJSON(ctx, "/v2/holders", params.valuesWith(conditions), polyhttp.AuthNone, out)
 }
 
 // GetOpenInterest returns priced gross open interest per market via GET /v2/oi.
@@ -215,7 +255,7 @@ func (c *Client) GetOpenInterest(ctx context.Context, conditions []string) ([]Op
 		return nil, err
 	}
 	q := url.Values{}
-	setCommaList(q, "condition", conditions)
+	setJoinedList(q, "condition", conditions)
 	var env Envelope[[]OpenInterest]
 	if err := c.http.GetJSON(ctx, "/v2/oi", q, polyhttp.AuthNone, &env); err != nil {
 		return nil, err
@@ -245,7 +285,7 @@ func (c *Client) GetLiveVolumes(ctx context.Context, eventIDs []int, out *LiveVo
 		}
 	}
 	if out == nil {
-		return errors.New("data: live volume output is nil")
+		return ErrNilOutput
 	}
 	q := url.Values{}
 	setIntList(q, "event_id", eventIDs)
@@ -259,11 +299,12 @@ func (c *Client) GetLiveVolumes(ctx context.Context, eventIDs []int, out *LiveVo
 
 // GetApprovals returns Polygon token/operator approval state for a wallet via GET /v2/approvals.
 func (c *Client) GetApprovals(ctx context.Context, user string, out *Approvals) error {
+	user = strings.TrimSpace(user)
 	if user == "" {
 		return errors.New("data: user is required")
 	}
 	if out == nil {
-		return errors.New("data: approvals output is nil")
+		return ErrNilOutput
 	}
 	var env Envelope[Approvals]
 	if err := c.http.GetJSON(ctx, "/v2/approvals", url.Values{"user": []string{user}}, polyhttp.AuthNone, &env); err != nil {
@@ -274,12 +315,15 @@ func (c *Client) GetApprovals(ctx context.Context, user string, out *Approvals) 
 }
 
 // GetResolutions returns complete resolution state (including UMA state for V2 markets) via GET /v2/resolutions.
-func (c *Client) GetResolutions(ctx context.Context, params ResolutionsParams) ([]Resolution, error) {
-	params.QuestionID = strings.TrimSpace(params.QuestionID)
-	params.QuestionIDs = cleanStringSlice(params.QuestionIDs)
-	params.Conditions = cleanStringSlice(params.Conditions)
-	qids := len(params.QuestionIDs)
-	if params.QuestionID != "" {
+func (c *Client) GetResolutions(ctx context.Context, params *ResolutionsParams) ([]Resolution, error) {
+	if params == nil {
+		return nil, errors.New("data: resolutions params are nil")
+	}
+	questionID := strings.TrimSpace(params.QuestionID)
+	questionIDs := cleanStringSlice(params.QuestionIDs)
+	conditions := cleanStringSlice(params.Conditions)
+	qids := len(questionIDs)
+	if questionID != "" {
 		qids++
 	}
 	if qids > 1 {
@@ -289,7 +333,7 @@ func (c *Client) GetResolutions(ctx context.Context, params ResolutionsParams) (
 	if qids > 0 {
 		selectors++
 	}
-	if len(params.Conditions) > 0 {
+	if len(conditions) > 0 {
 		selectors++
 	}
 	if len(params.EventIDs) > 0 {
@@ -298,55 +342,64 @@ func (c *Client) GetResolutions(ctx context.Context, params ResolutionsParams) (
 	if selectors != 1 {
 		return nil, errors.New("data: resolutions requires exactly one selector family (question_id, condition, or event_id)")
 	}
-	if err := validateConditionsLimit(params.Conditions, MaxConditionsPerQuery); err != nil {
+	if err := validateConditionsLimit(conditions, MaxConditionsPerQuery); err != nil {
 		return nil, err
 	}
 	if err := validatePositiveIntList("event_id", params.EventIDs, MaxConditionsPerQuery); err != nil {
 		return nil, err
 	}
 	var env Envelope[[]Resolution]
-	if err := c.http.GetJSON(ctx, "/v2/resolutions", params.values(), polyhttp.AuthNone, &env); err != nil {
+	if err := c.http.GetJSON(ctx, "/v2/resolutions", params.valuesWith(questionID, questionIDs, conditions), polyhttp.AuthNone, &env); err != nil {
 		return nil, err
 	}
 	return env.Data, nil
 }
 
 // GetTokens resolves up to 50 token IDs or all tokens of up to 10 conditions via GET /v2/tokens.
-func (c *Client) GetTokens(ctx context.Context, params TokensParams) ([]TokenRef, error) {
-	params.TokenIDs = cleanStringSlice(params.TokenIDs)
-	params.Conditions = cleanStringSlice(params.Conditions)
-	hasTokens := len(params.TokenIDs) > 0
-	hasConditions := len(params.Conditions) > 0
+func (c *Client) GetTokens(ctx context.Context, params *TokensParams) ([]TokenRef, error) {
+	if params == nil {
+		return nil, errors.New("data: tokens params are nil")
+	}
+	tokenIDs := cleanStringSlice(params.TokenIDs)
+	conditions := cleanStringSlice(params.Conditions)
+	hasTokens := len(tokenIDs) > 0
+	hasConditions := len(conditions) > 0
 	if hasTokens == hasConditions {
 		return nil, errors.New("data: tokens requires setting exactly one of token_id or condition")
 	}
-	if len(params.TokenIDs) > MaxTokenLookupIDs {
-		return nil, fmt.Errorf("data: tokens supports at most %d token_ids, got %d", MaxTokenLookupIDs, len(params.TokenIDs))
+	if len(tokenIDs) > MaxTokenLookupIDs {
+		return nil, fmt.Errorf("data: tokens supports at most %d token_ids, got %d", MaxTokenLookupIDs, len(tokenIDs))
 	}
-	if err := validateConditionsLimit(params.Conditions, MaxTokenLookupConditions); err != nil {
+	if err := validateConditionsLimit(conditions, MaxTokenLookupConditions); err != nil {
 		return nil, err
 	}
 	var env Envelope[[]TokenRef]
-	if err := c.http.GetJSON(ctx, "/v2/tokens", params.values(), polyhttp.AuthNone, &env); err != nil {
+	if err := c.http.GetJSON(ctx, "/v2/tokens", params.valuesWith(tokenIDs, conditions), polyhttp.AuthNone, &env); err != nil {
 		return nil, err
 	}
 	return env.Data, nil
 }
 
-// GetPricesHistory returns price-history observations for one outcome token via GET /v2/prices-history.
-func (c *Client) GetPricesHistory(ctx context.Context, params PriceHistoryParams) (*Page[PricePoint], error) {
-	params.TokenID = strings.TrimSpace(params.TokenID)
-	if params.TokenID == "" {
-		return nil, errors.New("data: token_id is required")
+// GetPricesHistory writes price-history observations for one outcome token into out via GET /v2/prices-history.
+func (c *Client) GetPricesHistory(ctx context.Context, params *PriceHistoryParams, out *Page[PricePoint]) error {
+	if params == nil {
+		return errors.New("data: price history params are nil")
+	}
+	if out == nil {
+		return ErrNilOutput
+	}
+	tokenID := strings.TrimSpace(params.TokenID)
+	if tokenID == "" {
+		return errors.New("data: token_id is required")
 	}
 	if params.Start < 0 || params.End < 0 || params.AsOf < 0 {
-		return nil, errors.New("data: prices-history start, end, and as_of must be non-negative")
+		return errors.New("data: prices-history start, end, and as_of must be non-negative")
 	}
 	if params.End > 0 && params.Start <= 0 {
-		return nil, errors.New("data: prices-history end requires a positive start")
+		return errors.New("data: prices-history end requires a positive start")
 	}
 	if params.End > 0 && params.End <= params.Start {
-		return nil, errors.New("data: prices-history end must be greater than start")
+		return errors.New("data: prices-history end must be greater than start")
 	}
 	hasRange := params.Start > 0 || params.End > 0
 	hasInterval := strings.TrimSpace(params.Interval) != ""
@@ -362,124 +415,171 @@ func (c *Client) GetPricesHistory(ctx context.Context, params PriceHistoryParams
 		modes++
 	}
 	if modes > 1 {
-		return nil, errors.New("data: prices-history start/end, interval, and as_of are mutually exclusive")
+		return errors.New("data: prices-history start/end, interval, and as_of are mutually exclusive")
 	}
 	if modes == 0 && strings.TrimSpace(params.Cursor) == "" {
-		return nil, errors.New("data: prices-history requires one of start/end, interval, as_of, or cursor")
+		return errors.New("data: prices-history requires one of start/end, interval, as_of, or cursor")
 	}
 	if hasAsOf && params.BucketSeconds > 0 {
-		return nil, errors.New("data: prices-history cannot combine as_of with bucket_seconds")
+		return errors.New("data: prices-history cannot combine as_of with bucket_seconds")
 	}
 	if params.BucketSeconds < 0 || (params.BucketSeconds > 0 && (params.BucketSeconds < 60 || params.BucketSeconds > 86400)) {
-		return nil, fmt.Errorf("data: prices-history bucket_seconds must be between 60 and 86400, got %d", params.BucketSeconds)
+		return fmt.Errorf("data: prices-history bucket_seconds must be between 60 and 86400, got %d", params.BucketSeconds)
 	}
 	if err := validatePageLimit("prices-history", params.Limit, 10000); err != nil {
-		return nil, err
+		return err
 	}
-	var out Page[PricePoint]
-	return &out, c.http.GetJSON(ctx, "/v2/prices-history", params.values(), polyhttp.AuthNone, &out)
+	return c.http.GetJSON(ctx, "/v2/prices-history", params.valuesWith(tokenID), polyhttp.AuthNone, out)
 }
 
 // GetUserPnL returns a wallet's cumulative PnL series via GET /v2/user-pnl.
-func (c *Client) GetUserPnL(ctx context.Context, params UserPnlParams, out *UserPnlSeries) error {
-	if params.User == "" {
+func (c *Client) GetUserPnL(ctx context.Context, params *UserPnlParams, out *UserPnlSeries) error {
+	if params == nil {
+		return errors.New("data: user pnl params are nil")
+	}
+	user := strings.TrimSpace(params.User)
+	if user == "" {
 		return errors.New("data: user is required")
 	}
 	if out == nil {
-		return errors.New("data: user pnl output is nil")
+		return ErrNilOutput
 	}
 	var env Envelope[UserPnlSeries]
-	if err := c.http.GetJSON(ctx, "/v2/user-pnl", params.values(), polyhttp.AuthNone, &env); err != nil {
+	if err := c.http.GetJSON(ctx, "/v2/user-pnl", params.valuesWith(user), polyhttp.AuthNone, &env); err != nil {
 		return err
 	}
 	*out = env.Data
 	return nil
 }
 
-// GetUserStats returns a wallet's profile stats card via GET /v2/user-stats.
-// Returns (nil, nil) when the user is unknown (data: null).
-func (c *Client) GetUserStats(ctx context.Context, user string) (*UserStats, error) {
+// GetUserStats writes a wallet's profile stats card into out via GET /v2/user-stats.
+// Returns ErrNotFound when the user is unknown (data: null).
+func (c *Client) GetUserStats(ctx context.Context, user string, out *UserStats) error {
+	user = strings.TrimSpace(user)
 	if user == "" {
-		return nil, errors.New("data: user is required")
+		return errors.New("data: user is required")
+	}
+	if out == nil {
+		return ErrNilOutput
 	}
 	var env Envelope[*UserStats]
 	if err := c.http.GetJSON(ctx, "/v2/user-stats", url.Values{"user": []string{user}}, polyhttp.AuthNone, &env); err != nil {
-		return nil, err
+		return err
 	}
-	return env.Data, nil
+	if env.Data == nil {
+		return ErrNotFound
+	}
+	*out = *env.Data
+	return nil
 }
 
 // GetUserVolume returns one wallet's trading volume over a window via GET /v2/user-volume.
-func (c *Client) GetUserVolume(ctx context.Context, params UserVolumeParams, out *UserVolume) error {
-	if params.User == "" {
+func (c *Client) GetUserVolume(ctx context.Context, params *UserVolumeParams, out *UserVolume) error {
+	if params == nil {
+		return errors.New("data: user volume params are nil")
+	}
+	user := strings.TrimSpace(params.User)
+	if user == "" {
 		return errors.New("data: user is required")
 	}
 	if out == nil {
-		return errors.New("data: user volume output is nil")
+		return ErrNilOutput
 	}
 	var env Envelope[UserVolume]
-	if err := c.http.GetJSON(ctx, "/v2/user-volume", params.values(), polyhttp.AuthNone, &env); err != nil {
+	if err := c.http.GetJSON(ctx, "/v2/user-volume", params.valuesWith(user), polyhttp.AuthNone, &env); err != nil {
 		return err
 	}
 	*out = env.Data
 	return nil
 }
 
-// GetLeaderboard returns a cursor-paginated trader leaderboard page via GET /v2/leaderboard.
-func (c *Client) GetLeaderboard(ctx context.Context, params LeaderboardParams) (*Page[LeaderboardEntry], error) {
-	if err := validatePageLimit("leaderboard", params.Limit, 1000); err != nil {
-		return nil, err
+// GetLeaderboard writes a cursor-paginated trader leaderboard page into out via GET /v2/leaderboard.
+func (c *Client) GetLeaderboard(ctx context.Context, params *LeaderboardParams, out *Page[LeaderboardEntry]) error {
+	if out == nil {
+		return ErrNilOutput
 	}
-	var out Page[LeaderboardEntry]
-	return &out, c.http.GetJSON(ctx, "/v2/leaderboard", params.values(), polyhttp.AuthNone, &out)
+	var q url.Values
+	if params != nil {
+		if err := validatePageLimit("leaderboard", params.Limit, 1000); err != nil {
+			return err
+		}
+		q = params.values()
+	}
+	return c.http.GetJSON(ctx, "/v2/leaderboard", q, polyhttp.AuthNone, out)
 }
 
-// GetUserLeaderboardRank returns a single user's leaderboard standing via GET /v2/leaderboard?user=...
-// Returns (nil, nil) when the user has no ranking entry (data: null).
-func (c *Client) GetUserLeaderboardRank(ctx context.Context, params UserLeaderboardParams) (*LeaderboardUserEntry, error) {
-	params.User = strings.TrimSpace(params.User)
-	if params.User == "" {
-		return nil, errors.New("data: user is required")
+// GetUserLeaderboardRank writes a single user's leaderboard standing into out via GET /v2/leaderboard?user=...
+// Returns ErrNotFound when the user has no ranking entry (data: null).
+func (c *Client) GetUserLeaderboardRank(ctx context.Context, params *UserLeaderboardParams, out *LeaderboardUserEntry) error {
+	if params == nil {
+		return errors.New("data: user leaderboard params are nil")
+	}
+	if out == nil {
+		return ErrNilOutput
+	}
+	user := strings.TrimSpace(params.User)
+	if user == "" {
+		return errors.New("data: user is required")
 	}
 	var env Envelope[*LeaderboardUserEntry]
-	if err := c.http.GetJSON(ctx, "/v2/leaderboard", params.values(), polyhttp.AuthNone, &env); err != nil {
-		return nil, err
+	if err := c.http.GetJSON(ctx, "/v2/leaderboard", params.valuesWith(user), polyhttp.AuthNone, &env); err != nil {
+		return err
 	}
-	return env.Data, nil
+	if env.Data == nil {
+		return ErrNotFound
+	}
+	*out = *env.Data
+	return nil
 }
 
-// GetBiggestWinners returns the biggest single winning positions via GET /v2/biggest-winners.
-func (c *Client) GetBiggestWinners(ctx context.Context, params BiggestWinnersParams) (*Page[BiggestWinner], error) {
-	if err := validatePageLimit("biggest-winners", params.Limit, 1000); err != nil {
-		return nil, err
+// GetBiggestWinners writes the biggest single winning positions into out via GET /v2/biggest-winners.
+func (c *Client) GetBiggestWinners(ctx context.Context, params *BiggestWinnersParams, out *Page[BiggestWinner]) error {
+	if out == nil {
+		return ErrNilOutput
 	}
-	var out Page[BiggestWinner]
-	return &out, c.http.GetJSON(ctx, "/v2/biggest-winners", params.values(), polyhttp.AuthNone, &out)
+	var q url.Values
+	if params != nil {
+		if err := validatePageLimit("biggest-winners", params.Limit, 1000); err != nil {
+			return err
+		}
+		q = params.values()
+	}
+	return c.http.GetJSON(ctx, "/v2/biggest-winners", q, polyhttp.AuthNone, out)
 }
 
-// GetBuilderLeaderboard returns the ranked builder leaderboard via GET /v2/builders/leaderboard.
-func (c *Client) GetBuilderLeaderboard(ctx context.Context, params BuilderLeaderboardParams) (*Page[BuilderStanding], error) {
-	if err := validatePageLimit("builders leaderboard", params.Limit, 1000); err != nil {
-		return nil, err
+// GetBuilderLeaderboard writes the ranked builder leaderboard into out via GET /v2/builders/leaderboard.
+func (c *Client) GetBuilderLeaderboard(ctx context.Context, params *BuilderLeaderboardParams, out *Page[BuilderStanding]) error {
+	if out == nil {
+		return ErrNilOutput
 	}
-	var out Page[BuilderStanding]
-	return &out, c.http.GetJSON(ctx, "/v2/builders/leaderboard", params.values(), polyhttp.AuthNone, &out)
+	var q url.Values
+	if params != nil {
+		if err := validatePageLimit("builders leaderboard", params.Limit, 1000); err != nil {
+			return err
+		}
+		q = params.values()
+	}
+	return c.http.GetJSON(ctx, "/v2/builders/leaderboard", q, polyhttp.AuthNone, out)
 }
 
 // GetBuilderVolume returns the per-builder volume time series via GET /v2/builders/volume.
-func (c *Client) GetBuilderVolume(ctx context.Context, params BuilderVolumeParams) ([]BuilderVolumePoint, error) {
-	if params.Limit < 0 || params.Limit > 90 {
-		return nil, fmt.Errorf("data: builders volume limit must be between 1 and 90, got %d", params.Limit)
-	}
-	if params.Interval != "" {
-		switch params.Interval {
-		case TimePeriodDay, TimePeriodWeek, TimePeriodMonth, TimePeriodAll:
-		default:
-			return nil, fmt.Errorf("data: builders volume interval must be day, week, month, or all, got %q", params.Interval)
+func (c *Client) GetBuilderVolume(ctx context.Context, params *BuilderVolumeParams) ([]BuilderVolumePoint, error) {
+	var q url.Values
+	if params != nil {
+		if params.Limit < 0 || params.Limit > 90 {
+			return nil, fmt.Errorf("data: builders volume limit must be between 1 and 90, got %d", params.Limit)
 		}
+		if params.Interval != "" {
+			switch params.Interval {
+			case TimePeriodDay, TimePeriodWeek, TimePeriodMonth, TimePeriodAll:
+			default:
+				return nil, fmt.Errorf("data: builders volume interval must be day, week, month, or all, got %q", params.Interval)
+			}
+		}
+		q = params.values()
 	}
 	var env Envelope[[]BuilderVolumePoint]
-	if err := c.http.GetJSON(ctx, "/v2/builders/volume", params.values(), polyhttp.AuthNone, &env); err != nil {
+	if err := c.http.GetJSON(ctx, "/v2/builders/volume", q, polyhttp.AuthNone, &env); err != nil {
 		return nil, err
 	}
 	return env.Data, nil
@@ -551,6 +651,18 @@ func setString(q url.Values, key, val string) {
 func setBool(q url.Values, key string, val *bool) {
 	if val != nil {
 		q.Set(key, strconv.FormatBool(*val))
+	}
+}
+
+func setFloat(q url.Values, key string, val *float64) {
+	if val != nil {
+		q.Set(key, strconv.FormatFloat(*val, 'f', -1, 64))
+	}
+}
+
+func setJoinedList(q url.Values, key string, vals []string) {
+	if len(vals) > 0 {
+		q.Set(key, strings.Join(vals, ","))
 	}
 }
 

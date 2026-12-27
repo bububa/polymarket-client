@@ -115,7 +115,7 @@ sequenceDiagram
     rect rgb(255, 255, 200)
     Note over App,API: AuthL1 (1) — Wallet-signed (e.g. CreateAPIKey)
     App->>CLOB: CreateAPIKey(ctx, nonce, &creds)
-    CLOB->>Auth: L1Headers(signer, chainID, ts, nonce)
+    CLOB->>Auth: WriteL1Headers(dst, signer, chainID, ts, nonce)
     Auth-->>CLOB: POLY_ADDRESS, POLY_SIGNATURE, POLY_TIMESTAMP, POLY_NONCE
     CLOB->>API: POST /auth/api-key (EIP-712 signed headers)
     API-->>CLOB: 200 OK → {apiKey, secret, passphrase}
@@ -125,8 +125,8 @@ sequenceDiagram
     %% AuthL2
     rect rgb(255, 200, 200)
     Note over App,API: AuthL2 (2) — Full trading (orders, trades)
-    App->>CLOB: PostOrder(ctx, req, &resp)
-    CLOB->>Auth: L2Headers(signer, apiKey, secret, passphrase, ts, method, path, body)
+    App->>CLOB: PostOrder(ctx, &req, &resp)
+    CLOB->>Auth: WriteL2Headers(dst, signer, creds, ts, method, path, body)
     Auth-->>CLOB: POLY_ADDRESS, POLY_SIGNATURE, POLY_TIMESTAMP, POLY_API_KEY, POLY_PASSPHRASE
     CLOB->>API: POST /order (HMAC-SHA256 headers)
     API-->>CLOB: 200 OK → {orderID, status, tradeIDs}
@@ -199,15 +199,15 @@ flowchart LR
     D --> E{"Auth level?"}
 
     E -->|0 (None)| F["No auth headers"]
-    E -->|1 (L1)| G["polyauth.L1Headers()\nEIP-712 signature"]
-    E -->|2 (L2)| H["polyauth.L2Headers()\nAPI key + HMAC-SHA256"]
+    E -->|1 (L1)| G["polyauth.WriteL1Headers()\nEIP-712 signature"]
+    E -->|2 (L2)| H["polyauth.WriteL2Headers()\nAPI key + HMAC-SHA256"]
 
-    F --> I["Execute request"]
+    F --> I["Execute via polyhttp\n(32 MiB bounded read)"]
     G --> I
     H --> I
-    I --> J{"Status OK?"}
-    J -->|2xx| K["Unmarshal JSON\n→ out value"]
-    J -->|4xx/5xx| L["Return *APIError\nwith status, code, RetryAfter"]
+    I --> J{"Status 2xx?"}
+    J -->|2xx| K["Unmarshal JSON\n→ caller out *T"]
+    J -->|non-2xx| L["Return *APIError\nwith status, code, RetryAfter"]
 ```
 
 ## Key Type System

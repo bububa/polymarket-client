@@ -138,7 +138,8 @@ func TestOrderBuilderV2_GoldenBuildLimitOrderAmountsAndDefaults(t *testing.T) {
 			)
 			builder := NewOrderBuilder(client)
 
-			order, err := builder.BuildOrder(OrderArgsV2{
+			var order SignedOrder
+			err = builder.BuildOrder(&OrderArgsV2{
 				TokenID:       vector.Input.TokenID,
 				Price:         formatFloatForTest(vector.Input.Price),
 				Size:          formatFloatForTest(vector.Input.Size),
@@ -146,10 +147,10 @@ func TestOrderBuilderV2_GoldenBuildLimitOrderAmountsAndDefaults(t *testing.T) {
 				Expiration:    strconv.FormatInt(vector.Input.Expiration, 10),
 				SignatureType: &sigType,
 				Maker:         vector.Input.Funder,
-			}, CreateOrderOptions{
+			}, &CreateOrderOptions{
 				TickSize: vector.Input.TickSize,
 				NegRisk:  vector.Input.NegRisk,
-			})
+			}, &order)
 			if err != nil {
 				t.Fatalf("BuildOrder: %v", err)
 			}
@@ -215,17 +216,18 @@ func TestBuildMarketOrder_IntentionallyDivergesFromPyClobClientV2(t *testing.T) 
 			)
 			builder := NewOrderBuilder(client)
 
-			order, err := builder.BuildMarketOrder(MarketOrderArgsV2{
+			var order SignedOrder
+			err = builder.BuildMarketOrder(&MarketOrderArgsV2{
 				TokenID:       vector.Input.TokenID,
 				Price:         formatFloatForTest(vector.Input.Price),
 				Amount:        formatFloatForTest(vector.Input.Amount),
 				Side:          Side(vector.Input.Side),
 				SignatureType: &sigType,
 				Maker:         vector.Input.Funder,
-			}, CreateOrderOptions{
+			}, &CreateOrderOptions{
 				TickSize: vector.Input.TickSize,
 				NegRisk:  vector.Input.NegRisk,
-			})
+			}, &order)
 			if err != nil {
 				t.Fatalf("BuildMarketOrder: %v", err)
 			}

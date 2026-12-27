@@ -100,7 +100,7 @@ func TestBuilderRFQClientCreateSignAcceptAndStatus(t *testing.T) {
 	})
 
 	var createResp BuilderRFQCreateResponse
-	err = client.CreateRequest(context.Background(), BuilderRFQCreateRequest{
+	err = client.CreateRequest(context.Background(), &BuilderRFQCreateRequest{
 		// Pass unsorted legs to verify canonical BigInt ascending sorting on wire.
 		LegPositionIDs: []pmtypes.String{"202", "101"},
 		Direction:      DirectionBuy,
@@ -114,10 +114,10 @@ func TestBuilderRFQClientCreateSignAcceptAndStatus(t *testing.T) {
 		t.Fatalf("unexpected createResp: %+v", createResp)
 	}
 
-	signedOrder, err := client.SignTakerOrder(&createResp, &SignTakerOrderOptions{
+	var signedOrder SignedOrder
+	if err := client.SignTakerOrder(&createResp, &SignTakerOrderOptions{
 		Now: func() time.Time { return time.Unix(1760000000, 0) },
-	})
-	if err != nil {
+	}, &signedOrder); err != nil {
 		t.Fatalf("SignTakerOrder: %v", err)
 	}
 	if signedOrder.Side != 0 || signedOrder.MakerAmount != "10000000" || signedOrder.TakerAmount != "40000000" || signedOrder.Timestamp != "1760000000" {
@@ -125,7 +125,7 @@ func TestBuilderRFQClientCreateSignAcceptAndStatus(t *testing.T) {
 	}
 
 	var acceptResp BuilderRFQStatusResponse
-	if err := client.AcceptQuote(context.Background(), createResp.RFQID, BuilderRFQAcceptRequest{
+	if err := client.AcceptQuote(context.Background(), createResp.RFQID, &BuilderRFQAcceptRequest{
 		QuoteID:     createResp.Quote.QuoteID,
 		SignedOrder: signedOrder,
 	}, &acceptResp); err != nil {
@@ -158,14 +158,14 @@ func TestBuilderRFQClientCreateSignAcceptAndStatus(t *testing.T) {
 	}
 
 	// Verify CreateRequest validates leg uniqueness, direction/unit pairing, and side.
-	if err := client.CreateRequest(context.Background(), BuilderRFQCreateRequest{
+	if err := client.CreateRequest(context.Background(), &BuilderRFQCreateRequest{
 		LegPositionIDs: []pmtypes.String{"101", "101"},
 		Direction:      DirectionBuy,
 		RequestedSize:  RequestedSize{Unit: RequestedSizeNotional, ValueE6: "1000000"},
 	}, &createResp); err == nil {
 		t.Fatal("expected duplicate leg_position_id error")
 	}
-	if err := client.CreateRequest(context.Background(), BuilderRFQCreateRequest{
+	if err := client.CreateRequest(context.Background(), &BuilderRFQCreateRequest{
 		LegPositionIDs: []pmtypes.String{"202", "101"},
 		Direction:      DirectionBuy,
 		RequestedSize:  RequestedSize{Unit: RequestedSizeShares, ValueE6: "1000000"},
@@ -196,14 +196,14 @@ func TestBuilderRFQClientCreateSignAcceptAndStatus(t *testing.T) {
 		Signer:      signer,
 		Identity:    Identity{SignerAddress: signer.Address().Hex(), MakerAddress: signer.Address().Hex(), SignatureType: clob.SignatureTypeEOA},
 	})
-	if _, err := eoaClient.SignTakerOrder(&createResp, &SignTakerOrderOptions{SessionSigner: true}); err == nil {
+	var sessOrder SignedOrder
+	if err := eoaClient.SignTakerOrder(&createResp, &SignTakerOrderOptions{SessionSigner: true}, &sessOrder); err == nil {
 		t.Fatal("expected error when SessionSigner=true on EOA BuilderRFQClient")
 	}
-	sessOrder, err := client.SignTakerOrder(&createResp, &SignTakerOrderOptions{
+	if err := client.SignTakerOrder(&createResp, &SignTakerOrderOptions{
 		Now:           func() time.Time { return time.Unix(1760000000, 0) },
 		SessionSigner: true,
-	})
-	if err != nil {
+	}, &sessOrder); err != nil {
 		t.Fatalf("SignTakerOrder(SessionSigner): %v", err)
 	}
 	const erc6492Magic = "6492649264926492649264926492649264926492649264926492649264926492"

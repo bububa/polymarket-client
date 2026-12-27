@@ -1,5 +1,271 @@
 package clob
 
+import (
+	"net/url"
+	"strconv"
+)
+
+func (p *TradeParams) toQuery() url.Values {
+	if p == nil {
+		return nil
+	}
+	q := url.Values{}
+	if p.ID != "" {
+		q.Set("id", p.ID)
+	}
+	if p.MakerAddress != "" {
+		q.Set("maker_address", p.MakerAddress)
+	}
+	if p.Market != "" {
+		q.Set("market", p.Market)
+	}
+	if p.AssetID != "" {
+		q.Set("asset_id", p.AssetID)
+	}
+	if p.Before != 0 {
+		q.Set("before", strconv.FormatInt(p.Before, 10))
+	}
+	if p.After != 0 {
+		q.Set("after", strconv.FormatInt(p.After, 10))
+	}
+	if p.NextCursor != "" {
+		q.Set("next_cursor", p.NextCursor)
+	}
+	return q
+}
+
+func (p *OpenOrderParams) toQuery() url.Values {
+	if p == nil {
+		return nil
+	}
+	q := url.Values{}
+	if p.ID != "" {
+		q.Set("id", p.ID)
+	}
+	if p.Market != "" {
+		q.Set("market", p.Market)
+	}
+	if p.AssetID != "" {
+		q.Set("asset_id", p.AssetID)
+	}
+	if p.NextCursor != "" {
+		q.Set("next_cursor", p.NextCursor)
+	}
+	return q
+}
+
+func (p *RebateParams) toQuery() url.Values {
+	if p == nil {
+		return nil
+	}
+	q := url.Values{}
+	if p.Date != "" {
+		q.Set("date", p.Date)
+	}
+	if p.MakerAddress != "" {
+		q.Set("maker_address", p.MakerAddress)
+	}
+	return q
+}
+
+func (p *BalanceAllowanceParams) toQuery() url.Values {
+	if p == nil {
+		return nil
+	}
+	q := url.Values{}
+	q.Set("asset_type", string(p.AssetType))
+	if p.TokenID != "" {
+		q.Set("token_id", p.TokenID)
+	}
+	q.Set("signature_type", strconv.Itoa(int(p.SignatureType)))
+	return q
+}
+
+func (p *CurrentRewardsParams) toQuery() url.Values {
+	if p == nil {
+		return nil
+	}
+	q := url.Values{}
+	if p.Sponsored {
+		q.Set("sponsored", "true")
+	}
+	if p.NextCursor != "" {
+		q.Set("next_cursor", p.NextCursor)
+	}
+	return q
+}
+
+func (p *RewardsMarketParams) toQuery() url.Values {
+	if p == nil {
+		return nil
+	}
+	q := url.Values{}
+	if p.Sponsored {
+		q.Set("sponsored", "true")
+	}
+	if p.NextCursor != "" {
+		q.Set("next_cursor", p.NextCursor)
+	}
+	return q
+}
+
+func (p *RewardsMarketsMultiParams) toQuery() url.Values {
+	if p == nil {
+		return nil
+	}
+	q := url.Values{}
+	if p.Q != "" {
+		q.Set("q", p.Q)
+	}
+	if p.MarketID != "" {
+		q.Set("market_id", p.MarketID)
+	}
+	for _, slug := range p.TagSlugs {
+		q.Add("tag_slug", slug)
+	}
+	for _, eid := range p.EventID {
+		q.Add("event_id", strconv.Itoa(eid))
+	}
+	if p.EventTitle != "" {
+		q.Set("event_title", p.EventTitle)
+	}
+	if p.OrderBy != "" {
+		q.Set("order_by", p.OrderBy)
+	}
+	if p.Position != "" {
+		q.Set("position", p.Position)
+	}
+	if p.PageSize != 0 {
+		q.Set("page_size", strconv.Itoa(p.PageSize))
+	}
+	if p.MinVolume24h != 0 {
+		q.Set("min_volume_24hr", strconv.FormatFloat(float64(p.MinVolume24h), 'g', -1, 64))
+	}
+	if p.MaxVolume24h != 0 {
+		q.Set("max_volume_24hr", strconv.FormatFloat(float64(p.MaxVolume24h), 'g', -1, 64))
+	}
+	if p.MinSpread != 0 {
+		q.Set("min_spread", strconv.FormatFloat(float64(p.MinSpread), 'g', -1, 64))
+	}
+	if p.MaxSpread != 0 {
+		q.Set("max_spread", strconv.FormatFloat(float64(p.MaxSpread), 'g', -1, 64))
+	}
+	if p.MinPrice != 0 {
+		q.Set("min_price", strconv.FormatFloat(float64(p.MinPrice), 'g', -1, 64))
+	}
+	if p.MaxPrice != 0 {
+		q.Set("max_price", strconv.FormatFloat(float64(p.MaxPrice), 'g', -1, 64))
+	}
+	if p.NextCursor != "" {
+		q.Set("next_cursor", p.NextCursor)
+	}
+	return q
+}
+
+func (p *UserRewardsParams) toQuery() url.Values {
+	if p == nil {
+		return nil
+	}
+	q := url.Values{}
+	if p.Date != "" {
+		q.Set("date", p.Date)
+	}
+	q.Set("signature_type", strconv.Itoa(int(p.SignatureType)))
+	if p.MakerAddress != "" {
+		q.Set("maker_address", p.MakerAddress)
+	}
+	if p.Sponsored {
+		q.Set("sponsored", "true")
+	}
+	if p.NextCursor != "" {
+		q.Set("next_cursor", p.NextCursor)
+	}
+	return q
+}
+
+func (p *EarningsParams) toQuery() url.Values {
+	if p == nil {
+		return url.Values{}
+	}
+	q := url.Values{}
+	if p.Date != "" {
+		q.Set("date", p.Date)
+	}
+	if p.Sponsored {
+		q.Set("sponsored", "true")
+	}
+	if p.Q != "" {
+		q.Set("q", p.Q)
+	}
+	for _, slug := range p.TagSlugs {
+		q.Add("tag_slug", slug)
+	}
+	if p.FavoriteMarkets {
+		q.Set("favorite_markets", "true")
+	}
+	if p.OrderBy != "" {
+		q.Set("order_by", p.OrderBy)
+	}
+	if p.Position != "" {
+		q.Set("position", p.Position)
+	}
+	if p.NoCompetition {
+		q.Set("no_competition", "true")
+	}
+	if p.OnlyMergeable {
+		q.Set("only_mergeable", "true")
+	}
+	if p.OnlyOpenOrders {
+		q.Set("only_open_orders", "true")
+	}
+	if p.OnlyOpenPositions {
+		q.Set("only_open_positions", "true")
+	}
+	if p.PageSize != 0 {
+		q.Set("page_size", strconv.Itoa(p.PageSize))
+	}
+	q.Set("signature_type", strconv.Itoa(int(p.SignatureType)))
+	if p.MakerAddress != "" {
+		q.Set("maker_address", p.MakerAddress)
+	}
+	if p.NextCursor != "" {
+		q.Set("next_cursor", p.NextCursor)
+	}
+	return q
+}
+
+func (p *BuilderTradeParams) toQuery() url.Values {
+	if p == nil {
+		return nil
+	}
+	q := url.Values{}
+	if p.ID != "" {
+		q.Set("id", p.ID)
+	}
+	if p.MakerAddress != "" {
+		q.Set("maker_address", p.MakerAddress)
+	}
+	if p.Market != "" {
+		q.Set("market", p.Market)
+	}
+	if p.AssetID != "" {
+		q.Set("asset_id", p.AssetID)
+	}
+	if p.Before != 0 {
+		q.Set("before", strconv.FormatInt(p.Before, 10))
+	}
+	if p.After != 0 {
+		q.Set("after", strconv.FormatInt(p.After, 10))
+	}
+	if p.BuilderCode != "" {
+		q.Set("builder_code", p.BuilderCode)
+	}
+	if p.NextCursor != "" {
+		q.Set("next_cursor", p.NextCursor)
+	}
+	return q
+}
+
 // TradeParams filters GET /data/trades requests.
 type TradeParams struct {
 	// ID filters by trade identifier.

@@ -14,6 +14,9 @@ import (
 
 const DefaultHost = "https://bridge.polymarket.com"
 
+// ErrNilOutput is returned when a caller passes a nil output pointer.
+var ErrNilOutput = errors.New("bridge: output pointer is nil")
+
 type Client struct {
 	host        string
 	http        *polyhttp.Client
@@ -32,8 +35,9 @@ type Config struct {
 
 // New creates a Bridge API client.
 func New(config Config) *Client {
-	if config.Host == "" {
-		config.Host = DefaultHost
+	host := strings.TrimSpace(config.Host)
+	if host == "" {
+		host = DefaultHost
 	}
 	if config.HTTPClient == nil {
 		config.HTTPClient = polyhttp.NewDefaultHTTPClient()
@@ -42,8 +46,8 @@ func New(config Config) *Client {
 		config.UserAgent = "polymarket-client-go/bridge"
 	}
 	return &Client{
-		host:        config.Host,
-		http:        &polyhttp.Client{BaseURL: config.Host, HTTPClient: config.HTTPClient, UserAgent: config.UserAgent},
+		host:        host,
+		http:        &polyhttp.Client{BaseURL: host, HTTPClient: config.HTTPClient, UserAgent: config.UserAgent},
 		builderCode: strings.TrimSpace(config.BuilderCode),
 	}
 }
@@ -53,6 +57,9 @@ func (c *Client) Host() string { return c.host }
 
 // GetSupportedAssets lists all assets supported by the Polymarket bridge.
 func (c *Client) GetSupportedAssets(ctx context.Context, out *SupportedAssetsResponse) error {
+	if out == nil {
+		return ErrNilOutput
+	}
 	return c.http.GetJSON(ctx, "/supported-assets", nil, polyhttp.AuthNone, out)
 }
 
@@ -60,6 +67,9 @@ func (c *Client) GetSupportedAssets(ctx context.Context, out *SupportedAssetsRes
 // to bridge assets into the Polymarket ecosystem.
 // Optional builderCode overrides Config.BuilderCode for the X-Builder-Code header.
 func (c *Client) CreateDepositAddress(ctx context.Context, address string, out *DepositResponse, builderCode ...string) error {
+	if out == nil {
+		return ErrNilOutput
+	}
 	address = strings.TrimSpace(address)
 	if address == "" {
 		return errors.New("bridge: address is required")
@@ -68,19 +78,22 @@ func (c *Client) CreateDepositAddress(ctx context.Context, address string, out *
 	if err != nil {
 		return err
 	}
-	return c.http.PostJSONWithHeaders(ctx, "/deposit", DepositRequest{Address: address}, headers, polyhttp.AuthNone, out)
+	return c.http.PostJSONWithHeaders(ctx, "/deposit", &DepositRequest{Address: address}, headers, polyhttp.AuthNone, out)
 }
 
 // GetStatus checks the current bridging status for a given bridge address.
 // Optional params configure cursor pagination (limit, cursor, paginate).
 func (c *Client) GetStatus(ctx context.Context, address string, out *StatusResponse, params ...StatusParams) error {
+	if out == nil {
+		return ErrNilOutput
+	}
 	trimmed := strings.TrimSpace(address)
 	if trimmed == "" {
 		return errors.New("bridge: address is required")
 	}
 	var q url.Values
 	if len(params) > 0 {
-		p := params[0]
+		p := &params[0]
 		if p.Limit < 0 || p.Limit > 100 {
 			return errors.New("bridge: limit must be between 1 and 100")
 		}
@@ -105,49 +118,63 @@ func (c *Client) GetStatus(ctx context.Context, address string, out *StatusRespo
 }
 
 // GetQuote returns an estimated quote for bridging a specified amount of an asset.
-func (c *Client) GetQuote(ctx context.Context, req QuoteRequest, out *QuoteResponse) error {
-	req.FromAmountBaseUnit = strings.TrimSpace(req.FromAmountBaseUnit)
-	if req.FromAmountBaseUnit == "" {
+func (c *Client) GetQuote(ctx context.Context, req *QuoteRequest, out *QuoteResponse) error {
+	if req == nil {
+		return errors.New("bridge: quote request is nil")
+	}
+	if out == nil {
+		return ErrNilOutput
+	}
+	trimmed := *req
+	trimmed.FromAmountBaseUnit = strings.TrimSpace(trimmed.FromAmountBaseUnit)
+	if trimmed.FromAmountBaseUnit == "" {
 		return errors.New("bridge: fromAmountBaseUnit is required")
 	}
-	if req.FromChainID <= 0 || req.ToChainID <= 0 {
+	if trimmed.FromChainID <= 0 || trimmed.ToChainID <= 0 {
 		return errors.New("bridge: fromChainId and toChainId must be positive")
 	}
-	req.FromTokenAddress = strings.TrimSpace(req.FromTokenAddress)
-	req.ToTokenAddress = strings.TrimSpace(req.ToTokenAddress)
-	if req.FromTokenAddress == "" || req.ToTokenAddress == "" {
+	trimmed.FromTokenAddress = strings.TrimSpace(trimmed.FromTokenAddress)
+	trimmed.ToTokenAddress = strings.TrimSpace(trimmed.ToTokenAddress)
+	if trimmed.FromTokenAddress == "" || trimmed.ToTokenAddress == "" {
 		return errors.New("bridge: fromTokenAddress and toTokenAddress are required")
 	}
-	req.RecipientAddress = strings.TrimSpace(req.RecipientAddress)
-	if req.RecipientAddress == "" {
+	trimmed.RecipientAddress = strings.TrimSpace(trimmed.RecipientAddress)
+	if trimmed.RecipientAddress == "" {
 		return errors.New("bridge: recipientAddress is required")
 	}
-	return c.http.PostJSON(ctx, "/quote", req, polyhttp.AuthNone, out)
+	return c.http.PostJSON(ctx, "/quote", &trimmed, polyhttp.AuthNone, out)
 }
 
 // Withdraw initiates a withdrawal (bridge-out) request for the specified asset and amount.
 // Optional builderCode overrides Config.BuilderCode for the X-Builder-Code header.
-func (c *Client) Withdraw(ctx context.Context, req WithdrawRequest, out *WithdrawResponse, builderCode ...string) error {
-	req.Address = strings.TrimSpace(req.Address)
-	if req.Address == "" {
+func (c *Client) Withdraw(ctx context.Context, req *WithdrawRequest, out *WithdrawResponse, builderCode ...string) error {
+	if req == nil {
+		return errors.New("bridge: withdraw request is nil")
+	}
+	if out == nil {
+		return ErrNilOutput
+	}
+	trimmed := *req
+	trimmed.Address = strings.TrimSpace(trimmed.Address)
+	if trimmed.Address == "" {
 		return errors.New("bridge: address is required")
 	}
-	if req.ToChainID <= 0 {
+	if trimmed.ToChainID <= 0 {
 		return errors.New("bridge: toChainId must be positive")
 	}
-	req.ToTokenAddress = strings.TrimSpace(req.ToTokenAddress)
-	if req.ToTokenAddress == "" {
+	trimmed.ToTokenAddress = strings.TrimSpace(trimmed.ToTokenAddress)
+	if trimmed.ToTokenAddress == "" {
 		return errors.New("bridge: toTokenAddress is required")
 	}
-	req.RecipientAddr = strings.TrimSpace(req.RecipientAddr)
-	if req.RecipientAddr == "" {
+	trimmed.RecipientAddr = strings.TrimSpace(trimmed.RecipientAddr)
+	if trimmed.RecipientAddr == "" {
 		return errors.New("bridge: recipientAddr is required")
 	}
 	headers, err := c.builderHeaders(builderCode...)
 	if err != nil {
 		return err
 	}
-	return c.http.PostJSONWithHeaders(ctx, "/withdraw", req, headers, polyhttp.AuthNone, out)
+	return c.http.PostJSONWithHeaders(ctx, "/withdraw", &trimmed, headers, polyhttp.AuthNone, out)
 }
 
 func (c *Client) builderHeaders(override ...string) (map[string]string, error) {
@@ -168,7 +195,8 @@ func isBytes32Hex(v string) bool {
 	if len(v) != 66 || !strings.HasPrefix(v, "0x") {
 		return false
 	}
-	for _, ch := range v[2:] {
+	for i := 2; i < len(v); i++ {
+		ch := v[i]
 		if !((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f') || (ch >= 'A' && ch <= 'F')) {
 			return false
 		}

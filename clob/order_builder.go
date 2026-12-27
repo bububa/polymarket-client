@@ -105,7 +105,7 @@ func NewOrderBuilder(client *Client, opts ...OrderBuilderOption) *OrderBuilder {
 	return b
 }
 
-// BuildOrder constructs and signs a V2 order from human-readable arguments.
+// BuildOrder constructs and signs a V2 order from human-readable arguments into out.
 //
 // Validations performed:
 //   - price range (0 < price < 1 for limit orders)
@@ -114,20 +114,32 @@ func NewOrderBuilder(client *Client, opts ...OrderBuilderOption) *OrderBuilder {
 //
 // BuildOrder only constructs, validates, and signs orders.
 // It does not check balance, allowance, or reserved open order capacity.
-func (b *OrderBuilder) BuildOrder(args OrderArgsV2, opts CreateOrderOptions) (*SignedOrder, error) {
-	if err := validatePriceRange(args.Price, false); err != nil {
-		return nil, err
+func (b *OrderBuilder) BuildOrder(args *OrderArgsV2, opts *CreateOrderOptions, out *SignedOrder) error {
+	if args == nil {
+		return fmt.Errorf("polymarket: order args are nil")
 	}
-	if err := validatePriceTicks(args.Price, opts.TickSize); err != nil {
-		return nil, err
+	if out == nil {
+		return ErrNilOutput
 	}
-
-	makerAmount, takerAmount, err := computeLimitOrderAmounts(args.Price, args.Size, args.Side, opts.TickSize)
+	var createOpts CreateOrderOptions
+	if opts != nil {
+		createOpts = *opts
+	}
+	priceRat, err := parseAndValidatePrice(args.Price, false)
 	if err != nil {
-		return nil, err
+		return err
+	}
+	tickRat, err := parseAndValidateTickSize(priceRat, args.Price, createOpts.TickSize)
+	if err != nil {
+		return err
 	}
 
-	order := &SignedOrder{
+	makerAmount, takerAmount, err := computeLimitOrderAmountsRat(priceRat, args.Price, args.Size, args.Side, tickRat)
+	if err != nil {
+		return err
+	}
+
+	*out = SignedOrder{
 		TokenID:       String(args.TokenID),
 		MakerAmount:   String(makerAmount),
 		TakerAmount:   String(takerAmount),
@@ -140,35 +152,43 @@ func (b *OrderBuilder) BuildOrder(args OrderArgsV2, opts CreateOrderOptions) (*S
 	}
 
 	if args.Expiration != "" {
-		order.Expiration = String(args.Expiration)
+		out.Expiration = String(args.Expiration)
 	}
 
-	applyOrderBuilderSignatureShape(order)
+	applyOrderBuilderSignatureShape(out)
 
-	if err := b.client.SignOrder(order,
-		WithSignOrderNegRisk(opts.NegRisk),
-		WithSignOrderProtocolV2(opts.ProtocolV2),
-		WithSignOrderSessionSigner(opts.SessionSigner || b.sessionSigner),
-	); err != nil {
-		return nil, err
-	}
-	return order, nil
+	return b.client.SignOrder(out,
+		WithSignOrderNegRisk(createOpts.NegRisk),
+		WithSignOrderProtocolV2(createOpts.ProtocolV2),
+		WithSignOrderSessionSigner(createOpts.SessionSigner || b.sessionSigner),
+	)
 }
 
-func (b *OrderBuilder) BuildMarketOrder(args MarketOrderArgsV2, opts CreateOrderOptions) (*SignedOrder, error) {
-	if err := validatePriceRange(args.Price, true); err != nil {
-		return nil, err
+func (b *OrderBuilder) BuildMarketOrder(args *MarketOrderArgsV2, opts *CreateOrderOptions, out *SignedOrder) error {
+	if args == nil {
+		return fmt.Errorf("polymarket: market order args are nil")
 	}
-	if err := validatePriceTicks(args.Price, opts.TickSize); err != nil {
-		return nil, err
+	if out == nil {
+		return ErrNilOutput
 	}
-
-	makerAmount, takerAmount, err := computeMarketOrderAmounts(args.Price, args.Amount, args.Side)
+	var createOpts CreateOrderOptions
+	if opts != nil {
+		createOpts = *opts
+	}
+	priceRat, err := parseAndValidatePrice(args.Price, true)
 	if err != nil {
-		return nil, err
+		return err
+	}
+	if _, err := parseAndValidateTickSize(priceRat, args.Price, createOpts.TickSize); err != nil {
+		return err
 	}
 
-	order := &SignedOrder{
+	makerAmount, takerAmount, err := computeMarketOrderAmountsRat(priceRat, args.Price, args.Amount, args.Side)
+	if err != nil {
+		return err
+	}
+
+	*out = SignedOrder{
 		TokenID:       String(args.TokenID),
 		MakerAmount:   String(makerAmount),
 		TakerAmount:   String(takerAmount),
@@ -180,63 +200,65 @@ func (b *OrderBuilder) BuildMarketOrder(args MarketOrderArgsV2, opts CreateOrder
 		Metadata:      args.Metadata,
 	}
 
-	applyOrderBuilderSignatureShape(order)
+	applyOrderBuilderSignatureShape(out)
 
-	if err := b.client.SignOrder(order,
-		WithSignOrderNegRisk(opts.NegRisk),
-		WithSignOrderProtocolV2(opts.ProtocolV2),
-		WithSignOrderSessionSigner(opts.SessionSigner || b.sessionSigner),
-	); err != nil {
-		return nil, err
-	}
-	return order, nil
+	return b.client.SignOrder(out,
+		WithSignOrderNegRisk(createOpts.NegRisk),
+		WithSignOrderProtocolV2(createOpts.ProtocolV2),
+		WithSignOrderSessionSigner(createOpts.SessionSigner || b.sessionSigner),
+	)
 }
 
-func (b *OrderBuilder) CreateAndPostOrder(ctx context.Context, args OrderArgsV2, opts CreateOrderOptions, orderType OrderType, postOpts *PostOrderOptions) (*PostOrderResponse, error) {
+func (b *OrderBuilder) CreateAndPostOrder(ctx context.Context, args *OrderArgsV2, opts *CreateOrderOptions, orderType OrderType, postOpts *PostOrderOptions, out *PostOrderResponse) error {
+	if args == nil {
+		return fmt.Errorf("polymarket: order args are nil")
+	}
+	if out == nil {
+		return ErrNilOutput
+	}
 	var postOnly, deferExec *bool
 	if postOpts != nil {
 		postOnly = postOpts.PostOnly
 		deferExec = postOpts.DeferExec
 	}
 	if err := validatePostOnly(orderType, postOnly); err != nil {
-		return nil, err
+		return err
 	}
 	if err := validateExpirationString(orderType, args.Expiration, time.Now); err != nil {
-		return nil, err
+		return err
 	}
-	order, err := b.BuildOrder(args, opts)
-	if err != nil {
-		return nil, err
-	}
-	if err := validateExpiration(orderType, order, time.Now); err != nil {
-		return nil, err
+	var order SignedOrder
+	if err := b.BuildOrder(args, opts, &order); err != nil {
+		return err
 	}
 	cred := b.client.Credentials()
 	if cred == nil {
-		return nil, fmt.Errorf("polymarket: credentials is required to post order")
+		return fmt.Errorf("polymarket: credentials is required to post order")
 	}
 	owner := cred.Key
 	if owner == "" {
-		return nil, fmt.Errorf("polymarket: credentials key is required to post order")
+		return fmt.Errorf("polymarket: credentials key is required to post order")
 	}
 
 	req := PostOrderRequest{
-		Order:     *order,
+		Order:     order,
 		Owner:     owner,
 		OrderType: orderType,
 		DeferExec: deferExec,
 		PostOnly:  postOnly,
 	}
-	out := &PostOrderResponse{}
-	if err := b.client.PostOrder(ctx, req, out); err != nil {
-		return nil, err
-	}
-	return out, nil
+	return b.client.PostOrder(ctx, &req, out)
 }
 
-func (b *OrderBuilder) CreateAndPostMarketOrder(ctx context.Context, args MarketOrderArgsV2, opts CreateOrderOptions, orderType OrderType, postOpts *PostOrderOptions) (*PostOrderResponse, error) {
+func (b *OrderBuilder) CreateAndPostMarketOrder(ctx context.Context, args *MarketOrderArgsV2, opts *CreateOrderOptions, orderType OrderType, postOpts *PostOrderOptions, out *PostOrderResponse) error {
+	if args == nil {
+		return fmt.Errorf("polymarket: market order args are nil")
+	}
+	if out == nil {
+		return ErrNilOutput
+	}
 	if orderType != FOK && orderType != FAK {
-		return nil, fmt.Errorf("polymarket: market order type must be FOK or FAK, got %s", orderType)
+		return fmt.Errorf("polymarket: market order type must be FOK or FAK, got %s", orderType)
 	}
 	var postOnly, deferExec *bool
 	if postOpts != nil {
@@ -244,33 +266,29 @@ func (b *OrderBuilder) CreateAndPostMarketOrder(ctx context.Context, args Market
 		deferExec = postOpts.DeferExec
 	}
 	if err := validatePostOnly(orderType, postOnly); err != nil {
-		return nil, err
+		return err
 	}
-	order, err := b.BuildMarketOrder(args, opts)
-	if err != nil {
-		return nil, err
+	var order SignedOrder
+	if err := b.BuildMarketOrder(args, opts, &order); err != nil {
+		return err
 	}
 	cred := b.client.Credentials()
 	if cred == nil {
-		return nil, fmt.Errorf("polymarket: credentials is required to post order")
+		return fmt.Errorf("polymarket: credentials is required to post order")
 	}
 	owner := cred.Key
 	if owner == "" {
-		return nil, fmt.Errorf("polymarket: credentials key is required to post order")
+		return fmt.Errorf("polymarket: credentials key is required to post order")
 	}
 
 	req := PostOrderRequest{
-		Order:     *order,
+		Order:     order,
 		Owner:     owner,
 		OrderType: orderType,
 		DeferExec: deferExec,
 		PostOnly:  postOnly,
 	}
-	out := &PostOrderResponse{}
-	if err := b.client.PostOrder(ctx, req, out); err != nil {
-		return nil, err
-	}
-	return out, nil
+	return b.client.PostOrder(ctx, &req, out)
 }
 
 var v2ReservedBitsMask = new(big.Int).Lsh(
@@ -295,83 +313,100 @@ type GetMarketOptionsResponse struct {
 	ProtocolV2 bool
 }
 
-func (b *OrderBuilder) GetMarketOptions(ctx context.Context, tokenID string) (*GetMarketOptionsResponse, error) {
+func (b *OrderBuilder) GetMarketOptions(ctx context.Context, tokenID string, out *GetMarketOptionsResponse) error {
+	if out == nil {
+		return ErrNilOutput
+	}
 	var tick TickSizeResponse
 	if err := b.client.GetTickSizeByTokenID(ctx, tokenID, &tick); err != nil {
-		return nil, fmt.Errorf("polymarket: get tick size: %w", err)
+		return fmt.Errorf("polymarket: get tick size: %w", err)
 	}
 	if IsV2PositionID(tokenID) {
-		return &GetMarketOptionsResponse{
+		*out = GetMarketOptionsResponse{
 			TickSize:   string(tick.MinimumTickSize),
 			NegRisk:    false,
 			ProtocolV2: true,
-		}, nil
+		}
+		return nil
 	}
 	var neg NegRiskResponse
 	if err := b.client.GetNegRisk(ctx, tokenID, &neg); err != nil {
-		return nil, fmt.Errorf("polymarket: get neg risk: %w", err)
+		return fmt.Errorf("polymarket: get neg risk: %w", err)
 	}
-	return &GetMarketOptionsResponse{
+	*out = GetMarketOptionsResponse{
 		TickSize:   string(tick.MinimumTickSize),
 		NegRisk:    neg.NegRisk,
 		ProtocolV2: false,
-	}, nil
+	}
+	return nil
 }
 
-func (b *OrderBuilder) BuildOrderForToken(ctx context.Context, args OrderArgsV2) (*SignedOrder, error) {
-	opts, err := b.GetMarketOptions(ctx, args.TokenID)
-	if err != nil {
-		return nil, err
+func (b *OrderBuilder) BuildOrderForToken(ctx context.Context, args *OrderArgsV2, out *SignedOrder) error {
+	if args == nil {
+		return fmt.Errorf("polymarket: order args are nil")
 	}
-	return b.BuildOrder(args, CreateOrderOptions{
+	var opts GetMarketOptionsResponse
+	if err := b.GetMarketOptions(ctx, args.TokenID, &opts); err != nil {
+		return err
+	}
+	return b.BuildOrder(args, &CreateOrderOptions{
 		TickSize:      opts.TickSize,
 		NegRisk:       opts.NegRisk,
 		ProtocolV2:    opts.ProtocolV2,
 		SessionSigner: b.sessionSigner,
-	})
+	}, out)
 }
 
 // BuildMarketOrderForToken fetches tickSize and negRisk for the given TokenID,
 // then builds and signs a market order using args.BuilderCode and args.Metadata.
-func (b *OrderBuilder) BuildMarketOrderForToken(ctx context.Context, args MarketOrderArgsV2) (*SignedOrder, error) {
-	opts, err := b.GetMarketOptions(ctx, args.TokenID)
-	if err != nil {
-		return nil, err
+func (b *OrderBuilder) BuildMarketOrderForToken(ctx context.Context, args *MarketOrderArgsV2, out *SignedOrder) error {
+	if args == nil {
+		return fmt.Errorf("polymarket: market order args are nil")
 	}
-	return b.BuildMarketOrder(args, CreateOrderOptions{
+	var opts GetMarketOptionsResponse
+	if err := b.GetMarketOptions(ctx, args.TokenID, &opts); err != nil {
+		return err
+	}
+	return b.BuildMarketOrder(args, &CreateOrderOptions{
 		TickSize:      opts.TickSize,
 		NegRisk:       opts.NegRisk,
 		ProtocolV2:    opts.ProtocolV2,
 		SessionSigner: b.sessionSigner,
-	})
+	}, out)
 }
 
 // CreateAndPostOrderForToken auto-fetches market options, builds, signs, and posts.
-func (b *OrderBuilder) CreateAndPostOrderForToken(ctx context.Context, args OrderArgsV2, orderType OrderType, postOpts *PostOrderOptions) (*PostOrderResponse, error) {
-	opts, err := b.GetMarketOptions(ctx, args.TokenID)
-	if err != nil {
-		return nil, err
+func (b *OrderBuilder) CreateAndPostOrderForToken(ctx context.Context, args *OrderArgsV2, orderType OrderType, postOpts *PostOrderOptions, out *PostOrderResponse) error {
+	if args == nil {
+		return fmt.Errorf("polymarket: order args are nil")
 	}
-	return b.CreateAndPostOrder(ctx, args, CreateOrderOptions{
+	var opts GetMarketOptionsResponse
+	if err := b.GetMarketOptions(ctx, args.TokenID, &opts); err != nil {
+		return err
+	}
+	return b.CreateAndPostOrder(ctx, args, &CreateOrderOptions{
 		TickSize:      opts.TickSize,
 		NegRisk:       opts.NegRisk,
 		ProtocolV2:    opts.ProtocolV2,
 		SessionSigner: b.sessionSigner,
-	}, orderType, postOpts)
+	}, orderType, postOpts, out)
 }
 
 // CreateAndPostMarketOrderForToken auto-fetches market options, builds, signs, and posts a market order.
-func (b *OrderBuilder) CreateAndPostMarketOrderForToken(ctx context.Context, args MarketOrderArgsV2, orderType OrderType, postOpts *PostOrderOptions) (*PostOrderResponse, error) {
-	opts, err := b.GetMarketOptions(ctx, args.TokenID)
-	if err != nil {
-		return nil, err
+func (b *OrderBuilder) CreateAndPostMarketOrderForToken(ctx context.Context, args *MarketOrderArgsV2, orderType OrderType, postOpts *PostOrderOptions, out *PostOrderResponse) error {
+	if args == nil {
+		return fmt.Errorf("polymarket: market order args are nil")
 	}
-	return b.CreateAndPostMarketOrder(ctx, args, CreateOrderOptions{
+	var opts GetMarketOptionsResponse
+	if err := b.GetMarketOptions(ctx, args.TokenID, &opts); err != nil {
+		return err
+	}
+	return b.CreateAndPostMarketOrder(ctx, args, &CreateOrderOptions{
 		TickSize:      opts.TickSize,
 		NegRisk:       opts.NegRisk,
 		ProtocolV2:    opts.ProtocolV2,
 		SessionSigner: b.sessionSigner,
-	}, orderType, postOpts)
+	}, orderType, postOpts, out)
 }
 
 func validatePostOnly(orderType OrderType, postOnly *bool) error {
@@ -414,27 +449,36 @@ func validateExpirationString(orderType OrderType, rawExp string, nowFn func() t
 	return nil
 }
 
+// parseAndValidatePrice parses price once into *big.Rat and checks that it is in range.
+// limitOrder (allowOne=false): 0 < price < 1
+// marketOrder (allowOne=true): 0 < price <= 1
+func parseAndValidatePrice(price string, allowOne bool) (*big.Rat, error) {
+	if price == "" {
+		return nil, fmt.Errorf("polymarket: price must not be empty")
+	}
+	pr, err := parseRat(price, "price")
+	if err != nil {
+		return nil, err
+	}
+	if pr.Sign() <= 0 {
+		return nil, fmt.Errorf("polymarket: price must be > 0, got %s", price)
+	}
+	cmp := pr.Cmp(ratOne)
+	if cmp >= 0 && !allowOne {
+		return nil, fmt.Errorf("polymarket: price must be < 1 for limit orders, got %s", price)
+	}
+	if cmp > 0 {
+		return nil, fmt.Errorf("polymarket: price must be <= 1, got %s", price)
+	}
+	return pr, nil
+}
+
 // validatePriceRange checks that the price is in a valid range for Polymarket binary tokens.
 // limitOrder: 0 < price < 1
 // marketOrder: 0 < price <= 1 (1.00 is allowed as worstPrice)
 func validatePriceRange(price string, allowOne bool) error {
-	if price == "" {
-		return fmt.Errorf("polymarket: price must not be empty")
-	}
-	pr, _, err := big.ParseFloat(price, 10, 64, big.ToZero)
-	if err != nil {
-		return fmt.Errorf("polymarket: invalid price %q", price)
-	}
-	if pr.Sign() <= 0 {
-		return fmt.Errorf("polymarket: price must be > 0, got %s", price)
-	}
-	if pr.Cmp(big.NewFloat(1)) >= 0 && !allowOne {
-		return fmt.Errorf("polymarket: price must be < 1 for limit orders, got %s", price)
-	}
-	if pr.Cmp(big.NewFloat(1)) > 0 {
-		return fmt.Errorf("polymarket: price must be <= 1, got %s", price)
-	}
-	return nil
+	_, err := parseAndValidatePrice(price, allowOne)
+	return err
 }
 
 func applyOrderBuilderSignatureShape(order *SignedOrder) {

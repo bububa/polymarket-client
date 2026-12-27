@@ -168,6 +168,15 @@ _, _ = pb.Subscribe(ctx,
     polybolt.CryptoPriceSubscription("btcusd", polybolt.ProviderChainlink),
     polybolt.EquityPriceSubscription("aapl", polybolt.ProviderPyth),
 )
+
+var pt polybolt.EquityPoint
+for env := range pb.Events() {
+    if env.Channel == polybolt.ChannelPriceEquity && !env.Snapshot {
+        if err := env.DecodeEquityPoint(&pt); err == nil {
+            fmt.Printf("%s = %s (%s)\n", pt.Symbol, pt.FullAccuracyValue, pt.MarketStatus)
+        }
+    }
+}
 ```
 
 ## Closing

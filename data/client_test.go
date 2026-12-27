@@ -3,6 +3,7 @@ package data
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -68,6 +69,10 @@ func TestDataV2AllCoreEndpoints(t *testing.T) {
 		case "/v2/user-volume":
 			_, _ = w.Write([]byte(`{"data":{"trade_count":12,"volume":200,"volume_usdc":100}}`))
 		case "/v2/leaderboard":
+			if r.URL.Query().Get("user") == "0xmissing" {
+				_, _ = w.Write([]byte(`{"data":null}`))
+				return
+			}
 			if r.URL.Query().Get("user") != "" {
 				_, _ = w.Write([]byte(`{"data":{"user_id":"0xu","user_name":"alice","pnl":100,"volume":500,"rank_pnl":7,"rank_volume":12}}`))
 				return
@@ -95,29 +100,30 @@ func TestDataV2AllCoreEndpoints(t *testing.T) {
 
 	// Local validation: sort_by=AVG_PRICE rejected for user-scoped CLOSED and any REDEEMABLE_LOST,
 	// but allowed for market-anchored CLOSED (user=="").
-	if _, err := client.GetPositions(ctx, PositionParams{User: "0xu", Status: PositionStatusClosed, SortBy: "AVG_PRICE"}); err == nil {
+	var posPage Page[Position]
+	if err := client.GetPositions(ctx, &PositionParams{User: "0xu", Status: PositionStatusClosed, SortBy: "AVG_PRICE"}, &posPage); err == nil {
 		t.Fatal("expected error for sort_by=AVG_PRICE with user-scoped status=CLOSED")
 	}
-	if _, err := client.GetPositions(ctx, PositionParams{Status: PositionStatusRedeemableLost, SortBy: "AVG_PRICE"}); err == nil {
+	if err := client.GetPositions(ctx, &PositionParams{Status: PositionStatusRedeemableLost, SortBy: "AVG_PRICE"}, &posPage); err == nil {
 		t.Fatal("expected error for sort_by=AVG_PRICE with status=REDEEMABLE_LOST")
 	}
-	if _, err := client.GetPositions(ctx, PositionParams{Conditions: []string{"0xc1"}, Status: PositionStatusClosed, SortBy: "AVG_PRICE"}); err != nil {
+	if err := client.GetPositions(ctx, &PositionParams{Conditions: []string{"0xc1"}, Status: PositionStatusClosed, SortBy: "AVG_PRICE"}, &posPage); err != nil {
 		t.Fatalf("expected market-anchored CLOSED + AVG_PRICE to succeed, got %v", err)
 	}
 
-	posPage, err := client.GetPositions(ctx, PositionParams{User: "0xu", Status: PositionStatusOpen, Conditions: []string{"0xc1"}, SortBy: "AVG_PRICE"})
-	if err != nil || len(posPage.Data) != 1 || posPage.Data[0].EventTitle != "Next CEO?" || posPage.Data[0].GroupItemTitle != "Alice" || posPage.Pagination.NextCursor == nil || *posPage.Pagination.NextCursor != "cur-2" {
+	posPage = Page[Position]{}
+	if err := client.GetPositions(ctx, &PositionParams{User: "0xu", Status: PositionStatusOpen, Conditions: []string{"0xc1"}, SortBy: "AVG_PRICE"}, &posPage); err != nil || len(posPage.Data) != 1 || posPage.Data[0].EventTitle != "Next CEO?" || posPage.Data[0].GroupItemTitle != "Alice" || posPage.Pagination.NextCursor == nil || *posPage.Pagination.NextCursor != "cur-2" {
 		t.Fatalf("GetPositions = %+v, err=%v", posPage, err)
 	}
 
-	if _, err := client.GetPositionsSnapshot(ctx, PositionsSnapshotParams{User: "0xu"}); err == nil {
+	var snapPage PositionsSnapshotPage
+	if err := client.GetPositionsSnapshot(ctx, &PositionsSnapshotParams{User: "0xu"}, &snapPage); err == nil {
 		t.Fatal("expected error when both date and cursor are empty")
 	}
-	snapPage, err := client.GetPositionsSnapshot(ctx, PositionsSnapshotParams{User: "0xu", Date: "2026-12-03"})
-	if err != nil || len(snapPage.Data) != 1 || snapPage.Summary == nil || snapPage.Summary.Value != 6.0 {
+	if err := client.GetPositionsSnapshot(ctx, &PositionsSnapshotParams{User: "0xu", Date: "2026-12-03"}, &snapPage); err != nil || len(snapPage.Data) != 1 || snapPage.Summary == nil || snapPage.Summary.Value != 6.0 {
 		t.Fatalf("GetPositionsSnapshot = %+v, err=%v", snapPage, err)
 	}
-	if _, err := client.GetPositionsSnapshot(ctx, PositionsSnapshotParams{User: "0xu", Cursor: "snap-cur-2"}); err != nil {
+	if err := client.GetPositionsSnapshot(ctx, &PositionsSnapshotParams{User: "0xu", Cursor: "snap-cur-2"}, &snapPage); err != nil {
 		t.Fatalf("GetPositionsSnapshot(cursor-only) err = %v", err)
 	}
 
@@ -126,19 +132,19 @@ func TestDataV2AllCoreEndpoints(t *testing.T) {
 		t.Fatalf("GetValue = %+v, err=%v", val, err)
 	}
 
-	trades, err := client.GetTrades(ctx, TradeParams{User: "0xu"})
-	if err != nil || len(trades.Data) != 1 {
+	var trades Page[Trade]
+	if err := client.GetTrades(ctx, &TradeParams{User: "0xu"}, &trades); err != nil || len(trades.Data) != 1 {
 		t.Fatalf("GetTrades = %+v, err=%v", trades, err)
 	}
 
-	activity, err := client.GetActivity(ctx, ActivityParams{User: "0xu"})
-	if err != nil || len(activity.Data) != 1 || activity.Data[0].Type != "REDEEM" {
+	var activity Page[Activity]
+	if err := client.GetActivity(ctx, &ActivityParams{User: "0xu"}, &activity); err != nil || len(activity.Data) != 1 || activity.Data[0].Type != "REDEEM" {
 		t.Fatalf("GetActivity = %+v, err=%v", activity, err)
 	}
 
 	yes := true
-	holders, err := client.GetHolders(ctx, HoldersParams{Conditions: []string{"0xc1"}, IncludePnL: &yes})
-	if err != nil || len(holders.Data) != 1 || holders.Data[0].Holders[0].RealizedPnL == nil || *holders.Data[0].Holders[0].RealizedPnL != 12.5 {
+	var holders Page[MetaHolder]
+	if err := client.GetHolders(ctx, &HoldersParams{Conditions: []string{"0xc1"}, IncludePnL: &yes}, &holders); err != nil || len(holders.Data) != 1 || holders.Data[0].Holders[0].RealizedPnL == nil || *holders.Data[0].Holders[0].RealizedPnL != 12.5 {
 		t.Fatalf("GetHolders = %+v, err=%v", holders, err)
 	}
 
@@ -163,150 +169,166 @@ func TestDataV2AllCoreEndpoints(t *testing.T) {
 		t.Fatalf("GetApprovals = %+v, err=%v", appr, err)
 	}
 
-	if _, err := client.GetResolutions(ctx, ResolutionsParams{EventIDs: make([]int, MaxConditionsPerQuery+1)}); err == nil {
+	if _, err := client.GetResolutions(ctx, &ResolutionsParams{EventIDs: make([]int, MaxConditionsPerQuery+1)}); err == nil {
 		t.Fatal("expected error when GetResolutions exceeds 20 event_ids")
 	}
-	if _, err := client.GetResolutions(ctx, ResolutionsParams{EventIDs: []int{0}}); err == nil {
+	if _, err := client.GetResolutions(ctx, &ResolutionsParams{EventIDs: []int{0}}); err == nil {
 		t.Fatal("expected error for non-positive event_id")
 	}
-	if _, err := client.GetResolutions(ctx, ResolutionsParams{QuestionIDs: []string{"0xq1", "0xq2"}}); err == nil {
+	if _, err := client.GetResolutions(ctx, &ResolutionsParams{QuestionIDs: []string{"0xq1", "0xq2"}}); err == nil {
 		t.Fatal("expected error for multiple question_ids")
 	}
-	resolutions, err := client.GetResolutions(ctx, ResolutionsParams{Conditions: []string{"0xc1"}})
+	resolutions, err := client.GetResolutions(ctx, &ResolutionsParams{Conditions: []string{"0xc1"}})
 	if err != nil || len(resolutions) != 1 || resolutions[0].UMA == nil || resolutions[0].UMA.State != "proposed" || resolutions[0].ExpectedSettlementTime == nil || len(resolutions[0].Payouts) != 2 || resolutions[0].Payouts[0] != 1 {
 		t.Fatalf("GetResolutions = %+v, err=%v", resolutions, err)
 	}
 
 	// Local validation: /v2/tokens single selector
-	if _, err := client.GetTokens(ctx, TokensParams{TokenIDs: []string{"111"}, Conditions: []string{"0xc1"}}); err == nil {
+	if _, err := client.GetTokens(ctx, &TokensParams{TokenIDs: []string{"111"}, Conditions: []string{"0xc1"}}); err == nil {
 		t.Fatal("expected error when both token_id and condition are set on /v2/tokens")
 	}
-	tokens, err := client.GetTokens(ctx, TokensParams{TokenIDs: []string{"111"}})
+	tokens, err := client.GetTokens(ctx, &TokensParams{TokenIDs: []string{"111"}})
 	if err != nil || len(tokens) != 1 || tokens[0].Module != TokenModuleBinary {
 		t.Fatalf("GetTokens = %+v, err=%v", tokens, err)
 	}
 
-	if _, err := client.GetPricesHistory(ctx, PriceHistoryParams{TokenID: "111", BucketSeconds: 60, AsOf: 1760000000}); err == nil {
+	var hist Page[PricePoint]
+	if err := client.GetPricesHistory(ctx, &PriceHistoryParams{TokenID: "111", BucketSeconds: 60, AsOf: 1760000000}, &hist); err == nil {
 		t.Fatal("expected error when combining as_of with bucket_seconds")
 	}
-	hist, err := client.GetPricesHistory(ctx, PriceHistoryParams{TokenID: "111", Interval: "1d", BucketSeconds: 60})
-	if err != nil || len(hist.Data) != 1 || hist.Data[0].Price != 0.52 {
+	if err := client.GetPricesHistory(ctx, &PriceHistoryParams{TokenID: "111", Interval: "1d", BucketSeconds: 60}, &hist); err != nil || len(hist.Data) != 1 || hist.Data[0].Price != 0.52 {
 		t.Fatalf("GetPricesHistory = %+v, err=%v", hist, err)
 	}
-	if _, err := client.GetPricesHistory(ctx, PriceHistoryParams{TokenID: "111", AsOf: 1760000000}); err != nil {
+	if err := client.GetPricesHistory(ctx, &PriceHistoryParams{TokenID: "111", AsOf: 1760000000}, &hist); err != nil {
 		t.Fatalf("GetPricesHistory(as_of) = %v", err)
 	}
 
 	var pnl UserPnlSeries
-	if err := client.GetUserPnL(ctx, UserPnlParams{User: "0xu", Interval: "1m"}, &pnl); err != nil || len(pnl.Points) != 1 {
+	if err := client.GetUserPnL(ctx, &UserPnlParams{User: "0xu", Interval: "1m"}, &pnl); err != nil || len(pnl.Points) != 1 {
 		t.Fatalf("GetUserPnL = %+v, err=%v", pnl, err)
 	}
 
-	stats, err := client.GetUserStats(ctx, "0xu")
-	if err != nil || stats == nil || stats.Trades != 42 || stats.AllTimePnL == nil {
+	var stats UserStats
+	if err := client.GetUserStats(ctx, "0xu", &stats); err != nil || stats.Trades != 42 || stats.AllTimePnL == nil {
 		t.Fatalf("GetUserStats = %+v, err=%v", stats, err)
 	}
-	missingStats, err := client.GetUserStats(ctx, "0xmissing")
-	if err != nil || missingStats != nil {
-		t.Fatalf("GetUserStats(missing) = %+v, err=%v", missingStats, err)
+	var missingStats UserStats
+	if err := client.GetUserStats(ctx, "0xmissing", &missingStats); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("GetUserStats(missing) = %+v, err=%v, want ErrNotFound", missingStats, err)
 	}
 
 	var uvol UserVolume
-	if err := client.GetUserVolume(ctx, UserVolumeParams{User: "0xu"}, &uvol); err != nil || uvol.VolumeUSDC != 100 {
+	if err := client.GetUserVolume(ctx, &UserVolumeParams{User: "0xu"}, &uvol); err != nil || uvol.VolumeUSDC != 100 {
 		t.Fatalf("GetUserVolume = %+v, err=%v", uvol, err)
 	}
 
-	lb, err := client.GetLeaderboard(ctx, LeaderboardParams{TimePeriod: TimePeriodAll})
-	if err != nil || len(lb.Data) != 1 || lb.Data[0].Rank != 1 {
+	var lb Page[LeaderboardEntry]
+	if err := client.GetLeaderboard(ctx, &LeaderboardParams{TimePeriod: TimePeriodAll}, &lb); err != nil || len(lb.Data) != 1 || lb.Data[0].Rank != 1 {
 		t.Fatalf("GetLeaderboard = %+v, err=%v", lb, err)
 	}
-	ulb, err := client.GetUserLeaderboardRank(ctx, UserLeaderboardParams{User: "0xu"})
-	if err != nil || ulb == nil || ulb.RankPnL == nil || *ulb.RankPnL != 7 {
+	var ulb LeaderboardUserEntry
+	if err := client.GetUserLeaderboardRank(ctx, &UserLeaderboardParams{User: "0xu"}, &ulb); err != nil || ulb.RankPnL == nil || *ulb.RankPnL != 7 {
 		t.Fatalf("GetUserLeaderboardRank = %+v, err=%v", ulb, err)
 	}
+	var missingUlb LeaderboardUserEntry
+	if err := client.GetUserLeaderboardRank(ctx, &UserLeaderboardParams{User: "0xmissing"}, &missingUlb); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("GetUserLeaderboardRank(missing) = %+v, err=%v, want ErrNotFound", missingUlb, err)
+	}
 
-	winners, err := client.GetBiggestWinners(ctx, BiggestWinnersParams{TimePeriod: TimePeriodAll})
-	if err != nil || len(winners.Data) != 1 || winners.Data[0].WinRank != 1 {
+	var winners Page[BiggestWinner]
+	if err := client.GetBiggestWinners(ctx, &BiggestWinnersParams{TimePeriod: TimePeriodAll}, &winners); err != nil || len(winners.Data) != 1 || winners.Data[0].WinRank != 1 {
 		t.Fatalf("GetBiggestWinners = %+v, err=%v", winners, err)
 	}
 
-	blb, err := client.GetBuilderLeaderboard(ctx, BuilderLeaderboardParams{TimePeriod: TimePeriodAll})
-	if err != nil || len(blb.Data) != 1 || blb.Data[0].BuilderCode != "0x01" {
+	var blb Page[BuilderStanding]
+	if err := client.GetBuilderLeaderboard(ctx, &BuilderLeaderboardParams{TimePeriod: TimePeriodAll}, &blb); err != nil || len(blb.Data) != 1 || blb.Data[0].BuilderCode != "0x01" {
 		t.Fatalf("GetBuilderLeaderboard = %+v, err=%v", blb, err)
 	}
 
-	if _, err := client.GetBuilderVolume(ctx, BuilderVolumeParams{Interval: "1d"}); err == nil {
+	if _, err := client.GetBuilderVolume(ctx, &BuilderVolumeParams{Interval: "1d"}); err == nil {
 		t.Fatal("expected error for invalid builders volume interval \"1d\"")
 	}
-	bvol, err := client.GetBuilderVolume(ctx, BuilderVolumeParams{Interval: TimePeriodDay})
+	bvol, err := client.GetBuilderVolume(ctx, &BuilderVolumeParams{Interval: TimePeriodDay})
 	if err != nil || len(bvol) != 1 || bvol[0].Volume != 1000 {
 		t.Fatalf("GetBuilderVolume = %+v, err=%v", bvol, err)
 	}
 
 	// Wave 4 Data API v2 parameter invariant checks
-	if _, err := client.GetPositions(ctx, PositionParams{}); err == nil {
+	if err := client.GetPositions(ctx, &PositionParams{}, &posPage); err == nil {
 		t.Fatal("expected error when both user and conditions are empty on GetPositions")
 	}
-	if _, err := client.GetPositions(ctx, PositionParams{Conditions: []string{"0xc1", "0xc2"}}); err == nil {
+	if err := client.GetPositions(ctx, &PositionParams{Conditions: []string{"0xc1", "0xc2"}}, &posPage); err == nil {
 		t.Fatal("expected error for market-anchored GetPositions with >1 condition")
 	}
-	if _, err := client.GetPositions(ctx, PositionParams{User: "0xu", Conditions: []string{"0xc1"}, EventIDs: []int{1}}); err == nil {
+	if err := client.GetPositions(ctx, &PositionParams{User: "0xu", Conditions: []string{"0xc1"}, EventIDs: []int{1}}, &posPage); err == nil {
 		t.Fatal("expected error combining condition and event_id on GetPositions")
 	}
-	if _, err := client.GetPositions(ctx, PositionParams{User: "0xu", EventIDs: []int{-1}}); err == nil {
+	if err := client.GetPositions(ctx, &PositionParams{User: "0xu", EventIDs: []int{-1}}, &posPage); err == nil {
 		t.Fatal("expected error for negative event_id on GetPositions")
 	}
-	if _, err := client.GetHolders(ctx, HoldersParams{Conditions: []string{"0xc1", "0xc2"}, IncludePnL: &yes}); err == nil {
+	if err := client.GetHolders(ctx, &HoldersParams{Conditions: []string{"0xc1", "0xc2"}, IncludePnL: &yes}, &holders); err == nil {
 		t.Fatal("expected error for include_pnl=true with >1 condition on GetHolders")
 	}
-	if _, err := client.GetHolders(ctx, HoldersParams{Conditions: []string{"0xc1"}, IncludePnL: &yes, Limit: 101}); err == nil {
+	if err := client.GetHolders(ctx, &HoldersParams{Conditions: []string{"0xc1"}, IncludePnL: &yes, Limit: 101}, &holders); err == nil {
 		t.Fatal("expected error for include_pnl=true with limit > 100 on GetHolders")
 	}
-	if _, err := client.GetTrades(ctx, TradeParams{Conditions: []string{"0xc1"}, EventIDs: []int{1}}); err == nil {
+	if err := client.GetTrades(ctx, &TradeParams{Conditions: []string{"0xc1"}, EventIDs: []int{1}}, &trades); err == nil {
 		t.Fatal("expected error combining condition and event_id on GetTrades")
 	}
-	if _, err := client.GetActivity(ctx, ActivityParams{User: "0xu", EventIDs: []int{0}}); err == nil {
+	if err := client.GetActivity(ctx, &ActivityParams{User: "0xu", EventIDs: []int{0}}, &activity); err == nil {
 		t.Fatal("expected error for non-positive event_id on GetActivity")
 	}
 
 	// Wave 4.1 Data API v2 polish: whitespace-only selector rejection, prices-history bounds, page limits, combo window
-	if _, err := client.GetPositions(ctx, PositionParams{Conditions: []string{"   "}}); err == nil {
+	if err := client.GetPositions(ctx, &PositionParams{Conditions: []string{"   "}}, &posPage); err == nil {
 		t.Fatal("expected error for whitespace-only Conditions on GetPositions")
 	}
-	if _, err := client.GetHolders(ctx, HoldersParams{Conditions: []string{"  "}}); err == nil {
+	if err := client.GetHolders(ctx, &HoldersParams{Conditions: []string{"  "}}, &holders); err == nil {
 		t.Fatal("expected error for whitespace-only Conditions on GetHolders")
 	}
-	if _, err := client.GetTokens(ctx, TokensParams{TokenIDs: []string{"  "}}); err == nil {
+	if _, err := client.GetTokens(ctx, &TokensParams{TokenIDs: []string{"  "}}); err == nil {
 		t.Fatal("expected error for whitespace-only TokenIDs on GetTokens")
 	}
-	if _, err := client.GetResolutions(ctx, ResolutionsParams{Conditions: []string{"  "}}); err == nil {
+	if _, err := client.GetResolutions(ctx, &ResolutionsParams{Conditions: []string{"  "}}); err == nil {
 		t.Fatal("expected error for whitespace-only Conditions on GetResolutions")
 	}
-	if _, err := client.GetPricesHistory(ctx, PriceHistoryParams{TokenID: "111"}); err == nil {
+	if err := client.GetPricesHistory(ctx, &PriceHistoryParams{TokenID: "111"}, &hist); err == nil {
 		t.Fatal("expected error for GetPricesHistory with no window/interval/as_of/cursor")
 	}
-	if _, err := client.GetPricesHistory(ctx, PriceHistoryParams{TokenID: "111", Start: -1}); err == nil {
+	if err := client.GetPricesHistory(ctx, &PriceHistoryParams{TokenID: "111", Start: -1}, &hist); err == nil {
 		t.Fatal("expected error for negative Start on GetPricesHistory")
 	}
-	if _, err := client.GetPricesHistory(ctx, PriceHistoryParams{TokenID: "111", End: 100}); err == nil {
+	if err := client.GetPricesHistory(ctx, &PriceHistoryParams{TokenID: "111", End: 100}, &hist); err == nil {
 		t.Fatal("expected error for End without Start on GetPricesHistory")
 	}
-	if _, err := client.GetPricesHistory(ctx, PriceHistoryParams{TokenID: "111", Start: 200, End: 100}); err == nil {
+	if err := client.GetPricesHistory(ctx, &PriceHistoryParams{TokenID: "111", Start: 200, End: 100}, &hist); err == nil {
 		t.Fatal("expected error for End <= Start on GetPricesHistory")
 	}
-	if _, err := client.GetTrades(ctx, TradeParams{Limit: 1001}); err == nil {
+	if err := client.GetTrades(ctx, &TradeParams{Limit: 1001}, &trades); err == nil {
 		t.Fatal("expected error for limit > 1000 on GetTrades")
 	}
-	if _, err := client.GetLeaderboard(ctx, LeaderboardParams{Limit: -1}); err == nil {
+	if err := client.GetLeaderboard(ctx, &LeaderboardParams{Limit: -1}, &lb); err == nil {
 		t.Fatal("expected error for negative limit on GetLeaderboard")
 	}
+	var comboPage Page[ComboPosition]
 	after, before := int64(200), int64(100)
-	if _, err := client.GetComboPositions(ctx, ComboPositionParams{User: "0xu", UpdatedAfter: &after, UpdatedBefore: &before}); err == nil {
+	if err := client.GetComboPositions(ctx, &ComboPositionParams{User: "0xu", UpdatedAfter: &after, UpdatedBefore: &before}, &comboPage); err == nil {
 		t.Fatal("expected error for inverted UpdatedAfter/UpdatedBefore on GetComboPositions")
 	}
 	neg := int64(-5)
-	if _, err := client.GetComboPositions(ctx, ComboPositionParams{User: "0xu", UpdatedAfter: &neg}); err == nil {
+	if err := client.GetComboPositions(ctx, &ComboPositionParams{User: "0xu", UpdatedAfter: &neg}, &comboPage); err == nil {
 		t.Fatal("expected error for negative UpdatedAfter on GetComboPositions")
+	}
+
+	// Nil output guards fail before HTTP I/O
+	if err := client.GetStatus(ctx, nil); !errors.Is(err, ErrNilOutput) {
+		t.Fatalf("GetStatus(nil) = %v, want ErrNilOutput", err)
+	}
+	if err := client.GetPositions(ctx, &PositionParams{User: "0xu"}, nil); !errors.Is(err, ErrNilOutput) {
+		t.Fatalf("GetPositions(nil out) = %v, want ErrNilOutput", err)
+	}
+	if err := client.GetUserStats(ctx, "0xu", nil); !errors.Is(err, ErrNilOutput) {
+		t.Fatalf("GetUserStats(nil out) = %v, want ErrNilOutput", err)
 	}
 }
 

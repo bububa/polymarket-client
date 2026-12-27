@@ -6,33 +6,52 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
-	"reflect"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/bububa/polymarket-client/internal/polyauth"
 	"github.com/bububa/polymarket-client/internal/polyhttp"
 	"github.com/bububa/polymarket-client/relayer"
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/ethclient"
 )
 
-var errMissingIdentifier = errors.New("polymarket: missing identifier on output value")
+var (
+	// ErrNilOutput is returned when a caller passes a nil output pointer.
+	ErrNilOutput         = errors.New("polymarket: output pointer is nil")
+	errMissingIdentifier = errors.New("polymarket: missing identifier on output value")
+)
+
+const serverTimeCacheTTL = 60 * time.Second
 
 type Client struct {
 	host                 string
 	geoblock             string
 	rpcURL               string
 	httpClient           *http.Client
+	poly                 *polyhttp.Client
 	auth                 Auth
+	decodedSecret        []byte
+	secretErr            error
 	readonlyAPIKey       string
 	readonlyAddress      string
 	userAgent            string
 	relayerClient        RelayerSubmitter
 	defaultSignatureType *SignatureType
-	rateLimitHandler     func(RateLimitInfo)
+	rateLimitHandler     func(*RateLimitInfo)
+
+	serverTimeMu     sync.Mutex
+	serverTimeOffset int64
+	serverTimeAt     time.Time
+
+	rpcMu        sync.Mutex
+	rpcClient    *ethclient.Client
+	rpcOwned     bool
+	rpcClientURL string
 }
 
 // RateLimitInfo holds Poly-RateLimit-* metadata extracted from CLOB HTTP responses.
@@ -90,7 +109,11 @@ func WithHTTPClient(h *http.Client) Option {
 
 // WithCredentials sets Polymarket API credentials for L2-authenticated requests.
 func WithCredentials(creds Credentials) Option {
-	return func(c *Client) { c.auth.Credentials = &creds }
+	return func(c *Client) {
+		cp := creds
+		c.auth.Credentials = &cp
+		c.decodedSecret, c.secretErr = polyauth.DecodeAPISecret(cp.Secret)
+	}
 }
 
 // WithSigner sets the signer used for L1 and L2 authenticated requests.
@@ -116,6 +139,17 @@ func WithGeoblockHost(host string) Option {
 // WithRPCURL sets the Polygon JSON-RPC endpoint used by on-chain CTF helpers.
 func WithRPCURL(rpcURL string) Option {
 	return func(c *Client) { c.rpcURL = rpcURL }
+}
+
+// WithRPCClient configures a pre-dialed *ethclient.Client reused across on-chain
+// RPC reads and transactions. The caller retains ownership of the provided client.
+func WithRPCClient(ec *ethclient.Client) Option {
+	return func(c *Client) {
+		if ec != nil {
+			c.rpcClient = ec
+			c.rpcOwned = false
+		}
+	}
 }
 
 // WithRelayerSubmitter sets the relayer used by SubmitRelayerTransaction helpers.
@@ -145,7 +179,7 @@ func WithReadonlyAPIKey(apiKey, address string) Option {
 
 // WithRateLimitHandler registers an optional callback invoked whenever a CLOB HTTP
 // response includes Poly-RateLimit-* headers.
-func WithRateLimitHandler(fn func(RateLimitInfo)) Option {
+func WithRateLimitHandler(fn func(*RateLimitInfo)) Option {
 	return func(c *Client) {
 		c.rateLimitHandler = fn
 	}
@@ -165,15 +199,80 @@ func NewClient(host string, opts ...Option) *Client {
 		auth:       Auth{ChainID: PolygonChainID},
 	}
 	for _, opt := range opts {
-		opt(c)
+		if opt != nil {
+			opt(c)
+		}
+	}
+	c.poly = &polyhttp.Client{
+		BaseURL:    c.host,
+		HTTPClient: c.httpClient,
+		UserAgent:  c.userAgent,
+		OnResponse: func(resp *http.Response) {
+			if c.rateLimitHandler != nil {
+				if info, ok := parseRateLimitHeaders(resp.Header); ok {
+					c.rateLimitHandler(&info)
+				}
+			}
+		},
 	}
 	return c
 }
 
+// Close releases any internally dialed JSON-RPC client owned by c.
+func (c *Client) Close() error {
+	if c == nil {
+		return nil
+	}
+	c.rpcMu.Lock()
+	ec := c.rpcClient
+	owned := c.rpcOwned
+	c.rpcClient = nil
+	c.rpcOwned = false
+	c.rpcClientURL = ""
+	c.rpcMu.Unlock()
+	if ec != nil && owned {
+		ec.Close()
+	}
+	return nil
+}
+
+func (c *Client) dialRPC(ctx context.Context) (*ethclient.Client, error) {
+	c.rpcMu.Lock()
+	defer c.rpcMu.Unlock()
+	if c.rpcClient != nil {
+		if !c.rpcOwned || c.rpcClientURL == c.rpcURL {
+			return c.rpcClient, nil
+		}
+		c.rpcClient.Close()
+		c.rpcClient = nil
+		c.rpcOwned = false
+		c.rpcClientURL = ""
+	}
+	if strings.TrimSpace(c.rpcURL) == "" {
+		return nil, errors.New("polymarket: rpc url is required")
+	}
+	ec, err := ethclient.DialContext(ctx, c.rpcURL)
+	if err != nil {
+		return nil, fmt.Errorf("polymarket: dial rpc: %w", err)
+	}
+	c.rpcClient = ec
+	c.rpcOwned = true
+	c.rpcClientURL = c.rpcURL
+	return ec, nil
+}
+
 func (c *Client) Host() string { return c.host }
 
-func (c *Client) Signer() *polyauth.Signer  { return c.auth.Signer }
-func (c *Client) Credentials() *Credentials { return c.auth.Credentials }
+func (c *Client) Signer() *polyauth.Signer { return c.auth.Signer }
+
+// Credentials returns a safe copy of the configured API credentials, or nil if unset.
+func (c *Client) Credentials() *Credentials {
+	if c == nil || c.auth.Credentials == nil {
+		return nil
+	}
+	cp := *c.auth.Credentials
+	return &cp
+}
 
 // SubmitRelayerTransaction submits a pre-signed transaction through the configured relayer.
 func (c *Client) SubmitRelayerTransaction(ctx context.Context, req *relayer.SubmitTransactionRequest, out *relayer.SubmitTransactionResponse) error {
@@ -215,7 +314,7 @@ func (c *Client) GetServerTime(ctx context.Context) (int64, error) {
 // GetGeoblock checks geographic trading restrictions for the requesting IP via GET /api/geoblock.
 func (c *Client) GetGeoblock(ctx context.Context, out *GeoblockResponse) error {
 	if out == nil {
-		return errors.New("polymarket: geoblock output is nil")
+		return ErrNilOutput
 	}
 	return c.doFullURL(ctx, http.MethodGet, c.geoblock+"/api/geoblock", "/api/geoblock", nil, nil, 0, out)
 }
@@ -224,23 +323,32 @@ func (c *Client) GetGeoblock(ctx context.Context, out *GeoblockResponse) error {
 // Requires L2 auth.
 func (c *Client) GetRateLimitTier(ctx context.Context, out *RateLimitTierResponse) error {
 	if out == nil {
-		return errors.New("polymarket: rate limit tier output is nil")
+		return ErrNilOutput
 	}
 	return c.do(ctx, http.MethodGet, "/v1/user/rate-limit-tier", nil, nil, 2, out)
 }
 
 // GetSamplingSimplifiedMarkets retrieves a paginated list of sampled simplified markets.
 func (c *Client) GetSamplingSimplifiedMarkets(ctx context.Context, cursor string, out *Page[SimplifiedMarket]) error {
+	if out == nil {
+		return ErrNilOutput
+	}
 	return c.getPage(ctx, "/sampling-simplified-markets", cursor, out)
 }
 
 // GetSamplingMarkets retrieves a paginated list of sampled markets with full details.
 func (c *Client) GetSamplingMarkets(ctx context.Context, cursor string, out *Page[Market]) error {
+	if out == nil {
+		return ErrNilOutput
+	}
 	return c.getPage(ctx, "/sampling-markets", cursor, out)
 }
 
 // GetSimplifiedMarkets retrieves all markets in simplified format, paginated.
 func (c *Client) GetSimplifiedMarkets(ctx context.Context, cursor string, out *Page[SimplifiedMarket]) error {
+	if out == nil {
+		return ErrNilOutput
+	}
 	return c.getPage(ctx, "/simplified-markets", cursor, out)
 }
 
@@ -294,6 +402,9 @@ func (c *Client) GetOrderBooksByQuery(ctx context.Context, tokenIDs []string) ([
 
 // GetMidpoint calculates the midpoint price for a single token.
 func (c *Client) GetMidpoint(ctx context.Context, tokenID string, out *MidpointResponse) error {
+	if out == nil {
+		return ErrNilOutput
+	}
 	return c.do(ctx, http.MethodGet, "/midpoint", url.Values{"token_id": []string{tokenID}}, nil, 0, out)
 }
 
@@ -315,6 +426,9 @@ func (c *Client) GetMidpointsByQuery(ctx context.Context, tokenIDs []string) (ma
 
 // GetPrice returns the best market price for a specific token and side (buy/sell).
 func (c *Client) GetPrice(ctx context.Context, tokenID string, side Side, out *PriceResponse) error {
+	if out == nil {
+		return ErrNilOutput
+	}
 	return c.do(ctx, http.MethodGet, "/price", url.Values{"token_id": []string{tokenID}, "side": []string{string(side)}}, nil, 0, out)
 }
 
@@ -349,6 +463,9 @@ func (c *Client) GetPricesByQuery(ctx context.Context, tokenIDs []string, sides 
 
 // GetSpread returns the bid-ask spread for a single token.
 func (c *Client) GetSpread(ctx context.Context, tokenID string, out *SpreadResponse) error {
+	if out == nil {
+		return ErrNilOutput
+	}
 	return c.do(ctx, http.MethodGet, "/spread", url.Values{"token_id": []string{tokenID}}, nil, 0, out)
 }
 
@@ -360,6 +477,9 @@ func (c *Client) GetSpreads(ctx context.Context, books []BookParams) (map[string
 
 // GetLastTradePrice returns the most recent trade price for a single token.
 func (c *Client) GetLastTradePrice(ctx context.Context, tokenID string, out *LastTradePriceResponse) error {
+	if out == nil {
+		return ErrNilOutput
+	}
 	return c.do(ctx, http.MethodGet, "/last-trade-price", url.Values{"token_id": []string{tokenID}}, nil, 0, out)
 }
 
@@ -387,39 +507,57 @@ func (c *Client) GetLastTradesPricesByQuery(ctx context.Context, tokenIDs []stri
 
 // GetTickSize returns the minimum price increment for a single token.
 func (c *Client) GetTickSize(ctx context.Context, tokenID string, out *TickSizeResponse) error {
+	if out == nil {
+		return ErrNilOutput
+	}
 	return c.do(ctx, http.MethodGet, "/tick-size", url.Values{"token_id": []string{tokenID}}, nil, 0, out)
 }
 
 // GetTickSizeByTokenID returns the minimum price increment for a token by its ID.
 func (c *Client) GetTickSizeByTokenID(ctx context.Context, tokenID string, out *TickSizeResponse) error {
+	if out == nil {
+		return ErrNilOutput
+	}
 	return c.do(ctx, http.MethodGet, "/tick-size/"+url.PathEscape(tokenID), nil, nil, 0, out)
 }
 
 // GetNegRisk returns whether a token has negative risk configuration.
 func (c *Client) GetNegRisk(ctx context.Context, tokenID string, out *NegRiskResponse) error {
+	if out == nil {
+		return ErrNilOutput
+	}
 	return c.do(ctx, http.MethodGet, "/neg-risk", url.Values{"token_id": []string{tokenID}}, nil, 0, out)
 }
 
 // GetNegRiskByTokenID returns whether a token has negative risk configuration using path parameter.
 func (c *Client) GetNegRiskByTokenID(ctx context.Context, tokenID string, out *NegRiskResponse) error {
+	if out == nil {
+		return ErrNilOutput
+	}
 	return c.do(ctx, http.MethodGet, "/neg-risk/"+url.PathEscape(tokenID), nil, nil, 0, out)
 }
 
 // GetCurrentRebates returns the current rebate rates for the authenticated user.
-func (c *Client) GetCurrentRebates(ctx context.Context, params RebateParams) ([]Rebate, error) {
+func (c *Client) GetCurrentRebates(ctx context.Context, params *RebateParams) ([]Rebate, error) {
 	var out []Rebate
-	return out, c.do(ctx, http.MethodGet, "/rebates/current", values(params), nil, 0, &out)
+	return out, c.do(ctx, http.MethodGet, "/rebates/current", params.toQuery(), nil, 0, &out)
 }
 
 // CreateAPIKey generates a new L2 API key pair for the authenticated user.
 // Requires L1 auth (wallet-signed). The nonce is a unique timestamp-based identifier.
 func (c *Client) CreateAPIKey(ctx context.Context, nonce int64, out *Credentials) error {
+	if out == nil {
+		return ErrNilOutput
+	}
 	return c.do(ctx, http.MethodPost, "/auth/api-key", nil, nil, 1, out, nonce)
 }
 
 // DeriveAPIKey derives an existing API key's credentials from a nonce.
 // Requires L1 auth (wallet-signed).
 func (c *Client) DeriveAPIKey(ctx context.Context, nonce int64, out *Credentials) error {
+	if out == nil {
+		return ErrNilOutput
+	}
 	return c.do(ctx, http.MethodGet, "/auth/derive-api-key", nil, nil, 1, out, nonce)
 }
 
@@ -439,6 +577,9 @@ func (c *Client) DeleteAPIKey(ctx context.Context) error {
 // GetClosedOnlyMode returns whether the user's account is in closed-only (restricted) mode.
 // Requires L2 auth.
 func (c *Client) GetClosedOnlyMode(ctx context.Context, out *BanStatus) error {
+	if out == nil {
+		return ErrNilOutput
+	}
 	return c.do(ctx, http.MethodGet, "/auth/ban-status/closed-only", nil, nil, 2, out)
 }
 
@@ -465,9 +606,9 @@ func (c *Client) GetOrder(ctx context.Context, out *OpenOrder) error {
 // GetOpenOrders returns open orders for the current page only.
 // Use GetOpenOrdersPage when you need next_cursor pagination metadata.
 // Requires L2 auth.
-func (c *Client) GetOpenOrders(ctx context.Context, params OpenOrderParams) ([]OpenOrder, error) {
-	page, err := c.GetOpenOrdersPage(ctx, params)
-	if err != nil {
+func (c *Client) GetOpenOrders(ctx context.Context, params *OpenOrderParams) ([]OpenOrder, error) {
+	var page Page[OpenOrder]
+	if err := c.GetOpenOrdersPage(ctx, params, &page); err != nil {
 		return nil, err
 	}
 	return page.Data, nil
@@ -476,45 +617,50 @@ func (c *Client) GetOpenOrders(ctx context.Context, params OpenOrderParams) ([]O
 // GetOpenOrdersPage returns open orders with next_cursor pagination metadata.
 // When filtering by AssetID, Market (condition ID) must also be provided.
 // Requires L2 auth.
-func (c *Client) GetOpenOrdersPage(ctx context.Context, params OpenOrderParams) (*Page[OpenOrder], error) {
-	if strings.TrimSpace(params.AssetID) != "" && strings.TrimSpace(params.Market) == "" {
-		return nil, errors.New("polymarket: asset_id filter requires market (condition ID)")
+func (c *Client) GetOpenOrdersPage(ctx context.Context, params *OpenOrderParams, out *Page[OpenOrder]) error {
+	if out == nil {
+		return ErrNilOutput
 	}
-	var out openOrdersResponse
-	if err := c.do(ctx, http.MethodGet, "/data/orders", values(params), nil, 2, &out); err != nil {
-		return nil, err
+	if params != nil && strings.TrimSpace(params.AssetID) != "" && strings.TrimSpace(params.Market) == "" {
+		return errors.New("polymarket: asset_id filter requires market (condition ID)")
 	}
-
-	return &Page[OpenOrder]{
-		Data:       out.Orders,
-		Limit:      out.Limit,
-		Count:      out.Count,
-		NextCursor: out.NextCursor,
-	}, nil
+	var raw openOrdersResponse
+	if err := c.do(ctx, http.MethodGet, "/data/orders", params.toQuery(), nil, 2, &raw); err != nil {
+		return err
+	}
+	*out = Page[OpenOrder]{
+		Data:       raw.Orders,
+		Limit:      raw.Limit,
+		Count:      raw.Count,
+		NextCursor: raw.NextCursor,
+	}
+	return nil
 }
 
 // GetWalletOpenOrders lists every live order on the caller's Deposit Wallet across all
 // signers and API keys via GET /data/wallet-open-orders.
 // Authenticates with L2 headers, or POLY_READONLY_API_KEY + POLY_ADDRESS when configured.
-func (c *Client) GetWalletOpenOrders(ctx context.Context, params WalletOpenOrderParams, out *WalletOpenOrdersPage) error {
+func (c *Client) GetWalletOpenOrders(ctx context.Context, params *WalletOpenOrderParams, out *WalletOpenOrdersPage) error {
 	if out == nil {
-		return errors.New("polymarket: wallet open orders output is nil")
-	}
-	if len(params.SessionKeys) > MaxWalletOpenOrderSessionKeys {
-		return fmt.Errorf("polymarket: session_keys supports at most %d addresses, got %d", MaxWalletOpenOrderSessionKeys, len(params.SessionKeys))
+		return ErrNilOutput
 	}
 	q := url.Values{}
-	if params.Market != "" {
-		q.Set("market", params.Market)
-	}
-	if params.AssetID != "" {
-		q.Set("asset_id", params.AssetID)
-	}
-	if len(params.SessionKeys) > 0 {
-		q.Set("session_keys", strings.Join(params.SessionKeys, ","))
-	}
-	if params.Cursor != "" {
-		q.Set("cursor", params.Cursor)
+	if params != nil {
+		if len(params.SessionKeys) > MaxWalletOpenOrderSessionKeys {
+			return fmt.Errorf("polymarket: session_keys supports at most %d addresses, got %d", MaxWalletOpenOrderSessionKeys, len(params.SessionKeys))
+		}
+		if params.Market != "" {
+			q.Set("market", params.Market)
+		}
+		if params.AssetID != "" {
+			q.Set("asset_id", params.AssetID)
+		}
+		if len(params.SessionKeys) > 0 {
+			q.Set("session_keys", strings.Join(params.SessionKeys, ","))
+		}
+		if params.Cursor != "" {
+			q.Set("cursor", params.Cursor)
+		}
 	}
 	authLevel := 2
 	if c.auth.Credentials == nil && c.readonlyAPIKey != "" {
@@ -530,21 +676,26 @@ const (
 
 // GetTrades lists trade history for the authenticated user across pages.
 // Authenticates with L2 headers, or POLY_READONLY_API_KEY + POLY_ADDRESS when configured.
-func (c *Client) GetTrades(ctx context.Context, params TradeParams) ([]Trade, error) {
+func (c *Client) GetTrades(ctx context.Context, params *TradeParams) ([]Trade, error) {
+	var localParams TradeParams
+	if params != nil {
+		localParams = *params
+	}
 	var trades []Trade
-	cursor := params.NextCursor
+	cursor := localParams.NextCursor
 	if cursor == "" {
 		cursor = initialCursor
 	}
 	seenCursors := make(map[string]struct{})
+	var page Page[Trade]
 	for cursor != "" && cursor != endCursor {
 		if _, dup := seenCursors[cursor]; dup {
 			break
 		}
 		seenCursors[cursor] = struct{}{}
-		params.NextCursor = cursor
-		page, err := c.GetTradesPage(ctx, params)
-		if err != nil {
+		localParams.NextCursor = cursor
+		page = Page[Trade]{}
+		if err := c.GetTradesPage(ctx, &localParams, &page); err != nil {
 			return nil, err
 		}
 		trades = append(trades, page.Data...)
@@ -558,26 +709,36 @@ func (c *Client) GetTrades(ctx context.Context, params TradeParams) ([]Trade, er
 
 // GetTradesPage returns one trade-history page with next_cursor metadata.
 // Authenticates with L2 headers, or POLY_READONLY_API_KEY + POLY_ADDRESS when configured.
-func (c *Client) GetTradesPage(ctx context.Context, params TradeParams) (*Page[Trade], error) {
+func (c *Client) GetTradesPage(ctx context.Context, params *TradeParams, out *Page[Trade]) error {
+	if out == nil {
+		return ErrNilOutput
+	}
 	authLevel := 2
 	if c.auth.Credentials == nil && c.readonlyAPIKey != "" {
 		authLevel = authLevelReadonly
 	}
-	var out tradesResponse
-	if err := c.do(ctx, http.MethodGet, "/data/trades", values(params), nil, authLevel, &out); err != nil {
-		return nil, err
+	var raw tradesResponse
+	if err := c.do(ctx, http.MethodGet, "/data/trades", params.toQuery(), nil, authLevel, &raw); err != nil {
+		return err
 	}
-	return &Page[Trade]{
-		Data:       out.Trades,
-		Limit:      out.Limit,
-		Count:      out.Count,
-		NextCursor: out.NextCursor,
-	}, nil
+	*out = Page[Trade]{
+		Data:       raw.Trades,
+		Limit:      raw.Limit,
+		Count:      raw.Count,
+		NextCursor: raw.NextCursor,
+	}
+	return nil
 }
 
 // PostOrder submits a single order to the order book.
 // Requires L2 auth.
-func (c *Client) PostOrder(ctx context.Context, req PostOrderRequest, out *PostOrderResponse) error {
+func (c *Client) PostOrder(ctx context.Context, req *PostOrderRequest, out *PostOrderResponse) error {
+	if req == nil {
+		return errors.New("polymarket: post order request is nil")
+	}
+	if out == nil {
+		return ErrNilOutput
+	}
 	return c.do(ctx, http.MethodPost, "/order", nil, req, 2, out)
 }
 
@@ -598,12 +759,20 @@ func (c *Client) PostOrders(ctx context.Context, reqs []PostOrderRequest) ([]Pos
 // CancelOrder cancels a single order by its ID.
 // Requires L2 auth.
 func (c *Client) CancelOrder(ctx context.Context, orderID string, out *CancelOrdersResponse) error {
-	return c.do(ctx, http.MethodDelete, "/order", nil, map[string]string{"orderID": orderID}, 2, out)
+	if out == nil {
+		return ErrNilOutput
+	}
+	return c.do(ctx, http.MethodDelete, "/order", nil, struct {
+		OrderID string `json:"orderID"`
+	}{OrderID: orderID}, 2, out)
 }
 
 // CancelOrders cancels multiple orders by their IDs (1 to 1000 orders).
 // Requires L2 auth.
 func (c *Client) CancelOrders(ctx context.Context, orderIDs []string, out *CancelOrdersResponse) error {
+	if out == nil {
+		return ErrNilOutput
+	}
 	if len(orderIDs) == 0 {
 		return errors.New("polymarket: at least one order ID is required")
 	}
@@ -616,6 +785,9 @@ func (c *Client) CancelOrders(ctx context.Context, orderIDs []string, out *Cance
 // CancelAll cancels all open orders for the authenticated user.
 // Requires L2 auth.
 func (c *Client) CancelAll(ctx context.Context, out *CancelOrdersResponse) error {
+	if out == nil {
+		return ErrNilOutput
+	}
 	return c.do(ctx, http.MethodDelete, "/cancel-all", nil, nil, 2, out)
 }
 
@@ -623,7 +795,13 @@ func (c *Client) CancelAll(ctx context.Context, out *CancelOrdersResponse) error
 // including orders placed by expired session signers. Only the Deposit Wallet Owner may call this.
 // Set exactly one of req.OrderIDs (1..1000) or req.All (true).
 // Requires L2 auth.
-func (c *Client) CancelWalletOrders(ctx context.Context, req CancelWalletOrdersRequest, out *CancelOrdersResponse) error {
+func (c *Client) CancelWalletOrders(ctx context.Context, req *CancelWalletOrdersRequest, out *CancelOrdersResponse) error {
+	if req == nil {
+		return errors.New("polymarket: cancel wallet orders request is nil")
+	}
+	if out == nil {
+		return ErrNilOutput
+	}
 	hasIDs := len(req.OrderIDs) > 0
 	if hasIDs == req.All {
 		return errors.New("polymarket: cancel-wallet-orders requires setting exactly one of order_ids or all=true")
@@ -636,7 +814,13 @@ func (c *Client) CancelWalletOrders(ctx context.Context, req CancelWalletOrdersR
 
 // CancelMarketOrders cancels all open orders for a specific market or side.
 // Requires L2 auth.
-func (c *Client) CancelMarketOrders(ctx context.Context, params OrderMarketCancelParams, out *CancelOrdersResponse) error {
+func (c *Client) CancelMarketOrders(ctx context.Context, params *OrderMarketCancelParams, out *CancelOrdersResponse) error {
+	if out == nil {
+		return ErrNilOutput
+	}
+	if params == nil {
+		params = &OrderMarketCancelParams{}
+	}
 	return c.do(ctx, http.MethodDelete, "/cancel-market-orders", nil, params, 2, out)
 }
 
@@ -650,28 +834,42 @@ func (c *Client) GetNotifications(ctx context.Context, signatureType SignatureTy
 
 // DropNotifications marks notifications as read by their IDs (comma-separated).
 // Requires L2 auth.
-func (c *Client) DropNotifications(ctx context.Context, params DropNotificationParams) error {
+func (c *Client) DropNotifications(ctx context.Context, params *DropNotificationParams) error {
 	q := url.Values{}
-	if len(params.IDs) > 0 {
-		q.Set("ids", strings.Join(params.IDs, ","))
-	}
-	if params.SignatureType != nil {
-		q.Set("signature_type", strconv.Itoa(int(*params.SignatureType)))
+	if params != nil {
+		if len(params.IDs) > 0 {
+			q.Set("ids", strings.Join(params.IDs, ","))
+		}
+		if params.SignatureType != nil {
+			q.Set("signature_type", strconv.Itoa(int(*params.SignatureType)))
+		}
 	}
 	return c.do(ctx, http.MethodDelete, "/notifications", q, nil, 2, nil)
 }
 
 // GetBalanceAllowance checks the user's token balance and allowance for trading.
 // Requires L2 auth.
-func (c *Client) GetBalanceAllowance(ctx context.Context, params BalanceAllowanceParams, out *BalanceAllowanceResponse) error {
-	return c.do(ctx, http.MethodGet, "/balance-allowance", values(params), nil, 2, out)
+func (c *Client) GetBalanceAllowance(ctx context.Context, params *BalanceAllowanceParams, out *BalanceAllowanceResponse) error {
+	if params == nil {
+		return errors.New("polymarket: balance allowance params are nil")
+	}
+	if out == nil {
+		return ErrNilOutput
+	}
+	return c.do(ctx, http.MethodGet, "/balance-allowance", params.toQuery(), nil, 2, out)
 }
 
 // UpdateBalanceAllowance refreshes the CLOB balance and allowance cache from Polygon
 // via GET /balance-allowance/update with query parameters.
 // Supports AssetCollateral, AssetConditional (CTF v1), and AssetConditionalV2 (Protocol V2).
 // Requires L2 auth.
-func (c *Client) UpdateBalanceAllowance(ctx context.Context, params BalanceAllowanceParams, out *BalanceAllowanceResponse) error {
+func (c *Client) UpdateBalanceAllowance(ctx context.Context, params *BalanceAllowanceParams, out *BalanceAllowanceResponse) error {
+	if params == nil {
+		return errors.New("polymarket: balance allowance params are nil")
+	}
+	if out == nil {
+		return ErrNilOutput
+	}
 	if params.AssetType == "" {
 		return fmt.Errorf("polymarket: asset_type is required")
 	}
@@ -685,12 +883,15 @@ func (c *Client) UpdateBalanceAllowance(ctx context.Context, params BalanceAllow
 		return fmt.Errorf("polymarket: unsupported asset_type %q", params.AssetType)
 	}
 
-	return c.do(ctx, http.MethodGet, "/balance-allowance/update", values(params), nil, 2, out)
+	return c.do(ctx, http.MethodGet, "/balance-allowance/update", params.toQuery(), nil, 2, out)
 }
 
 // IsOrderScoring checks whether a specific order is currently being scored by the matching engine.
 // Requires L2 auth.
 func (c *Client) IsOrderScoring(ctx context.Context, orderID string, out *OrderScoring) error {
+	if out == nil {
+		return ErrNilOutput
+	}
 	return c.do(ctx, http.MethodGet, "/order-scoring", url.Values{"order_id": []string{orderID}}, nil, 2, out)
 }
 
@@ -725,13 +926,16 @@ func (c *Client) AreOrdersScoringByQuery(ctx context.Context, orderIDs []string)
 // "Invalid Heartbeat ID", inspect (*APIError).ExpectedHeartbeatID and retry with that ID.
 // Requires L2 auth.
 func (c *Client) SendHeartbeat(ctx context.Context, heartbeatID string, out *HeartbeatResponse) error {
-	return c.do(ctx, http.MethodPost, "/v1/heartbeats", nil, HeartbeatRequest{HeartbeatID: heartbeatID}, 2, out)
+	if out == nil {
+		return ErrNilOutput
+	}
+	return c.do(ctx, http.MethodPost, "/v1/heartbeats", nil, &HeartbeatRequest{HeartbeatID: heartbeatID}, 2, out)
 }
 
 // GetEarningsForUserForDay returns the user's reward earnings for a specific date.
 // Requires L2 auth.
 func (c *Client) GetEarningsForUserForDay(ctx context.Context, date string, signatureType SignatureType, cursor string, out *Page[UserEarning]) error {
-	return c.GetEarningsForUserForDayWithParams(ctx, UserRewardsParams{
+	return c.GetEarningsForUserForDayWithParams(ctx, &UserRewardsParams{
 		Date:          date,
 		SignatureType: signatureType,
 		NextCursor:    cursor,
@@ -740,8 +944,11 @@ func (c *Client) GetEarningsForUserForDay(ctx context.Context, date string, sign
 
 // GetEarningsForUserForDayWithParams returns reward earnings for a specific date.
 // Requires L2 auth.
-func (c *Client) GetEarningsForUserForDayWithParams(ctx context.Context, params UserRewardsParams, out *Page[UserEarning]) error {
-	return c.do(ctx, http.MethodGet, "/rewards/user", values(params), nil, 2, out)
+func (c *Client) GetEarningsForUserForDayWithParams(ctx context.Context, params *UserRewardsParams, out *Page[UserEarning]) error {
+	if out == nil {
+		return ErrNilOutput
+	}
+	return c.do(ctx, http.MethodGet, "/rewards/user", params.toQuery(), nil, 2, out)
 }
 
 // GetTotalEarningsForUserForDay returns the user's total reward earnings for a specific date.
@@ -751,14 +958,17 @@ func (c *Client) GetEarningsForUserForDayWithParams(ctx context.Context, params 
 // present. Use GetTotalEarningsForUserForDayWithParams for per-asset rows.
 // Requires L2 auth.
 func (c *Client) GetTotalEarningsForUserForDay(ctx context.Context, date string, signatureType SignatureType, out *UserEarning) error {
+	if out == nil {
+		return ErrNilOutput
+	}
 	var rows []TotalUserEarning
-	if err := c.GetTotalEarningsForUserForDayWithParams(ctx, UserRewardsParams{
+	if err := c.GetTotalEarningsForUserForDayWithParams(ctx, &UserRewardsParams{
 		Date:          date,
 		SignatureType: signatureType,
 	}, &rows); err != nil {
 		return err
 	}
-	if out == nil || len(rows) == 0 {
+	if len(rows) == 0 {
 		return nil
 	}
 	out.Date = rows[0].Date
@@ -777,30 +987,36 @@ func (c *Client) GetTotalEarningsForUserForDay(ctx context.Context, date string,
 
 // GetTotalEarningsForUserForDayWithParams returns total reward earnings grouped by reward asset.
 // Requires L2 auth.
-func (c *Client) GetTotalEarningsForUserForDayWithParams(ctx context.Context, params UserRewardsParams, out *[]TotalUserEarning) error {
-	return c.do(ctx, http.MethodGet, "/rewards/user/total", values(params), nil, 2, out)
+func (c *Client) GetTotalEarningsForUserForDayWithParams(ctx context.Context, params *UserRewardsParams, out *[]TotalUserEarning) error {
+	if out == nil {
+		return ErrNilOutput
+	}
+	return c.do(ctx, http.MethodGet, "/rewards/user/total", params.toQuery(), nil, 2, out)
 }
 
 // GetRewardPercentages returns the reward percentage multiplier for each market.
 // Requires L2 auth.
 func (c *Client) GetRewardPercentages(ctx context.Context, signatureType SignatureType) (map[string]Float64, error) {
-	return c.GetRewardPercentagesWithParams(ctx, UserRewardsParams{SignatureType: signatureType})
+	return c.GetRewardPercentagesWithParams(ctx, &UserRewardsParams{SignatureType: signatureType})
 }
 
 // GetRewardPercentagesWithParams returns the reward percentage multiplier for each market.
 // Requires L2 auth.
-func (c *Client) GetRewardPercentagesWithParams(ctx context.Context, params UserRewardsParams) (map[string]Float64, error) {
+func (c *Client) GetRewardPercentagesWithParams(ctx context.Context, params *UserRewardsParams) (map[string]Float64, error) {
 	var out map[string]Float64
-	return out, c.do(ctx, http.MethodGet, "/rewards/user/percentages", values(params), nil, 2, &out)
+	return out, c.do(ctx, http.MethodGet, "/rewards/user/percentages", params.toQuery(), nil, 2, &out)
 }
 
 // GetUserEarningsAndMarketsConfig returns the user's earnings combined with market reward configuration.
 // If signatureType is non-zero (or params.SignatureType is zero), signatureType is used;
 // otherwise params.SignatureType is preserved. Requires L2 auth.
-func (c *Client) GetUserEarningsAndMarketsConfig(ctx context.Context, params EarningsParams, signatureType SignatureType, out *Page[UserRewardsEarning]) error {
-	q := values(params)
+func (c *Client) GetUserEarningsAndMarketsConfig(ctx context.Context, params *EarningsParams, signatureType SignatureType, out *Page[UserRewardsEarning]) error {
+	if out == nil {
+		return ErrNilOutput
+	}
+	q := params.toQuery()
 	effectiveSigType := signatureType
-	if signatureType == SignatureTypeEOA && params.SignatureType != SignatureTypeEOA {
+	if params != nil && signatureType == SignatureTypeEOA && params.SignatureType != SignatureTypeEOA {
 		effectiveSigType = params.SignatureType
 	}
 	q.Set("signature_type", strconv.Itoa(int(effectiveSigType)))
@@ -810,36 +1026,51 @@ func (c *Client) GetUserEarningsAndMarketsConfig(ctx context.Context, params Ear
 // GetCurrentRewards retrieves active reward campaigns for markets, paginated.
 // No authentication required.
 func (c *Client) GetCurrentRewards(ctx context.Context, cursor string, out *Page[CurrentReward]) error {
+	if out == nil {
+		return ErrNilOutput
+	}
 	return c.getPage(ctx, "/rewards/markets/current", cursor, out)
 }
 
 // GetCurrentRewardsWithParams retrieves active reward campaigns for markets, paginated.
 // No authentication required.
-func (c *Client) GetCurrentRewardsWithParams(ctx context.Context, params CurrentRewardsParams, out *Page[CurrentReward]) error {
-	return c.do(ctx, http.MethodGet, "/rewards/markets/current", values(params), nil, 0, out)
+func (c *Client) GetCurrentRewardsWithParams(ctx context.Context, params *CurrentRewardsParams, out *Page[CurrentReward]) error {
+	if out == nil {
+		return ErrNilOutput
+	}
+	return c.do(ctx, http.MethodGet, "/rewards/markets/current", params.toQuery(), nil, 0, out)
 }
 
 // GetRewardsMarketsMulti retrieves multiple reward markets with market stats, paginated.
 // No authentication required.
-func (c *Client) GetRewardsMarketsMulti(ctx context.Context, params RewardsMarketsMultiParams, out *Page[MarketReward]) error {
-	return c.do(ctx, http.MethodGet, "/rewards/markets/multi", values(params), nil, 0, out)
+func (c *Client) GetRewardsMarketsMulti(ctx context.Context, params *RewardsMarketsMultiParams, out *Page[MarketReward]) error {
+	if out == nil {
+		return ErrNilOutput
+	}
+	return c.do(ctx, http.MethodGet, "/rewards/markets/multi", params.toQuery(), nil, 0, out)
 }
 
 // GetRewardsForMarket retrieves reward information for a specific market by condition ID.
 // No authentication required.
 func (c *Client) GetRewardsForMarket(ctx context.Context, conditionID, cursor string, out *Page[MarketReward]) error {
-	return c.GetRewardsForMarketWithParams(ctx, conditionID, RewardsMarketParams{NextCursor: cursor}, out)
+	return c.GetRewardsForMarketWithParams(ctx, conditionID, &RewardsMarketParams{NextCursor: cursor}, out)
 }
 
 // GetRewardsForMarketWithParams retrieves reward information for a specific market by condition ID.
 // No authentication required.
-func (c *Client) GetRewardsForMarketWithParams(ctx context.Context, conditionID string, params RewardsMarketParams, out *Page[MarketReward]) error {
-	return c.do(ctx, http.MethodGet, "/rewards/markets/"+url.PathEscape(conditionID), values(params), nil, 0, out)
+func (c *Client) GetRewardsForMarketWithParams(ctx context.Context, conditionID string, params *RewardsMarketParams, out *Page[MarketReward]) error {
+	if out == nil {
+		return ErrNilOutput
+	}
+	return c.do(ctx, http.MethodGet, "/rewards/markets/"+url.PathEscape(conditionID), params.toQuery(), nil, 0, out)
 }
 
 // CreateBuilderAPIKey generates an API key for builder/developer applications.
 // Requires L2 auth.
 func (c *Client) CreateBuilderAPIKey(ctx context.Context, out *Credentials) error {
+	if out == nil {
+		return ErrNilOutput
+	}
 	return c.do(ctx, http.MethodPost, "/auth/builder-api-key", nil, nil, 2, out)
 }
 
@@ -864,24 +1095,33 @@ func (c *Client) GetBuilderFees(ctx context.Context, builderCode string, out *Bu
 		return errors.New("polymarket: builder code is required and cannot be zero")
 	}
 	if out == nil {
-		return errMissingIdentifier
+		return ErrNilOutput
 	}
 	return c.do(ctx, http.MethodGet, "/fees/builder-fees/"+url.PathEscape(code), nil, nil, 0, out)
 }
 
 // GetBuilderTrades retrieves trade history for a builder's attribution code, paginated.
 // No authentication required (matches official clob-client-v2 and ts-sdk).
-func (c *Client) GetBuilderTrades(ctx context.Context, params BuilderTradeParams, out *Page[BuilderTrade]) error {
+func (c *Client) GetBuilderTrades(ctx context.Context, params *BuilderTradeParams, out *Page[BuilderTrade]) error {
+	if params == nil {
+		return errors.New("polymarket: builder trade params are nil")
+	}
+	if out == nil {
+		return ErrNilOutput
+	}
 	code := strings.TrimSpace(params.BuilderCode)
 	if code == "" || strings.EqualFold(code, ZeroBytes32) {
 		return errors.New("polymarket: builder_code is required and cannot be zero")
 	}
-	return c.do(ctx, http.MethodGet, "/builder/trades", values(params), nil, 0, out)
+	return c.do(ctx, http.MethodGet, "/builder/trades", params.toQuery(), nil, 0, out)
 }
 
 // CreateReadonlyAPIKey generates a read-only API key for market data access.
 // Requires L2 auth.
 func (c *Client) CreateReadonlyAPIKey(ctx context.Context, out *ReadonlyAPIKey) error {
+	if out == nil {
+		return ErrNilOutput
+	}
 	return c.do(ctx, http.MethodPost, "/auth/readonly-api-key", nil, nil, 2, out)
 }
 
@@ -897,8 +1137,11 @@ func (c *Client) GetReadonlyAPIKeys(ctx context.Context) ([]string, error) {
 	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
 		return nil, nil
 	}
-	var bare []string
-	if err := json.Unmarshal(trimmed, &bare); err == nil {
+	if trimmed[0] == '[' {
+		var bare []string
+		if err := json.Unmarshal(trimmed, &bare); err != nil {
+			return nil, err
+		}
 		return bare, nil
 	}
 	var wrapped struct {
@@ -913,16 +1156,20 @@ func (c *Client) GetReadonlyAPIKeys(ctx context.Context) ([]string, error) {
 // DeleteReadonlyAPIKey revokes a read-only API key by its key string.
 // Requires L2 auth.
 func (c *Client) DeleteReadonlyAPIKey(ctx context.Context, key string) error {
-	return c.do(ctx, http.MethodDelete, "/auth/readonly-api-key", nil, map[string]string{"key": key}, 2, nil)
+	return c.do(ctx, http.MethodDelete, "/auth/readonly-api-key", nil, struct {
+		Key string `json:"key"`
+	}{Key: key}, 2, nil)
 }
 
 // GetMarketTradesEvents retrieves live activity for a market by condition ID.
 // Official SDKs name this getMarketTradesEvents; the current REST response can
 // be market metadata instead of a trade-event array.
 // No authentication required.
-func (c *Client) GetMarketTradesEvents(ctx context.Context, conditionID string) (*MarketLiveActivity, error) {
-	var out MarketLiveActivity
-	return &out, c.do(ctx, http.MethodGet, "/markets/live-activity/"+url.PathEscape(conditionID), nil, nil, 0, &out)
+func (c *Client) GetMarketTradesEvents(ctx context.Context, conditionID string, out *MarketLiveActivity) error {
+	if out == nil {
+		return ErrNilOutput
+	}
+	return c.do(ctx, http.MethodGet, "/markets/live-activity/"+url.PathEscape(conditionID), nil, nil, 0, out)
 }
 
 // GetMarketsLiveActivity retrieves live activity metadata for multiple markets
@@ -949,66 +1196,22 @@ func (c *Client) do(ctx context.Context, method, path string, query url.Values, 
 	return c.doFullURL(ctx, method, c.host+path, path, query, body, authLevel, out, nonceOpt...)
 }
 
-func (c *Client) doFullURL(ctx context.Context, method, baseURL, path string, query url.Values, body any, authLevel int, out any, nonceOpt ...int64) error {
-	var bodyBytes []byte
-	if body != nil {
-		var err error
-		bodyBytes, err = json.Marshal(body)
-		if err != nil {
-			return err
-		}
+func (c *Client) doFullURL(ctx context.Context, method, fullTargetURL, signPath string, query url.Values, body any, authLevel int, out any, nonceOpt ...int64) error {
+	var noncePtr *int64
+	if len(nonceOpt) > 0 {
+		n := nonceOpt[0]
+		noncePtr = &n
 	}
-	fullURL := baseURL
-	if len(query) > 0 {
-		fullURL += "?" + query.Encode()
+	hc := polyhttp.Client{
+		BaseURL:    c.host,
+		HTTPClient: c.httpClient,
+		UserAgent:  c.userAgent,
+		OnResponse: c.poly.OnResponse,
+		WriteHeaders: func(reqCtx context.Context, dst http.Header, m, _ string, reqBody []byte, _ polyhttp.AuthLevel, n *int64) error {
+			return c.writeAuthHeaders(reqCtx, dst, m, signPath, reqBody, authLevel, n)
+		},
 	}
-	var r io.Reader
-	if len(bodyBytes) > 0 {
-		r = bytes.NewReader(bodyBytes)
-	}
-	req, err := http.NewRequestWithContext(ctx, method, fullURL, r)
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Accept", "application/json")
-	req.Header.Set("User-Agent", c.userAgent)
-	if len(bodyBytes) > 0 {
-		req.Header.Set("Content-Type", "application/json")
-	}
-	if err := c.addAuthHeaders(ctx, req, method, path, bodyBytes, authLevel, nonceOpt...); err != nil {
-		return err
-	}
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close() //nolint:errcheck
-	if c.rateLimitHandler != nil {
-		if info, ok := parseRateLimitHeaders(resp.Header); ok {
-			c.rateLimitHandler(info)
-		}
-	}
-	data, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return err
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return polyhttp.NewAPIError(resp, data, bodyBytes)
-	}
-	if out == nil || len(bytes.TrimSpace(data)) == 0 {
-		return nil
-	}
-	if p, ok := out.(*string); ok {
-		trimmed := bytes.TrimSpace(data)
-		var decoded string
-		if err := json.Unmarshal(trimmed, &decoded); err == nil {
-			*p = decoded
-			return nil
-		}
-		*p = string(trimmed)
-		return nil
-	}
-	return json.Unmarshal(data, out)
+	return hc.DoJSONWithHeaders(ctx, method, fullTargetURL, query, body, nil, polyhttp.AuthLevel(authLevel), noncePtr, out)
 }
 
 func parseRateLimitHeaders(h http.Header) (RateLimitInfo, bool) {
@@ -1039,7 +1242,32 @@ func parseRateLimitHeaders(h http.Header) (RateLimitInfo, bool) {
 	return info, seen
 }
 
-func (c *Client) addAuthHeaders(ctx context.Context, req *http.Request, method, path string, body []byte, level int, nonceOpt ...int64) error {
+func (c *Client) currentAuthTimestamp(ctx context.Context) (int64, error) {
+	localNow := nowUnix()
+	if !c.auth.UseServerTime {
+		return localNow, nil
+	}
+	c.serverTimeMu.Lock()
+	if !c.serverTimeAt.IsZero() && time.Since(c.serverTimeAt) < serverTimeCacheTTL {
+		offset := c.serverTimeOffset
+		c.serverTimeMu.Unlock()
+		return localNow + offset, nil
+	}
+	c.serverTimeMu.Unlock()
+
+	serverTS, err := c.GetServerTime(ctx)
+	if err != nil {
+		return 0, err
+	}
+	nowAfter := nowUnix()
+	c.serverTimeMu.Lock()
+	c.serverTimeOffset = serverTS - nowAfter
+	c.serverTimeAt = time.Now()
+	c.serverTimeMu.Unlock()
+	return serverTS, nil
+}
+
+func (c *Client) writeAuthHeaders(ctx context.Context, dst http.Header, method, path string, body []byte, level int, noncePtr *int64) error {
 	if level == 0 {
 		return nil
 	}
@@ -1054,50 +1282,39 @@ func (c *Client) addAuthHeaders(ctx context.Context, req *http.Request, method, 
 		if addr == "" {
 			return errors.New("polymarket: address or signer is required for readonly authenticated request")
 		}
-		req.Header.Set("POLY_READONLY_API_KEY", c.readonlyAPIKey)
-		req.Header.Set("POLY_ADDRESS", addr)
+		dst.Set("POLY_READONLY_API_KEY", c.readonlyAPIKey)
+		dst.Set("POLY_ADDRESS", addr)
 		return nil
 	}
 	if c.auth.Signer == nil {
 		return errors.New("polymarket: signer is required for authenticated request")
 	}
-	ts := nowUnix()
-	if c.auth.UseServerTime {
-		serverTS, err := c.GetServerTime(ctx)
-		if err != nil {
-			return err
-		}
-		ts = serverTS
+	ts, err := c.currentAuthTimestamp(ctx)
+	if err != nil {
+		return err
 	}
 	if level == 1 {
-		nonce := int64(0)
-		if len(nonceOpt) > 0 {
-			nonce = nonceOpt[0]
+		var nonce int64
+		if noncePtr != nil {
+			nonce = *noncePtr
 		}
-		headers, err := polyauth.L1Headers(c.auth.Signer, c.auth.ChainID, ts, nonce)
-		if err != nil {
-			return err
-		}
-		for key, value := range headers {
-			req.Header.Set(key, value)
-		}
-		return nil
+		return polyauth.WriteL1Headers(dst, c.auth.Signer, c.auth.ChainID, ts, nonce)
 	}
 	if c.auth.Credentials == nil {
 		return errors.New("polymarket: api credentials are required for level 2 authenticated request")
 	}
-	secret, err := polyauth.DecodeAPISecret(c.auth.Credentials.Secret)
-	if err != nil {
-		return err
+	secret := c.decodedSecret
+	if len(secret) == 0 && c.secretErr != nil {
+		return c.secretErr
 	}
-	headers, err := polyauth.L2Headers(c.auth.Signer, c.auth.Credentials.Key, secret, c.auth.Credentials.Passphrase, ts, method, path, body)
-	if err != nil {
-		return err
+	if len(secret) == 0 && c.auth.Credentials.Secret != "" {
+		decoded, err := polyauth.DecodeAPISecret(c.auth.Credentials.Secret)
+		if err != nil {
+			return err
+		}
+		secret = decoded
 	}
-	for key, value := range headers {
-		req.Header.Set(key, value)
-	}
-	return nil
+	return polyauth.WriteL2Headers(dst, c.auth.Signer, c.auth.Credentials.Key, secret, c.auth.Credentials.Passphrase, ts, method, path, body)
 }
 
 func (c *Client) ResolveSignatureType(signatureType *SignatureType) SignatureType {
@@ -1111,7 +1328,7 @@ func (c *Client) ResolveSignatureType(signatureType *SignatureType) SignatureTyp
 }
 
 func (c *Client) defaultCollateralToken() (common.Address, error) {
-	return c.contractAddress(func(cc ContractConfig) common.Address { return cc.Collateral })
+	return c.contractAddress(func(cc *ContractConfig) common.Address { return cc.Collateral })
 }
 
 func (c *Client) NormalizeCollateralToken(collateral common.Address) (common.Address, error) {
@@ -1127,47 +1344,6 @@ func (c *Client) NormalizeCollateralToken(collateral common.Address) (common.Add
 		return common.Address{}, fmt.Errorf("polymarket: collateral token is not configured for chain %d", c.auth.ChainID)
 	}
 	return defaultCollateral, nil
-}
-
-func values(v any) url.Values {
-	q := url.Values{}
-	rv := reflect.ValueOf(v)
-	if rv.Kind() == reflect.Pointer {
-		if rv.IsNil() {
-			return q
-		}
-		rv = rv.Elem()
-	}
-	if rv.Kind() != reflect.Struct {
-		return q
-	}
-	rt := rv.Type()
-	for i := 0; i < rt.NumField(); i++ {
-		sf := rt.Field(i)
-		name := sf.Tag.Get("url")
-		if name == "-" {
-			continue
-		}
-		if name == "" {
-			name = sf.Name
-		}
-		parts := strings.Split(name, ",")
-		key := parts[0]
-		omitempty := len(parts) > 1 && parts[1] == "omitempty"
-		fv := rv.Field(i)
-		if omitempty && fv.IsZero() {
-			continue
-		}
-		switch fv.Kind() {
-		case reflect.Slice:
-			for j := 0; j < fv.Len(); j++ {
-				q.Add(key, fmt.Sprint(fv.Index(j).Interface()))
-			}
-		default:
-			q.Set(key, fmt.Sprint(fv.Interface()))
-		}
-	}
-	return q
 }
 
 func scalarInt64(v any) (int64, error) {

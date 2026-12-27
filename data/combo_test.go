@@ -35,29 +35,29 @@ func TestDataV2ComboPositionsAndActivity(t *testing.T) {
 	ctx := context.Background()
 
 	zero := int64(0)
-	if _, err := client.GetComboPositions(ctx, ComboPositionParams{
+	var posPage Page[ComboPosition]
+	if err := client.GetComboPositions(ctx, &ComboPositionParams{
 		User:     "0xu",
 		Statuses: []ComboPositionStatus{ComboPositionRedeemable, ComboPositionOpen},
-	}); err == nil {
+	}, &posPage); err == nil {
 		t.Fatal("expected error combining REDEEMABLE with other statuses")
 	}
 
-	posPage, err := client.GetComboPositions(ctx, ComboPositionParams{
+	if err := client.GetComboPositions(ctx, &ComboPositionParams{
 		User:         "0xu",
 		Conditions:   []string{"0x03abc"},
 		Statuses:     []ComboPositionStatus{ComboPositionOpen, ComboPositionResolvedPartial},
 		SortBy:       ComboPositionSortCurrentValue,
 		UpdatedAfter: &zero,
-	})
-	if err != nil || len(posPage.Data) != 1 || posPage.Data[0].OutcomeLabel != "Yes" || posPage.Data[0].GrossEntryCost != 4.05 {
+	}, &posPage); err != nil || len(posPage.Data) != 1 || posPage.Data[0].OutcomeLabel != "Yes" || posPage.Data[0].GrossEntryCost != 4.05 {
 		t.Fatalf("GetComboPositions = %+v, err=%v", posPage, err)
 	}
 
-	actPage, err := client.GetComboActivity(ctx, ComboActivityParams{
+	var actPage Page[ComboActivity]
+	if err := client.GetComboActivity(ctx, &ComboActivityParams{
 		User:       "0xu",
 		Conditions: []string{"0x03abc"},
-	})
-	if err != nil || len(actPage.Data) != 1 || actPage.Data[0].IsKnown() || actPage.Data[0].Unknown() == nil {
+	}, &actPage); err != nil || len(actPage.Data) != 1 || actPage.Data[0].IsKnown() || actPage.Data[0].Unknown() == nil {
 		t.Fatalf("GetComboActivity = %+v, err=%v", actPage, err)
 	}
 }

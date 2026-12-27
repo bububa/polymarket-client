@@ -3,6 +3,7 @@ package combo
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -23,7 +24,7 @@ func TestGetMarketsNormalizesBinaryOutcomes(t *testing.T) {
 	}))
 	defer server.Close()
 	var out MarketPage
-	if err := NewClient(server.URL).GetMarkets(context.Background(), MarketParams{Limit: 50, Exclude: []string{"a", "b"}}, &out); err != nil {
+	if err := NewClient(server.URL).GetMarkets(context.Background(), &MarketParams{Limit: 50, Exclude: []string{"a", "b"}}, &out); err != nil {
 		t.Fatal(err)
 	}
 	if out.Markets[0].Yes.Price != "0.685" || out.Markets[0].No.PositionID != "2" {
@@ -53,7 +54,7 @@ func TestSubmitQuoteUsesComboHMACHeaders(t *testing.T) {
 	req := validSubmitQuoteRequest(identity)
 	req.ValidUntil = 1780575200000
 	var out RFQSnapshot
-	err := client.SubmitQuote(context.Background(), req, &out)
+	err := client.SubmitQuote(context.Background(), &req, &out)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -99,7 +100,8 @@ func TestAuthenticatedAddressIsSeparateFromOrderIdentity(t *testing.T) {
 				t.Fatalf("AuthAddress = %q", client.AuthAddress())
 			}
 			var out RFQSnapshot
-			err := client.SubmitQuote(context.Background(), validSubmitQuoteRequest(tt.identity), &out)
+			req := validSubmitQuoteRequest(tt.identity)
+			err := client.SubmitQuote(context.Background(), &req, &out)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -117,7 +119,8 @@ func TestAuthenticatedAddressMustMatchSigner(t *testing.T) {
 		WithSigner(signer), WithAuthAddress("0x2222222222222222222222222222222222222222"), WithIdentity(identity),
 	)
 	var out RFQSnapshot
-	err := client.SubmitQuote(context.Background(), validSubmitQuoteRequest(identity), &out)
+	req := validSubmitQuoteRequest(identity)
+	err := client.SubmitQuote(context.Background(), &req, &out)
 	if err == nil || !strings.Contains(err.Error(), "does not match signer") {
 		t.Fatalf("error = %v", err)
 	}
@@ -146,7 +149,8 @@ func TestRespondLastLookRejectsMissingIDsBeforeSending(t *testing.T) {
 				WithIdentity(identity),
 			)
 			var out MakerConfirmationResult
-			err := client.RespondLastLook(context.Background(), tt.req, &out)
+			req := tt.req
+			err := client.RespondLastLook(context.Background(), &req, &out)
 			if err == nil || !strings.Contains(err.Error(), "quote id and rfq id are required") {
 				t.Fatalf("error = %v", err)
 			}
@@ -182,7 +186,7 @@ func TestSubmitQuoteRejectsInvalidPayload(t *testing.T) {
 			tt.mutate(&req)
 			client := NewClient("https://example.invalid", WithIdentity(identity), WithAuthAddress(identity.SignerAddress), WithCredentials(clob.Credentials{Key: "key", Secret: "c2VjcmV0", Passphrase: "pass"}))
 			var out RFQSnapshot
-			err := client.SubmitQuote(context.Background(), req, &out)
+			err := client.SubmitQuote(context.Background(), &req, &out)
 			if err == nil || !strings.Contains(err.Error(), tt.want) {
 				t.Fatalf("error = %v, want %q", err, tt.want)
 			}
@@ -228,7 +232,7 @@ func TestCancelQuoteAndRespondLastLookDecodeFullSchemas(t *testing.T) {
 	client := NewClient(server.URL, WithCredentials(clob.Credentials{Key: "key", Secret: "c2VjcmV0", Passphrase: "pass"}), WithAuthAddress(identity.SignerAddress), WithIdentity(identity))
 
 	var cancelOut RFQSnapshot
-	if err := client.CancelQuote(context.Background(), CancelQuoteRequest{RFQID: "r1", QuoteID: "q1", Identity: identity}, &cancelOut); err != nil {
+	if err := client.CancelQuote(context.Background(), &CancelQuoteRequest{RFQID: "r1", QuoteID: "q1", Identity: identity}, &cancelOut); err != nil {
 		t.Fatal(err)
 	}
 	if cancelOut.Status != RFQStatusCanceled || cancelOut.Request.RFQID != "r1" {
@@ -236,7 +240,7 @@ func TestCancelQuoteAndRespondLastLookDecodeFullSchemas(t *testing.T) {
 	}
 
 	var confirmOut MakerConfirmationResult
-	if err := client.RespondLastLook(context.Background(), LastLookRequest{RFQID: "r1", QuoteID: "q1", Identity: identity, Decision: ConfirmationConfirm}, &confirmOut); err != nil {
+	if err := client.RespondLastLook(context.Background(), &LastLookRequest{RFQID: "r1", QuoteID: "q1", Identity: identity, Decision: ConfirmationConfirm}, &confirmOut); err != nil {
 		t.Fatal(err)
 	}
 	if confirmOut.Snapshot == nil || confirmOut.Snapshot.Status != RFQStatusExecuting || confirmOut.Snapshot.Bundle == nil || len(confirmOut.Snapshot.Bundle.Allocations) != 1 {
@@ -268,7 +272,7 @@ func TestComboRemediationRobustness(t *testing.T) {
 	req := validSubmitQuoteRequest(identity)
 	req.SignedOrder.Metadata = ""
 	req.SignedOrder.Builder = ""
-	if err := validateSubmitQuote(req); err != nil {
+	if err := validateSubmitQuote(&req); err != nil {
 		t.Fatalf("empty metadata/builder should be allowed, got %v", err)
 	}
 
@@ -290,5 +294,14 @@ func TestComboRemediationRobustness(t *testing.T) {
 	}
 	if !m.Pending {
 		t.Fatal("expected Market.Pending to be true")
+	}
+
+	// Nil output guards fail before HTTP I/O.
+	c := NewClient("http://127.0.0.1:1")
+	if err := c.GetMarkets(context.Background(), nil, nil); !errors.Is(err, ErrNilOutput) {
+		t.Fatalf("GetMarkets(nil out) = %v, want ErrNilOutput", err)
+	}
+	if err := c.SubmitQuote(context.Background(), &req, nil); !errors.Is(err, ErrNilOutput) {
+		t.Fatalf("SubmitQuote(nil out) = %v, want ErrNilOutput", err)
 	}
 }

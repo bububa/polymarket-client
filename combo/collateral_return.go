@@ -1,13 +1,10 @@
 package combo
 
 import (
-	"bytes"
 	"context"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -202,35 +199,40 @@ type CollateralReturnConfig struct {
 
 // CollateralReturnClient interacts with Polymarket's Combos Collateral Return service.
 type CollateralReturnClient struct {
-	host       string
-	httpClient *http.Client
-	userAgent  string
-	relayer    *relayer.Credentials
-	builder    *relayer.BuilderCredentials
+	host    string
+	http    *polyhttp.Client
+	relayer *relayer.Credentials
+	builder *relayer.BuilderCredentials
 }
 
 // NewCollateralReturnClient creates a Collateral Return API client.
 func NewCollateralReturnClient(cfg CollateralReturnConfig) *CollateralReturnClient {
-	host := strings.TrimSpace(cfg.Host)
+	host := strings.TrimRight(strings.TrimSpace(cfg.Host), "/")
 	if host == "" {
 		host = DefaultCollateralReturnHost
 	}
 	httpClient := cfg.HTTPClient
 	if httpClient == nil {
 		// Server-side wallet state planning/revalidation can exceed standard 15s timeout.
-		httpClient = &http.Client{Timeout: 2 * time.Minute}
+		httpClient = polyhttp.NewDefaultHTTPClient()
+		httpClient.Timeout = 2 * time.Minute
 	}
 	ua := strings.TrimSpace(cfg.UserAgent)
 	if ua == "" {
 		ua = "polymarket-client-go/combo-collateral-return"
 	}
-	return &CollateralReturnClient{
-		host:       strings.TrimRight(host, "/"),
-		httpClient: httpClient,
-		userAgent:  ua,
-		relayer:    cfg.RelayerCredentials,
-		builder:    cfg.BuilderCredentials,
+	c := &CollateralReturnClient{
+		host:    host,
+		relayer: cfg.RelayerCredentials,
+		builder: cfg.BuilderCredentials,
 	}
+	c.http = &polyhttp.Client{
+		BaseURL:      host,
+		HTTPClient:   httpClient,
+		UserAgent:    ua,
+		WriteHeaders: c.writeHeaders,
+	}
+	return c
 }
 
 // Host returns the configured Collateral Return API host.
@@ -240,48 +242,53 @@ func (c *CollateralReturnClient) Host() string { return c.host }
 // Relayer or Builder credentials are optional for Plan and attached if configured.
 func (c *CollateralReturnClient) Plan(ctx context.Context, wallet string, out *CollateralReturnPlanResponse) error {
 	if out == nil {
-		return errors.New("combo: output is required")
+		return ErrNilOutput
 	}
 	wallet = strings.TrimSpace(wallet)
 	if !common.IsHexAddress(wallet) {
 		return errors.New("combo: wallet must be a valid evm address")
 	}
-	return c.do(ctx, http.MethodPost, "/v1/collateral-return/plan", CollateralReturnPlanRequest{
+	return c.http.PostJSON(ctx, "/v1/collateral-return/plan", &CollateralReturnPlanRequest{
 		Wallet: common.HexToAddress(wallet).Hex(),
-	}, false, out)
+	}, polyhttp.AuthNone, out)
 }
 
 // Submit submits a signed relayer envelope for a planned collateral return via POST /v1/collateral-return/submit.
 // Requires Relayer or Builder credentials.
-func (c *CollateralReturnClient) Submit(ctx context.Context, req CollateralReturnSubmitRequest, out *relayer.SubmitTransactionResponse) error {
+func (c *CollateralReturnClient) Submit(ctx context.Context, req *CollateralReturnSubmitRequest, out *relayer.SubmitTransactionResponse) error {
 	if out == nil {
-		return errors.New("combo: output is required")
+		return ErrNilOutput
 	}
-	req.PlanHash = strings.TrimSpace(req.PlanHash)
-	if req.PlanHash == "" {
+	if req == nil {
+		return errors.New("combo: collateral return submit request is nil")
+	}
+	planHash := strings.TrimSpace(req.PlanHash)
+	if planHash == "" {
 		return errors.New("combo: plan_hash is required")
 	}
 	if req.Envelope.Type == "" {
 		return errors.New("combo: envelope type is required")
 	}
-	return c.do(ctx, http.MethodPost, "/v1/collateral-return/submit", req, true, out)
+	wireReq := *req
+	wireReq.PlanHash = planHash
+	return c.http.PostJSON(ctx, "/v1/collateral-return/submit", &wireReq, polyhttp.AuthL2, out)
 }
 
 // PlanDirectional requests a directional collateral-return plan for wallet via POST /v1/positions/plan.
 // Relayer or Builder credentials are optional for PlanDirectional and attached if configured.
 func (c *CollateralReturnClient) PlanDirectional(ctx context.Context, wallet string, out *DirectionalPlanResponse) error {
 	if out == nil {
-		return errors.New("combo: output is required")
+		return ErrNilOutput
 	}
 	wallet = strings.TrimSpace(wallet)
 	if !common.IsHexAddress(wallet) {
 		return errors.New("combo: wallet must be a valid evm address")
 	}
-	if err := c.do(ctx, http.MethodPost, "/v1/positions/plan", directionalPlanWireRequest{
+	if err := c.http.PostJSON(ctx, "/v1/positions/plan", &directionalPlanWireRequest{
 		Wallet:    common.HexToAddress(wallet).Hex(),
 		Operation: "collateral_return",
 		Scope:     CollateralReturnScopeDirectional,
-	}, false, out); err != nil {
+	}, polyhttp.AuthNone, out); err != nil {
 		return err
 	}
 	if out.Scope != CollateralReturnScopeDirectional {
@@ -292,9 +299,12 @@ func (c *CollateralReturnClient) PlanDirectional(ctx context.Context, wallet str
 
 // PlanDirectionalSplit requests a directional split plan via POST /v1/positions/plan.
 // MaxSpend must be between 0.000001 and 1000000000 pUSD with at most 6 decimal places.
-func (c *CollateralReturnClient) PlanDirectionalSplit(ctx context.Context, req DirectionalSplitPlanRequest, out *DirectionalPlanResponse) error {
+func (c *CollateralReturnClient) PlanDirectionalSplit(ctx context.Context, req *DirectionalSplitPlanRequest, out *DirectionalPlanResponse) error {
 	if out == nil {
-		return errors.New("combo: output is required")
+		return ErrNilOutput
+	}
+	if req == nil {
+		return errors.New("combo: directional split plan request is nil")
 	}
 	wallet := strings.TrimSpace(req.Wallet)
 	if !common.IsHexAddress(wallet) {
@@ -323,13 +333,13 @@ func (c *CollateralReturnClient) PlanDirectionalSplit(ctx context.Context, req D
 		}
 		eventID32 = "0x" + hex.EncodeToString(ev[:]) + "000000"
 	}
-	if err := c.do(ctx, http.MethodPost, "/v1/positions/plan", directionalPlanWireRequest{
+	if err := c.http.PostJSON(ctx, "/v1/positions/plan", &directionalPlanWireRequest{
 		Wallet:       common.HexToAddress(wallet).Hex(),
 		Operation:    "split",
 		Scope:        CollateralReturnScopeDirectional,
 		MaxPUSDInput: maxPUSD,
 		EventID:      eventID32,
-	}, false, out); err != nil {
+	}, polyhttp.AuthNone, out); err != nil {
 		return err
 	}
 	if out.Scope != CollateralReturnScopeDirectionalSplit {
@@ -340,12 +350,15 @@ func (c *CollateralReturnClient) PlanDirectionalSplit(ctx context.Context, req D
 
 // SubmitDirectional submits a signed relayer envelope for a directional plan via POST /v1/positions/plan/submit.
 // Requires Relayer or Builder credentials.
-func (c *CollateralReturnClient) SubmitDirectional(ctx context.Context, req DirectionalPlanSubmitRequest, out *relayer.SubmitTransactionResponse) error {
+func (c *CollateralReturnClient) SubmitDirectional(ctx context.Context, req *DirectionalPlanSubmitRequest, out *relayer.SubmitTransactionResponse) error {
 	if out == nil {
-		return errors.New("combo: output is required")
+		return ErrNilOutput
 	}
-	req.PlanHash = strings.TrimSpace(req.PlanHash)
-	if req.PlanHash == "" {
+	if req == nil {
+		return errors.New("combo: directional plan submit request is nil")
+	}
+	planHash := strings.TrimSpace(req.PlanHash)
+	if planHash == "" {
 		return errors.New("combo: plan_hash is required")
 	}
 	if req.Scope != CollateralReturnScopeDirectional && req.Scope != CollateralReturnScopeDirectionalSplit {
@@ -354,7 +367,9 @@ func (c *CollateralReturnClient) SubmitDirectional(ctx context.Context, req Dire
 	if req.Envelope.Type == "" {
 		return errors.New("combo: envelope type is required")
 	}
-	return c.do(ctx, http.MethodPost, "/v1/positions/plan/submit", req, true, out)
+	wireReq := *req
+	wireReq.PlanHash = planHash
+	return c.http.PostJSON(ctx, "/v1/positions/plan/submit", &wireReq, polyhttp.AuthL2, out)
 }
 
 const maxDirectionalSpendMicros int64 = 1_000_000_000 * 1_000_000
@@ -419,34 +434,13 @@ func normalizeDirectionalMaxSpend(raw string) (string, error) {
 	return canonWhole + "." + trimmedFrac, nil
 }
 
-func (c *CollateralReturnClient) do(ctx context.Context, method, path string, body any, requireAuth bool, out any) error {
-	if requireAuth && c.relayer == nil && c.builder == nil {
+func (c *CollateralReturnClient) writeHeaders(_ context.Context, dst http.Header, method, path string, payload []byte, level polyhttp.AuthLevel, _ *int64) error {
+	if level != polyhttp.AuthNone && c.relayer == nil && c.builder == nil {
 		return errors.New("combo: relayer or builder credentials are required for collateral return")
 	}
-	var payload []byte
-	if body != nil {
-		var err error
-		payload, err = json.Marshal(body)
-		if err != nil {
-			return fmt.Errorf("combo: marshal collateral return request: %w", err)
-		}
-	}
-	var reader io.Reader
-	if len(payload) > 0 {
-		reader = bytes.NewReader(payload)
-	}
-	req, err := http.NewRequestWithContext(ctx, method, c.host+path, reader)
-	if err != nil {
-		return fmt.Errorf("combo: create collateral return request: %w", err)
-	}
-	req.Header.Set("Accept", "application/json")
-	req.Header.Set("User-Agent", c.userAgent)
-	if len(payload) > 0 {
-		req.Header.Set("Content-Type", "application/json")
-	}
 	if c.relayer != nil {
-		req.Header.Set("RELAYER_API_KEY", c.relayer.APIKey)
-		req.Header.Set("RELAYER_API_KEY_ADDRESS", c.relayer.Address)
+		dst.Set("RELAYER_API_KEY", c.relayer.APIKey)
+		dst.Set("RELAYER_API_KEY_ADDRESS", c.relayer.Address)
 	}
 	if c.builder != nil {
 		ts := time.Now().Unix()
@@ -454,28 +448,10 @@ func (c *CollateralReturnClient) do(ctx context.Context, method, path string, bo
 		if err != nil {
 			return fmt.Errorf("combo: sign builder headers: %w", err)
 		}
-		req.Header.Set("POLY_BUILDER_API_KEY", c.builder.APIKey)
-		req.Header.Set("POLY_BUILDER_TIMESTAMP", strconv.FormatInt(ts, 10))
-		req.Header.Set("POLY_BUILDER_PASSPHRASE", c.builder.Passphrase)
-		req.Header.Set("POLY_BUILDER_SIGNATURE", sig)
-	}
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return fmt.Errorf("combo: perform collateral return request: %w", err)
-	}
-	defer resp.Body.Close()
-	data, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return fmt.Errorf("combo: read collateral return response: %w", err)
-	}
-	if resp.StatusCode >= http.StatusBadRequest {
-		return polyhttp.NewAPIError(resp, data, payload)
-	}
-	if out == nil || len(bytes.TrimSpace(data)) == 0 {
-		return nil
-	}
-	if err := json.Unmarshal(data, out); err != nil {
-		return fmt.Errorf("combo: decode collateral return response: %w", err)
+		dst.Set("POLY_BUILDER_API_KEY", c.builder.APIKey)
+		dst.Set("POLY_BUILDER_TIMESTAMP", strconv.FormatInt(ts, 10))
+		dst.Set("POLY_BUILDER_PASSPHRASE", c.builder.Passphrase)
+		dst.Set("POLY_BUILDER_SIGNATURE", sig)
 	}
 	return nil
 }

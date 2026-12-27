@@ -25,7 +25,11 @@ const (
 type ChainID int64
 
 func (c ChainID) MarshalJSON() ([]byte, error) {
-	return json.Marshal(strconv.FormatInt(int64(c), 10))
+	buf := make([]byte, 0, 22)
+	buf = append(buf, '"')
+	buf = strconv.AppendInt(buf, int64(c), 10)
+	buf = append(buf, '"')
+	return buf, nil
 }
 
 func (c *ChainID) UnmarshalJSON(data []byte) error {
@@ -34,8 +38,11 @@ func (c *ChainID) UnmarshalJSON(data []byte) error {
 		*c = 0
 		return nil
 	}
-	var raw string
-	if err := json.Unmarshal(trimmed, &raw); err == nil {
+	if trimmed[0] == '"' {
+		var raw string
+		if err := json.Unmarshal(trimmed, &raw); err != nil {
+			return fmt.Errorf("decode chain id: %w", err)
+		}
 		raw = strings.TrimSpace(raw)
 		if raw == "" {
 			*c = 0

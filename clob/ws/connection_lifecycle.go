@@ -24,11 +24,16 @@ func (c *Client) handleConnectionFailure(conn *websocket.Conn, operation string,
 		c.lifecycleMu.Unlock()
 		return
 	}
+	connCancel := c.connCancel
+	c.connCancel = nil
 	if !c.autoReconnect {
 		c.notifyDisconnectedLocked()
 	}
 	c.lifecycleMu.Unlock()
 
+	if connCancel != nil {
+		connCancel()
+	}
 	_ = conn.CloseNow()
 	c.sendErr(newConnectionError(operation, err))
 	if !c.autoReconnect {
@@ -49,10 +54,21 @@ func (c *Client) notifyDisconnectedLocked() {
 
 func (c *Client) requestReconnect() {
 	c.reconnectRequested.Store(true)
-	if !c.reconnecting.CompareAndSwap(false, true) {
+	c.lifecycleMu.Lock()
+	if c.closed.Load() || c.ctx.Err() != nil {
+		c.lifecycleMu.Unlock()
 		return
 	}
-	go c.reconnectLoop()
+	if !c.reconnecting.CompareAndSwap(false, true) {
+		c.lifecycleMu.Unlock()
+		return
+	}
+	c.wg.Add(1)
+	c.lifecycleMu.Unlock()
+	go func() {
+		defer c.wg.Done()
+		c.reconnectLoop()
+	}()
 }
 
 func (c *Client) reconnectLoop() {

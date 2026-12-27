@@ -143,13 +143,7 @@ func resolveV2NegRiskEventID(conditionID, protocolEventID string) ([29]byte, err
 }
 
 func validateV2PositiveUint256(name string, v *big.Int) error {
-	if err := validateBigIntRequired(name, v); err != nil {
-		return err
-	}
-	if v.Cmp(uint256Max) > 0 {
-		return fmt.Errorf("polymarket: %s exceeds uint256 range", name)
-	}
-	return nil
+	return validateBigIntRequired(name, v)
 }
 
 // BuildV2ConvertTx builds Protocol V2 Router.convert(bytes29 eventId, uint16 conditionIndex, uint256 amount).

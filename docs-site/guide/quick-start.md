@@ -44,11 +44,12 @@ func main() {
 import "github.com/bububa/polymarket-client/data"
 
 dataClient := data.New(data.Config{})
-page, err := dataClient.GetPositions(ctx, data.PositionParams{
+var page data.Page[data.Position]
+err := dataClient.GetPositions(ctx, &data.PositionParams{
     User:   "0xYourWalletAddress",
     Status: data.PositionStatusOpen,
     Limit:  50,
-})
+}, &page)
 ```
 
 ## 3. Search Markets (Gamma API)
@@ -58,7 +59,7 @@ import "github.com/bububa/polymarket-client/gamma"
 
 gammaClient := gamma.New(gamma.Config{})
 var results gamma.SearchResults
-err := gammaClient.Search(ctx, gamma.SearchParams{Q: "election"}, &results)
+err := gammaClient.Search(ctx, &gamma.SearchParams{Q: "election"}, &results)
 
 // Get a specific market by ID (pre-allocation)
 market := gamma.Market{ID: 123}
@@ -72,12 +73,13 @@ See [L2 Auth](/guide/auth-l2) for full setup. Use `OrderBuilder`:
 
 ```go
 b := clob.NewOrderBuilder(client)
-resp, err := b.CreateAndPostOrderForToken(ctx, clob.OrderArgsV2{
+var resp clob.PostOrderResponse
+err := b.CreateAndPostOrderForToken(ctx, &clob.OrderArgsV2{
     TokenID: "12345678901234567890", // base-10 outcome token / position ID
     Price:   "0.65",
     Size:    "50.0",
     Side:    clob.Buy,
-}, clob.GTC, nil)
+}, clob.GTC, nil, &resp)
 ```
 
 ## Next Steps

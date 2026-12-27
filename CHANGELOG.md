@@ -9,7 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Breaking Changes
 
-- **Removed deprecated/retired CLOB endpoints and fields**:
+- **Go Best-Practices & Zero-Copy API Refactor (all 12 packages)**:
+  - **Pointer inputs & `out *T` pre-allocation for struct/Page APIs**: Converted direct non-trivial struct request/filter/args parameters to `*T` and struct/Page return methods to caller-provided `out *T` across `clob`, `data`, `gamma`, `bridge`, `relayer`, `combo`, `combo/ws`, and `clob/ws/polybolt` (while keeping slice/map returns `([]T, error)` / `(map[K]V, error)`, constructors `New(Config)`, `WithCredentials`/`WithIdentity`, and variadic optional params idiomatic). Exported `ErrNilOutput` guards across packages before HTTP I/O.
+  - **Sentinel errors for empty/null payloads**: Added `data.ErrNotFound` (`GetUserStats`, `GetUserLeaderboardRank`) and `polybolt.ErrEmptyPayload` (`DecodeBestBidAsk`, `DecodeEsportsSeries`), plus `combo/ws.ErrSessionClosed`.
+  - **Pointerized WebSocket events & zero-copy tick decoding**: Switched `combo/ws` `Event` implementations to pointer receivers (`*QuoteRequestEvent`, `*ConfirmationRequestEvent`, `*ExecutionUpdateEvent`, `*TradeEvent`, `*UnknownEvent`), switched `polybolt.Client.Events()` to `<-chan *Envelope` with `(*Envelope).Decode*(out *T) error`, and converted `clob.WithRateLimitHandler` to `func(*RateLimitInfo)` and `clob.Contracts` to return `(*ContractConfig, error)`.
+  - **Removed deprecated/retired CLOB endpoints and fields**:
   - Deleted `GetPreMigrationOrders` (`/data/pre-migration-orders`), `GetPricesHistory` (`/prices-history`), `GetBatchPricesHistory` (`POST /batch-prices-history`, `410 Gone` since Dec 11, 2026; use `data.Client.GetPricesHistory`), `GetFeeRate` / `GetFeeRateByTokenID` (`GET /fee-rate`, `/fee-rate/{token_id}`, deprecated Dec 9, 2026; read `ClobMarketInfo.FeeDetails` or `gamma.Market.FeeSchedule`), `GetMarkets` (`/markets`), `GetMarket` (`/markets/:id`), `GetBuilderFeeRate` (`/builder/fee-rate`), legacy single-market `/rfq/*` methods & types (use `combo` and `combo/ws` for combinatorial RFQs), legacy `POST /heartbeats`, `OpenOrder.AssociateTrades`, `ws.OrderEvent.AssociateTrades`, `RewardsMarketsMultiParams.EventIDs`, `V2Host`, and `AmoyHost`.
   - Changed `RewardsMarketsMultiParams.EventID` from `[]string` to `[]int`.
   - Fixed `UpdateBalanceAllowance` from `POST` JSON to `GET /balance-allowance/update` with query parameters; `BalanceAllowanceParams.SignatureType` is always serialized so explicit EOA `0` is never omitted.

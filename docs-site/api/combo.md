@@ -24,8 +24,8 @@ Go clients for Polymarket Combinatorial RFQ (multi-leg parlays), Builder Gateway
 |---|---|
 | `ws.New(opts...)` | Configure quoter WS client (`WithHost`, `WithCredentials`, `WithSigner`, `WithIdentity`, `WithChainID`, `WithDialOptions`, `WithAuthTimeout`, `WithAckTimeout`, `WithEventBuffer`, `WithMaxPending`) |
 | `client.Open(ctx)` | Dial and authenticate an active `*ws.Session` |
-| `session.Events()` / `session.Errors()` | Receive typed RFQ events (`QuoteRequestEvent`, `ConfirmationRequestEvent`, `ExecutionUpdateEvent`, `TradeEvent`) and async errors |
-| `session.Quote` / `CancelQuote` / `RespondConfirmation` | Send correlated quote actions and await server acknowledgements |
+| `session.Events()` / `session.Errors()` | Receive pointerized RFQ events (`*QuoteRequestEvent`, `*ConfirmationRequestEvent`, `*ExecutionUpdateEvent`, `*TradeEvent`, `*UnknownEvent`) and async errors |
+| `session.Quote` / `CancelQuote` / `RespondConfirmation` | Send correlated quote actions with pointer inputs and caller-provided `out *T` acknowledgement structs |
 
 ## `combo.BuilderRFQClient` (Builder Gateway)
 

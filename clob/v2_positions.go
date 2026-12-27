@@ -11,8 +11,6 @@ import (
 	"github.com/bububa/polymarket-client/relayer"
 	"github.com/ethereum/go-ethereum"
 	"github.com/ethereum/go-ethereum/common"
-	"github.com/ethereum/go-ethereum/common/hexutil"
-	"github.com/ethereum/go-ethereum/ethclient"
 )
 
 const v2PositionManagerABIJSON = `[
@@ -83,13 +81,13 @@ func NormalizeV2ConditionID(raw string) ([31]byte, error) {
 	return out, nil
 }
 
-func (c *Client) v2Contracts() (ContractConfig, error) {
-	contracts, err := Contracts(c.auth.ChainID)
+func (c *Client) v2Contracts() (*ContractConfig, error) {
+	contracts, err := contractsReadOnly(c.auth.ChainID)
 	if err != nil {
-		return ContractConfig{}, err
+		return nil, err
 	}
 	if contracts.Router == (common.Address{}) || contracts.PositionManager == (common.Address{}) || contracts.ExchangeV3 == (common.Address{}) || contracts.Collateral == (common.Address{}) {
-		return ContractConfig{}, fmt.Errorf("polymarket: protocol v2 contracts are not configured for chain %d", c.auth.ChainID)
+		return nil, fmt.Errorf("polymarket: protocol v2 contracts are not configured for chain %d", c.auth.ChainID)
 	}
 	return contracts, nil
 }
@@ -105,23 +103,23 @@ func MaxApprovalAmount() *big.Int {
 // BuildV2ApproveRouterCollateralTx builds pUSD.approve(Router, amount) for Protocol V2 splits.
 // Pass MaxApprovalAmount() (MAX_UINT256) to satisfy the Dec 29, 2026 maximum-allowance rule.
 func (c *Client) BuildV2ApproveRouterCollateralTx(amount *big.Int, out *CTFTransaction) error {
-	return c.buildV2CollateralApprovalTx(amount, func(cc ContractConfig) common.Address { return cc.Router }, out)
+	return c.buildV2CollateralApprovalTx(amount, func(cc *ContractConfig) common.Address { return cc.Router }, out)
 }
 
 // BuildV2ApproveExchangeCollateralTx builds pUSD.approve(ExchangeV3, amount) for Protocol V2 BUY orders.
 // Pass MaxApprovalAmount() (MAX_UINT256) to satisfy the Dec 29, 2026 maximum-allowance rule.
 func (c *Client) BuildV2ApproveExchangeCollateralTx(amount *big.Int, out *CTFTransaction) error {
-	return c.buildV2CollateralApprovalTx(amount, func(cc ContractConfig) common.Address { return cc.ExchangeV3 }, out)
+	return c.buildV2CollateralApprovalTx(amount, func(cc *ContractConfig) common.Address { return cc.ExchangeV3 }, out)
 }
 
-func (c *Client) buildV2CollateralApprovalTx(amount *big.Int, spenderFn func(ContractConfig) common.Address, out *CTFTransaction) error {
+func (c *Client) buildV2CollateralApprovalTx(amount *big.Int, spenderFn func(*ContractConfig) common.Address, out *CTFTransaction) error {
 	if err := validateCTFTransactionOutput(out); err != nil {
 		return err
 	}
 	if amount == nil {
 		return errors.New("polymarket: amount is required")
 	}
-	if amount.Sign() < 0 || amount.Cmp(uint256Max) > 0 {
+	if amount.Sign() < 0 || amount.BitLen() > 256 {
 		return errors.New("polymarket: amount must be a non-negative uint256")
 	}
 	contracts, err := c.v2Contracts()
@@ -138,20 +136,20 @@ func (c *Client) buildV2CollateralApprovalTx(amount *big.Int, spenderFn func(Con
 
 // BuildV2ApproveRouterPositionsTx builds PositionManager.setApprovalForAll(Router, approved) for merges/redeems.
 func (c *Client) BuildV2ApproveRouterPositionsTx(approved bool, out *CTFTransaction) error {
-	return c.buildV2PositionApprovalTx(approved, func(cc ContractConfig) common.Address { return cc.Router }, out)
+	return c.buildV2PositionApprovalTx(approved, func(cc *ContractConfig) common.Address { return cc.Router }, out)
 }
 
 // BuildV2ApproveExchangePositionsTx builds PositionManager.setApprovalForAll(ExchangeV3, approved) for V2 SELL orders.
 func (c *Client) BuildV2ApproveExchangePositionsTx(approved bool, out *CTFTransaction) error {
-	return c.buildV2PositionApprovalTx(approved, func(cc ContractConfig) common.Address { return cc.ExchangeV3 }, out)
+	return c.buildV2PositionApprovalTx(approved, func(cc *ContractConfig) common.Address { return cc.ExchangeV3 }, out)
 }
 
 // BuildV2ApproveAutoRedeemerTx builds PositionManager.setApprovalForAll(AutoRedeemer, approved).
 func (c *Client) BuildV2ApproveAutoRedeemerTx(approved bool, out *CTFTransaction) error {
-	return c.buildV2PositionApprovalTx(approved, func(cc ContractConfig) common.Address { return cc.AutoRedeemer }, out)
+	return c.buildV2PositionApprovalTx(approved, func(cc *ContractConfig) common.Address { return cc.AutoRedeemer }, out)
 }
 
-func (c *Client) buildV2PositionApprovalTx(approved bool, operatorFn func(ContractConfig) common.Address, out *CTFTransaction) error {
+func (c *Client) buildV2PositionApprovalTx(approved bool, operatorFn func(*ContractConfig) common.Address, out *CTFTransaction) error {
 	if err := validateCTFTransactionOutput(out); err != nil {
 		return err
 	}
@@ -445,18 +443,14 @@ func (c *Client) V2GetPayout(ctx context.Context, positionID string, amount *big
 }
 
 func (c *Client) callV2PositionManager(ctx context.Context, data []byte, method string) ([]any, error) {
-	if c.rpcURL == "" {
-		return nil, errors.New("v2: rpc url is required")
-	}
 	contracts, err := c.v2Contracts()
 	if err != nil {
 		return nil, err
 	}
-	ec, err := ethclient.DialContext(ctx, c.rpcURL)
+	ec, err := c.dialRPC(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("v2: dial rpc: %w", err)
+		return nil, fmt.Errorf("v2: %w", err)
 	}
-	defer ec.Close()
 	result, err := ec.CallContract(ctx, ethereum.CallMsg{To: &contracts.PositionManager, Data: data}, nil)
 	if err != nil {
 		return nil, fmt.Errorf("v2: call %s: %w", method, err)
@@ -466,13 +460,4 @@ func (c *Client) callV2PositionManager(ctx context.Context, data []byte, method 
 		return nil, fmt.Errorf("v2: unpack %s: %w", method, err)
 	}
 	return values, nil
-}
-
-// V2CalldataHex is a small helper to verify non-empty encoded calls in tests or batch wrappers.
-func v2CallFromTx(tx CTFTransaction) relayer.DepositWalletCall {
-	return relayer.DepositWalletCall{
-		Target: tx.To.Hex(),
-		Value:  "0",
-		Data:   hexutil.Encode(tx.Data),
-	}
 }

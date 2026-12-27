@@ -32,8 +32,8 @@ type SplitPositionRequest struct {
 }
 
 // SplitBinary returns a splitPosition request for a standard binary Polymarket market.
-func SplitBinary(collateral common.Address, conditionID common.Hash, amount *big.Int) SplitPositionRequest {
-	return SplitPositionRequest{
+func SplitBinary(collateral common.Address, conditionID common.Hash, amount *big.Int) *SplitPositionRequest {
+	return &SplitPositionRequest{
 		CollateralToken:    collateral,
 		ParentCollectionID: common.Hash{},
 		ConditionID:        conditionID,
@@ -59,8 +59,8 @@ type MergePositionsRequest struct {
 }
 
 // MergeBinary returns a mergePositions request for a standard binary Polymarket market.
-func MergeBinary(collateral common.Address, conditionID common.Hash, amount *big.Int) MergePositionsRequest {
-	return MergePositionsRequest{
+func MergeBinary(collateral common.Address, conditionID common.Hash, amount *big.Int) *MergePositionsRequest {
+	return &MergePositionsRequest{
 		CollateralToken:    collateral,
 		ParentCollectionID: common.Hash{},
 		ConditionID:        conditionID,
@@ -82,8 +82,8 @@ type RedeemPositionsRequest struct {
 }
 
 // RedeemBinary returns a redeemPositions request for a resolved binary Polymarket market.
-func RedeemBinary(collateral common.Address, conditionID common.Hash) RedeemPositionsRequest {
-	return RedeemPositionsRequest{
+func RedeemBinary(collateral common.Address, conditionID common.Hash) *RedeemPositionsRequest {
+	return &RedeemPositionsRequest{
 		CollateralToken:    collateral,
 		ParentCollectionID: common.Hash{},
 		ConditionID:        conditionID,

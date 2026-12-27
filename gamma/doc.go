@@ -12,20 +12,20 @@
 //
 //	// Search markets, events, profiles
 //	var results gamma.SearchResults
-//	client.Search(ctx, gamma.SearchParams{Q: "election"}, &results)
+//	client.Search(ctx, &gamma.SearchParams{Q: "election"}, &results)
 //
 //	// Get events and markets
-//	events, _ := client.GetEvents(ctx, gamma.EventFilterParams{Active: truePtr})
-//	markets, _ := client.GetMarkets(ctx, gamma.MarketFilterParams{Slug: "..."})
+//	events, _ := client.GetEvents(ctx, &gamma.EventFilterParams{Active: truePtr})
+//	markets, _ := client.GetMarkets(ctx, &gamma.MarketFilterParams{Slug: "..."})
 //
 //	// Tags and related content
 //	tags, _ := client.GetTags(ctx)
-//	related, _ := client.GetRelatedTags(ctx, 12, gamma.RelatedTagParams{})
+//	related, _ := client.GetRelatedTags(ctx, 12, &gamma.RelatedTagParams{})
 //
 //	// Public profiles and comments
 //	profile := gamma.PublicProfile{Address: "0x..."}
 //	client.GetPublicProfile(ctx, &profile)
-//	comments, _ := client.GetComments(ctx, gamma.CommentFilterParams{})
+//	comments, _ := client.GetComments(ctx, &gamma.CommentFilterParams{})
 //
 // Default host: https://gamma-api.polymarket.com
 package gamma

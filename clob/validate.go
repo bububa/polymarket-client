@@ -8,6 +8,8 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 )
 
+var ratOne = big.NewRat(1, 1)
+
 // validatePriceTicks checks that price is an exact multiple of the given tick size.
 // Empty tickSize means "no validation". Non-empty tickSize must be positive.
 func validatePriceTicks(price, tickSize string) error {
@@ -18,22 +20,29 @@ func validatePriceTicks(price, tickSize string) error {
 	if err != nil {
 		return err
 	}
+	_, err = parseAndValidateTickSize(p, price, tickSize)
+	return err
+}
+
+func parseAndValidateTickSize(p *big.Rat, priceRaw, tickSize string) (*big.Rat, error) {
+	if tickSize == "" || p == nil {
+		return nil, nil
+	}
 	t, err := parseRat(tickSize, "tickSize")
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if t.Sign() <= 0 {
-		return fmt.Errorf("polymarket: tickSize must be positive, got %q", tickSize)
+		return nil, fmt.Errorf("polymarket: tickSize must be positive, got %q", tickSize)
 	}
-	one := big.NewRat(1, 1)
-	maxPrice := new(big.Rat).Sub(one, t)
+	maxPrice := new(big.Rat).Sub(ratOne, t)
 	if p.Cmp(t) < 0 || p.Cmp(maxPrice) > 0 {
-		return fmt.Errorf("polymarket: price %q must be between %s and %s for tick size %q", price, t.FloatString(4), maxPrice.FloatString(4), tickSize)
+		return nil, fmt.Errorf("polymarket: price %q must be between %s and %s for tick size %q", priceRaw, t.FloatString(4), maxPrice.FloatString(4), tickSize)
 	}
 	if !isExactMultiple(p, t) {
-		return fmt.Errorf("polymarket: price %q is not aligned to tick size %q", price, tickSize)
+		return nil, fmt.Errorf("polymarket: price %q is not aligned to tick size %q", priceRaw, tickSize)
 	}
-	return nil
+	return t, nil
 }
 
 func isExactMultiple(p, t *big.Rat) bool {
@@ -95,9 +104,7 @@ func validateUint256String(name string, value String, required bool, positive bo
 		return fmt.Errorf("polymarket: %s must be positive", name)
 	}
 
-	// 2^256 - 1
-	max := new(big.Int).Sub(new(big.Int).Lsh(big.NewInt(1), 256), big.NewInt(1))
-	if n.Cmp(max) > 0 {
+	if n.BitLen() > 256 {
 		return fmt.Errorf("polymarket: %s overflows uint256", name)
 	}
 

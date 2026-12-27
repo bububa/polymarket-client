@@ -48,22 +48,33 @@ type AccountTransactionStatus struct {
 // GetAccountTransactionParams fetches the relayer address and nonce for a wallet owner
 // via GET /v1/account/transactions/params.
 func (c *Client) GetAccountTransactionParams(ctx context.Context, out *NonceResponse, nonceType NonceType) error {
-	if out == nil || strings.TrimSpace(out.Address) == "" {
+	if out == nil {
+		return ErrNilOutput
+	}
+	addr := strings.TrimSpace(out.Address)
+	if addr == "" {
 		return errMissingIdentifier
 	}
-	q := url.Values{"address": []string{strings.TrimSpace(out.Address)}}
+	q := url.Values{"address": []string{addr}}
 	if nonceType != "" {
 		q.Set("type", string(nonceType))
 	}
-	out.Address = ""
-	return c.do(ctx, http.MethodGet, "/v1/account/transactions/params", q, nil, out)
+	var resp NonceResponse
+	if err := c.do(ctx, http.MethodGet, "/v1/account/transactions/params", q, nil, &resp); err != nil {
+		return err
+	}
+	*out = resp
+	return nil
 }
 
 // GetAccountTransaction fetches the status of an account transaction via
 // GET /v1/account/transactions/{transaction_id}.
 func (c *Client) GetAccountTransaction(ctx context.Context, transactionID string, out *AccountTransactionStatus) error {
+	if out == nil {
+		return ErrNilOutput
+	}
 	transactionID = strings.TrimSpace(transactionID)
-	if transactionID == "" || out == nil {
+	if transactionID == "" {
 		return errMissingIdentifier
 	}
 	return c.do(ctx, http.MethodGet, "/v1/account/transactions/"+url.PathEscape(transactionID), nil, nil, out)
@@ -75,11 +86,15 @@ func (c *Client) AuthorizeSessionSigner(ctx context.Context, idempotencyKey stri
 	if req == nil {
 		return errors.New("relayer: authorize session signer request is nil")
 	}
-	if strings.TrimSpace(idempotencyKey) == "" {
+	if out == nil {
+		return ErrNilOutput
+	}
+	key := strings.TrimSpace(idempotencyKey)
+	if key == "" {
 		return errors.New("relayer: idempotency key is required")
 	}
 	return c.doWithHeaders(ctx, http.MethodPost, "/v1/session-signers/authorizations", nil, req, map[string]string{
-		"Idempotency-Key": strings.TrimSpace(idempotencyKey),
+		"Idempotency-Key": key,
 	}, out)
 }
 
@@ -89,10 +104,14 @@ func (c *Client) RevokeSessionSigner(ctx context.Context, idempotencyKey string,
 	if req == nil {
 		return errors.New("relayer: revoke session signer request is nil")
 	}
-	if strings.TrimSpace(idempotencyKey) == "" {
+	if out == nil {
+		return ErrNilOutput
+	}
+	key := strings.TrimSpace(idempotencyKey)
+	if key == "" {
 		return errors.New("relayer: idempotency key is required")
 	}
 	return c.doWithHeaders(ctx, http.MethodPost, "/v1/session-signers/revocations", nil, req, map[string]string{
-		"Idempotency-Key": strings.TrimSpace(idempotencyKey),
+		"Idempotency-Key": key,
 	}, out)
 }

@@ -6,7 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math/rand"
+	"math/rand/v2"
 	"net/http"
 	"strconv"
 	"strings"
@@ -115,10 +115,12 @@ type Client struct {
 	lastDataAt           *atomic.Int64
 	ridSeq               *atomic.Uint64
 
-	events chan Envelope
+	events chan *Envelope
 	errs   chan error
 
 	lifecycleMu     sync.Mutex
+	connCancel      context.CancelFunc
+	wg              sync.WaitGroup
 	writeMu         sync.Mutex
 	lastControlSent time.Time
 	authMu          sync.RWMutex
@@ -129,6 +131,47 @@ type Client struct {
 	subsMu       sync.Mutex
 	subs         map[string]Subscription
 	inflightSubs map[string]int
+}
+
+type authBody struct {
+	APIKey      string `json:"apiKey,omitempty"`
+	Secret      string `json:"secret,omitempty"`
+	Passphrase  string `json:"passphrase,omitempty"`
+	AccessToken string `json:"accessToken,omitempty"`
+}
+
+type authFrame struct {
+	Op              string   `json:"op"`
+	RID             string   `json:"rid"`
+	Auth            authBody `json:"auth"`
+	ChainlinkAPIKey string   `json:"chainlink_api_key,omitempty"`
+}
+
+type pingFrame struct {
+	Op  string `json:"op"`
+	RID string `json:"rid"`
+}
+
+type subscriptionFrame struct {
+	Op            string         `json:"op"`
+	RID           string         `json:"rid"`
+	Subscriptions []Subscription `json:"subscriptions"`
+}
+
+type inboundFrame struct {
+	Op       string          `json:"op"`
+	RID      string          `json:"rid"`
+	Provider Provider        `json:"provider"`
+	Code     string          `json:"code"`
+	Status   int             `json:"status"`
+	Nonce    string          `json:"nonce"`
+	V        int             `json:"v"`
+	Channel  Channel         `json:"channel"`
+	Seq      int64           `json:"seq"`
+	TS       int64           `json:"ts"`
+	Snapshot bool            `json:"snapshot"`
+	Dropped  int64           `json:"dropped"`
+	Payload  json.RawMessage `json:"payload"`
 }
 
 type pendingAck struct {
@@ -177,7 +220,7 @@ func New(cfg Config) *Client {
 	drainingDelay := cfg.DrainingDelayFn
 	if drainingDelay == nil {
 		drainingDelay = func() time.Duration {
-			return time.Duration(rand.Int63n(int64(10 * time.Second)))
+			return rand.N(10 * time.Second)
 		}
 	}
 	backoffFn := cfg.ReconnectBackoffFn
@@ -223,7 +266,7 @@ func New(cfg Config) *Client {
 		lastDataAt:           atomic.NewInt64(0),
 		ridSeq:               atomic.NewUint64(0),
 
-		events:       make(chan Envelope, 256),
+		events:       make(chan *Envelope, 256),
 		errs:         make(chan error, 32),
 		pending:      make(map[string]*pendingAck),
 		subs:         make(map[string]Subscription),
@@ -235,7 +278,7 @@ func New(cfg Config) *Client {
 func (c *Client) URL() string { return c.url }
 
 // Events returns decoded PolyBolt data envelopes (snapshots and live updates).
-func (c *Client) Events() <-chan Envelope { return c.events }
+func (c *Client) Events() <-chan *Envelope { return c.events }
 
 // Errors returns asynchronous transport, close, and server error acknowledgements.
 func (c *Client) Errors() <-chan error { return c.errs }
@@ -283,11 +326,21 @@ func (c *Client) dialAndStart(ctx context.Context, isReconnect bool) error {
 		_ = conn.CloseNow()
 		return errors.New("polybolt: client is closed")
 	}
+	connCtx, connCancel := context.WithCancel(c.ctx)
 	oldConn := c.conn.Swap(conn)
+	oldCancel := c.connCancel
+	c.connCancel = connCancel
 	c.disconnectedNotified.Store(false)
-	go c.readLoop(c.ctx, conn)
+	c.wg.Add(1)
+	go func() {
+		defer c.wg.Done()
+		c.readLoop(connCtx, conn)
+	}()
 	c.lifecycleMu.Unlock()
 
+	if oldCancel != nil {
+		oldCancel()
+	}
 	if oldConn != nil {
 		_ = oldConn.CloseNow()
 	}
@@ -316,10 +369,18 @@ func (c *Client) dialAndStart(ctx context.Context, isReconnect bool) error {
 	}
 	if c.staleTimeout > 0 {
 		c.lastDataAt.Store(time.Now().UnixNano())
-		go c.staleWatchdog(c.ctx, conn)
+		c.wg.Add(1)
+		go func() {
+			defer c.wg.Done()
+			c.staleWatchdog(connCtx, conn)
+		}()
 	}
 	if c.pingInterval > 0 {
-		go c.pingLoop(c.ctx, conn)
+		c.wg.Add(1)
+		go func() {
+			defer c.wg.Done()
+			c.pingLoop(connCtx, conn)
+		}()
 	}
 	reconnected := !c.connected.CompareAndSwap(false, true)
 	c.lifecycleMu.Unlock()
@@ -345,12 +406,19 @@ func (c *Client) hasSubscriptions() bool {
 
 func (c *Client) detachConn(conn *websocket.Conn) {
 	c.lifecycleMu.Lock()
-	c.conn.CompareAndSwap(conn, nil)
+	var connCancel context.CancelFunc
+	if c.conn.CompareAndSwap(conn, nil) {
+		connCancel = c.connCancel
+		c.connCancel = nil
+	}
 	c.lifecycleMu.Unlock()
+	if connCancel != nil {
+		connCancel()
+	}
 	_ = conn.CloseNow()
 }
 
-// Close closes the active WebSocket connection and stops background workers.
+// Close closes the active WebSocket connection, stops background workers, and waits for them to exit.
 func (c *Client) Close() error {
 	if !c.closed.CompareAndSwap(false, true) {
 		return nil
@@ -358,12 +426,18 @@ func (c *Client) Close() error {
 	c.cancel()
 	c.lifecycleMu.Lock()
 	conn := c.conn.Swap(nil)
+	connCancel := c.connCancel
+	c.connCancel = nil
 	c.notifyDisconnectedLocked()
 	c.lifecycleMu.Unlock()
+	if connCancel != nil {
+		connCancel()
+	}
 	c.failAllPending(errors.New("polybolt: client closed"))
 	if conn != nil {
 		_ = conn.CloseNow()
 	}
+	c.wg.Wait()
 	return nil
 }
 
@@ -420,26 +494,24 @@ func (c *Client) RenewAccessToken(ctx context.Context, token string) error {
 
 func (c *Client) sendAuthFrame(ctx context.Context, creds *clob.Credentials, token string) error {
 	rid := c.nextRID("auth")
-	frame := map[string]any{
-		"op":  "auth",
-		"rid": rid,
+	frame := authFrame{
+		Op:              "auth",
+		RID:             rid,
+		ChainlinkAPIKey: c.chainlinkAPIKey,
 	}
 	if creds != nil {
-		frame["auth"] = map[string]string{
-			"apiKey":     creds.Key,
-			"secret":     creds.Secret,
-			"passphrase": creds.Passphrase,
+		frame.Auth = authBody{
+			APIKey:     creds.Key,
+			Secret:     creds.Secret,
+			Passphrase: creds.Passphrase,
 		}
 	} else {
-		frame["auth"] = map[string]string{
-			"accessToken": token,
+		frame.Auth = authBody{
+			AccessToken: token,
 		}
 	}
-	if c.chainlinkAPIKey != "" {
-		frame["chainlink_api_key"] = c.chainlinkAPIKey
-	}
 
-	acks, err := c.sendAndWait(ctx, rid, 1, frame)
+	acks, err := c.sendAndWait(ctx, rid, 1, &frame)
 	if err != nil {
 		return err
 	}
@@ -458,9 +530,9 @@ func (c *Client) sendAuthFrame(ctx context.Context, creds *clob.Credentials, tok
 // Ping sends an application-level {"op":"ping"} frame and waits for {"op":"pong"}.
 func (c *Client) Ping(ctx context.Context) error {
 	rid := c.nextRID("ping")
-	acks, err := c.sendAndWait(ctx, rid, 1, map[string]any{
-		"op":  "ping",
-		"rid": rid,
+	acks, err := c.sendAndWait(ctx, rid, 1, &pingFrame{
+		Op:  "ping",
+		RID: rid,
 	})
 	if err != nil {
 		return err
@@ -483,11 +555,11 @@ func (c *Client) Subscribe(ctx context.Context, subs ...Subscription) ([]Ack, er
 		return nil, errors.New("polybolt: at least one subscription is required")
 	}
 	normalized := make([]Subscription, len(subs))
-	for i, sub := range subs {
-		if err := ValidateSubscription(sub); err != nil {
+	for i := range subs {
+		if err := ValidateSubscription(&subs[i]); err != nil {
 			return nil, err
 		}
-		normalized[i] = normalizeSubscription(sub)
+		normalized[i] = normalizeSubscription(&subs[i])
 	}
 	return c.subscribeBatch(ctx, normalized)
 }
@@ -504,8 +576,8 @@ func (c *Client) SubscribeRaw(ctx context.Context, subs ...Subscription) ([]Ack,
 func (c *Client) subscribeBatch(ctx context.Context, subs []Subscription) ([]Ack, error) {
 	c.subsMu.Lock()
 	batchNewKeys := make(map[string]struct{}, len(subs))
-	for _, sub := range subs {
-		k := subscriptionKey(sub)
+	for i := range subs {
+		k := subscriptionKey(&subs[i])
 		if _, exists := c.subs[k]; !exists {
 			batchNewKeys[k] = struct{}{}
 		}
@@ -557,10 +629,10 @@ func (c *Client) subscribeBatch(ctx context.Context, subs []Subscription) ([]Ack
 	var errs []error
 	for _, batch := range batches {
 		rid := c.nextRID("sub")
-		acks, err := c.sendAndWait(ctx, rid, len(batch), map[string]any{
-			"op":            "subscribe",
-			"rid":           rid,
-			"subscriptions": batch,
+		acks, err := c.sendAndWait(ctx, rid, len(batch), &subscriptionFrame{
+			Op:            "subscribe",
+			RID:           rid,
+			Subscriptions: batch,
 		})
 
 		if len(acks) > 0 {
@@ -576,7 +648,7 @@ func (c *Client) subscribeBatch(ctx context.Context, subs []Subscription) ([]Ack
 				if ack.Op == "subscribed" {
 					accepted = append(accepted, ack)
 					if i < len(batch) {
-						k := subscriptionKey(batch[i])
+						k := subscriptionKey(&batch[i])
 						c.subs[k] = batch[i]
 						if _, ok := reservedSet[k]; ok {
 							if c.inflightSubs[k] <= 1 {
@@ -609,18 +681,18 @@ func (c *Client) Unsubscribe(ctx context.Context, subs ...Subscription) ([]Ack, 
 		return nil, errors.New("polybolt: at least one subscription is required")
 	}
 	normalized := make([]Subscription, len(subs))
-	for i, sub := range subs {
-		normalized[i] = normalizeSubscription(sub)
+	for i := range subs {
+		normalized[i] = normalizeSubscription(&subs[i])
 	}
 	batches := splitSubscriptionBatches("unsubscribe", normalized, c.maxControlFrameBytes)
 	var removed []Ack
 	var errs []error
 	for _, batch := range batches {
 		rid := c.nextRID("unsub")
-		acks, err := c.sendAndWait(ctx, rid, len(batch), map[string]any{
-			"op":            "unsubscribe",
-			"rid":           rid,
-			"subscriptions": batch,
+		acks, err := c.sendAndWait(ctx, rid, len(batch), &subscriptionFrame{
+			Op:            "unsubscribe",
+			RID:           rid,
+			Subscriptions: batch,
 		})
 		if len(acks) > 0 {
 			c.subsMu.Lock()
@@ -635,7 +707,7 @@ func (c *Client) Unsubscribe(ctx context.Context, subs ...Subscription) ([]Ack, 
 				if ack.Op == "unsubscribed" {
 					removed = append(removed, ack)
 					if i < len(batch) {
-						delete(c.subs, subscriptionKey(batch[i]))
+						delete(c.subs, subscriptionKey(&batch[i]))
 					}
 				}
 			}
@@ -665,10 +737,10 @@ func (c *Client) replaySubscriptions(ctx context.Context) error {
 	var errs []error
 	for _, batch := range splitSubscriptionBatches("subscribe", subs, c.maxControlFrameBytes) {
 		rid := c.nextRID("replay")
-		acks, err := c.sendAndWait(ctx, rid, len(batch), map[string]any{
-			"op":            "subscribe",
-			"rid":           rid,
-			"subscriptions": batch,
+		acks, err := c.sendAndWait(ctx, rid, len(batch), &subscriptionFrame{
+			Op:            "subscribe",
+			RID:           rid,
+			Subscriptions: batch,
 		})
 		for i, ack := range acks {
 			if ack.Op != "error" {
@@ -681,7 +753,7 @@ func (c *Client) replaySubscriptions(ctx context.Context) error {
 			if isPermanentPerItemErrorAck(ack) {
 				if i < len(batch) {
 					c.subsMu.Lock()
-					delete(c.subs, subscriptionKey(batch[i]))
+					delete(c.subs, subscriptionKey(&batch[i]))
 					c.subsMu.Unlock()
 				}
 				c.sendErr(errAck)
@@ -704,27 +776,33 @@ func splitSubscriptionBatches(op string, subs []Subscription, maxBytes int) [][]
 	if maxBytes <= 0 {
 		return [][]Subscription{subs}
 	}
+	// Exact envelope overhead for {"op":"<op>","rid":"replay-99999999","subscriptions":[]}.
+	const baseOverhead = len(`{"op":"","rid":"replay-99999999","subscriptions":[]}`)
+	envelopeOverhead := baseOverhead + len(op)
+
 	var batches [][]Subscription
-	offset := 0
-	for offset < len(subs) {
-		batch := make([]Subscription, 0, len(subs)-offset)
-		for offset+len(batch) < len(subs) {
-			candidate := subs[offset+len(batch)]
-			next := append(batch, candidate)
-			if len(batch) > 0 {
-				encoded, err := json.Marshal(map[string]any{
-					"op":            op,
-					"rid":           "replay-99999999",
-					"subscriptions": next,
-				})
-				if err == nil && len(encoded) > maxBytes {
-					break
-				}
-			}
-			batch = next
+	start := 0
+	currentBytes := envelopeOverhead
+	for i := range subs {
+		itemBytes, err := json.Marshal(&subs[i])
+		itemLen := len(itemBytes)
+		if err != nil {
+			itemLen = 0
 		}
-		batches = append(batches, batch)
-		offset += len(batch)
+		added := itemLen
+		if i > start {
+			added++ // comma separator
+		}
+		if i > start && currentBytes+added > maxBytes {
+			batches = append(batches, subs[start:i])
+			start = i
+			currentBytes = envelopeOverhead + itemLen
+		} else {
+			currentBytes += added
+		}
+	}
+	if start < len(subs) {
+		batches = append(batches, subs[start:])
 	}
 	return batches
 }
@@ -740,12 +818,17 @@ func (c *Client) sendAndWait(ctx context.Context, rid string, expected int, fram
 		done:     make(chan struct{}),
 	}
 
-	writeCtx := ctx
+	ackDeadline := time.Now().Add(c.ackTimeout)
+	var writeCtx context.Context
 	var writeCancel context.CancelFunc
-	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
-		writeCtx, writeCancel = context.WithTimeout(ctx, c.ackTimeout)
-		defer writeCancel()
+	if dl, ok := ctx.Deadline(); !ok || dl.After(ackDeadline) {
+		writeCtx, writeCancel = context.WithDeadline(ctx, ackDeadline)
+	} else {
+		writeCtx, writeCancel = context.WithCancel(ctx)
 	}
+	defer writeCancel()
+	stopClientCancel := context.AfterFunc(c.ctx, writeCancel)
+	defer stopClientCancel()
 
 	c.writeMu.Lock()
 	if c.controlFrameInterval > 0 && !c.lastControlSent.IsZero() {
@@ -756,11 +839,10 @@ func (c *Client) sendAndWait(ctx context.Context, rid string, expected int, fram
 			case <-writeCtx.Done():
 				timer.Stop()
 				c.writeMu.Unlock()
+				if c.ctx.Err() != nil {
+					return nil, errors.New("polybolt: client closed")
+				}
 				return nil, fmt.Errorf("polybolt: waiting to send %s: %w", rid, writeCtx.Err())
-			case <-c.ctx.Done():
-				timer.Stop()
-				c.writeMu.Unlock()
-				return nil, errors.New("polybolt: client closed")
 			}
 		}
 	}
@@ -786,6 +868,9 @@ func (c *Client) sendAndWait(ctx context.Context, rid string, expected int, fram
 	}
 	c.writeMu.Unlock()
 	if err != nil {
+		if c.ctx.Err() != nil {
+			return nil, errors.New("polybolt: client closed")
+		}
 		return nil, fmt.Errorf("polybolt: write frame: %w", err)
 	}
 
@@ -793,9 +878,10 @@ func (c *Client) sendAndWait(ctx context.Context, rid string, expected int, fram
 	case <-p.done:
 		return p.acks, p.err
 	case <-writeCtx.Done():
+		if c.ctx.Err() != nil {
+			return nil, errors.New("polybolt: client closed")
+		}
 		return nil, fmt.Errorf("polybolt: waiting for ack %s: %w", rid, writeCtx.Err())
-	case <-c.ctx.Done():
-		return nil, errors.New("polybolt: client closed")
 	}
 }
 
@@ -812,28 +898,32 @@ func (c *Client) readLoop(ctx context.Context, conn *websocket.Conn) {
 		}
 		c.lastDataAt.Store(time.Now().UnixNano())
 
-		var probe struct {
-			Op string `json:"op"`
-			V  int    `json:"v"`
-		}
-		if err := json.Unmarshal(trimmed, &probe); err != nil {
+		var frame inboundFrame
+		if err := json.Unmarshal(trimmed, &frame); err != nil {
 			c.sendErr(fmt.Errorf("polybolt: decode frame: %w", err))
 			continue
 		}
-		if probe.Op != "" {
-			var ack Ack
-			if err := json.Unmarshal(trimmed, &ack); err != nil {
-				c.sendErr(fmt.Errorf("polybolt: decode ack: %w", err))
-				continue
-			}
-			c.handleAck(ack)
+		if frame.Op != "" {
+			c.handleAck(Ack{
+				Op:       frame.Op,
+				Channel:  frame.Channel,
+				RID:      frame.RID,
+				Provider: frame.Provider,
+				Code:     frame.Code,
+				Status:   frame.Status,
+				Nonce:    frame.Nonce,
+			})
 			continue
 		}
 
-		var env Envelope
-		if err := json.Unmarshal(trimmed, &env); err != nil {
-			c.sendErr(fmt.Errorf("polybolt: decode envelope: %w", err))
-			continue
+		env := &Envelope{
+			V:        frame.V,
+			Channel:  frame.Channel,
+			Seq:      frame.Seq,
+			TS:       frame.TS,
+			Snapshot: frame.Snapshot,
+			Dropped:  frame.Dropped,
+			Payload:  frame.Payload,
 		}
 		select {
 		case c.events <- env:
@@ -958,12 +1048,17 @@ func (c *Client) handleConnectionFailure(conn *websocket.Conn, operation string,
 		c.lifecycleMu.Unlock()
 		return
 	}
+	connCancel := c.connCancel
+	c.connCancel = nil
 	willReconnect := c.autoReconnect && c.connected.Load() && closeErr.ShouldReconnect()
 	if !willReconnect {
 		c.notifyDisconnectedLocked()
 	}
 	c.lifecycleMu.Unlock()
 
+	if connCancel != nil {
+		connCancel()
+	}
 	_ = conn.CloseNow()
 	c.failAllPending(closeErr)
 	c.sendErr(closeErr)
@@ -978,10 +1073,21 @@ func (c *Client) requestReconnect(draining bool) {
 		c.reconnectDraining.Store(true)
 	}
 	c.reconnectRequested.Store(true)
-	if !c.reconnecting.CompareAndSwap(false, true) {
+	c.lifecycleMu.Lock()
+	if c.closed.Load() || c.ctx.Err() != nil {
+		c.lifecycleMu.Unlock()
 		return
 	}
-	go c.reconnectLoop()
+	if !c.reconnecting.CompareAndSwap(false, true) {
+		c.lifecycleMu.Unlock()
+		return
+	}
+	c.wg.Add(1)
+	c.lifecycleMu.Unlock()
+	go func() {
+		defer c.wg.Done()
+		c.reconnectLoop()
+	}()
 }
 
 func (c *Client) reconnectLoop() {
@@ -1000,7 +1106,7 @@ func (c *Client) reconnectLoop() {
 			delay = c.backoffFn(attempt)
 		}
 		if minNextDelay > 0 {
-			jitter := time.Duration(rand.Int63n(int64(250 * time.Millisecond)))
+			jitter := rand.N(250 * time.Millisecond)
 			retryDelay := minNextDelay + jitter
 			if retryDelay > delay {
 				delay = retryDelay
@@ -1117,8 +1223,11 @@ func (c *Client) pingLoop(ctx context.Context, conn *websocket.Conn) {
 				return
 			}
 			pingCtx, cancel := context.WithTimeout(ctx, c.ackTimeout)
-			_ = c.Ping(pingCtx)
+			err := c.Ping(pingCtx)
 			cancel()
+			if err != nil && ctx.Err() == nil && !c.closed.Load() {
+				c.sendErr(fmt.Errorf("polybolt: keepalive ping: %w", err))
+			}
 		}
 	}
 }
@@ -1158,5 +1267,5 @@ func defaultBackoff(attempt int) time.Duration {
 	if maxDelay > 30*time.Second {
 		maxDelay = 30 * time.Second
 	}
-	return time.Duration(rand.Int63n(int64(maxDelay)))
+	return rand.N(maxDelay)
 }

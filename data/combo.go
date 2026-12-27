@@ -45,7 +45,7 @@ type ComboPositionParams struct {
 	UpdatedBefore *int64
 }
 
-func (p ComboPositionParams) effectiveStatuses() []ComboPositionStatus {
+func (p *ComboPositionParams) effectiveStatuses() []ComboPositionStatus {
 	if len(p.Statuses) == 0 {
 		if p.Status == "" {
 			return nil
@@ -74,11 +74,11 @@ func (p ComboPositionParams) effectiveStatuses() []ComboPositionStatus {
 	return out
 }
 
-func (p ComboPositionParams) values() url.Values {
+func (p *ComboPositionParams) valuesWith(user string, conditions []string, statuses []ComboPositionStatus) url.Values {
 	q := url.Values{}
-	setString(q, "user", p.User)
-	setCommaList(q, "condition", p.Conditions)
-	setCommaList(q, "status", p.effectiveStatuses())
+	setString(q, "user", user)
+	setJoinedList(q, "condition", conditions)
+	setCommaList(q, "status", statuses)
 	setString(q, "sort_by", string(p.SortBy))
 	setString(q, "sort_direction", string(p.SortDirection))
 	setInt(q, "limit", p.Limit)
@@ -96,10 +96,10 @@ type ComboActivityParams struct {
 	Cursor     string
 }
 
-func (p ComboActivityParams) values() url.Values {
+func (p *ComboActivityParams) valuesWith(user string, conditions []string) url.Values {
 	q := url.Values{}
-	setString(q, "user", p.User)
-	setCommaList(q, "condition", p.Conditions)
+	setString(q, "user", user)
+	setJoinedList(q, "condition", conditions)
 	setInt(q, "limit", p.Limit)
 	setString(q, "cursor", p.Cursor)
 	return q
@@ -208,17 +208,21 @@ type ComboActivity struct {
 }
 
 func (a *ComboActivity) UnmarshalJSON(data []byte) error {
+	rawBuf := a.Raw[:0]
 	type alias ComboActivity
 	var out alias
 	if err := json.Unmarshal(data, &out); err != nil {
 		return err
 	}
 	*a = ComboActivity(out)
-	a.Raw = append(a.Raw[:0], data...)
+	a.Raw = append(rawBuf, data...)
 	return nil
 }
 
-func (a ComboActivity) IsKnown() bool {
+func (a *ComboActivity) IsKnown() bool {
+	if a == nil {
+		return false
+	}
 	switch a.Type {
 	case ComboActivitySplit, ComboActivityMerge, ComboActivityConvert, ComboActivityCompress,
 		ComboActivityWrap, ComboActivityUnwrap, ComboActivityRedeem:
@@ -228,60 +232,70 @@ func (a ComboActivity) IsKnown() bool {
 	}
 }
 
-func (a ComboActivity) Unknown() *UnknownComboActivity {
-	if a.IsKnown() {
+func (a *ComboActivity) Unknown() *UnknownComboActivity {
+	if a == nil || a.IsKnown() {
 		return nil
 	}
 	return &UnknownComboActivity{Type: a.Type, Raw: append(json.RawMessage(nil), a.Raw...)}
 }
 
-// GetComboPositions lists combo positions via GET /v2/positions/combos.
-func (c *Client) GetComboPositions(ctx context.Context, params ComboPositionParams) (*Page[ComboPosition], error) {
-	params.User = strings.TrimSpace(params.User)
-	if params.User == "" {
-		return nil, errors.New("data: user is required")
+// GetComboPositions writes combo positions into out via GET /v2/positions/combos.
+func (c *Client) GetComboPositions(ctx context.Context, params *ComboPositionParams, out *Page[ComboPosition]) error {
+	if params == nil {
+		return errors.New("data: combo position params are nil")
 	}
-	params.Conditions = cleanStringSlice(params.Conditions)
-	if err := validateConditionsLimit(params.Conditions, MaxConditionsPerQuery); err != nil {
-		return nil, err
+	if out == nil {
+		return ErrNilOutput
+	}
+	user := strings.TrimSpace(params.User)
+	if user == "" {
+		return errors.New("data: user is required")
+	}
+	conditions := cleanStringSlice(params.Conditions)
+	if err := validateConditionsLimit(conditions, MaxConditionsPerQuery); err != nil {
+		return err
 	}
 	if err := validatePageLimit("combo positions", params.Limit, 1000); err != nil {
-		return nil, err
+		return err
 	}
 	if params.UpdatedAfter != nil && *params.UpdatedAfter < 0 {
-		return nil, errors.New("data: updated_after must be non-negative")
+		return errors.New("data: updated_after must be non-negative")
 	}
 	if params.UpdatedBefore != nil && *params.UpdatedBefore < 0 {
-		return nil, errors.New("data: updated_before must be non-negative")
+		return errors.New("data: updated_before must be non-negative")
 	}
 	if params.UpdatedAfter != nil && params.UpdatedBefore != nil && *params.UpdatedBefore < *params.UpdatedAfter {
-		return nil, errors.New("data: updated_before must be >= updated_after")
+		return errors.New("data: updated_before must be >= updated_after")
 	}
 	statuses := params.effectiveStatuses()
 	if len(statuses) > 1 {
 		for _, s := range statuses {
 			if s == ComboPositionRedeemable {
-				return nil, errors.New("data: status REDEEMABLE cannot be combined with other statuses")
+				return errors.New("data: status REDEEMABLE cannot be combined with other statuses")
 			}
 		}
 	}
-	var out Page[ComboPosition]
-	return &out, c.http.GetJSON(ctx, "/v2/positions/combos", params.values(), polyhttp.AuthNone, &out)
+	return c.http.GetJSON(ctx, "/v2/positions/combos", params.valuesWith(user, conditions, statuses), polyhttp.AuthNone, out)
 }
 
-// GetComboActivity lists combo lifecycle and redemption events via GET /v2/activity/combos.
-func (c *Client) GetComboActivity(ctx context.Context, params ComboActivityParams) (*Page[ComboActivity], error) {
-	params.User = strings.TrimSpace(params.User)
-	if params.User == "" {
-		return nil, errors.New("data: user is required")
+// GetComboActivity writes combo lifecycle and redemption events into out via GET /v2/activity/combos.
+func (c *Client) GetComboActivity(ctx context.Context, params *ComboActivityParams, out *Page[ComboActivity]) error {
+	if params == nil {
+		return errors.New("data: combo activity params are nil")
 	}
-	params.Conditions = cleanStringSlice(params.Conditions)
-	if err := validateConditionsLimit(params.Conditions, MaxConditionsPerQuery); err != nil {
-		return nil, err
+	if out == nil {
+		return ErrNilOutput
+	}
+	user := strings.TrimSpace(params.User)
+	if user == "" {
+		return errors.New("data: user is required")
+	}
+	conditions := cleanStringSlice(params.Conditions)
+	if err := validateConditionsLimit(conditions, MaxConditionsPerQuery); err != nil {
+		return err
 	}
 	if err := validatePageLimit("combo activity", params.Limit, 1000); err != nil {
-		return nil, err
+		return err
 	}
-	var out Page[ComboActivity]
-	return &out, c.http.GetJSON(ctx, "/v2/activity/combos", params.values(), polyhttp.AuthNone, &out)
+	return c.http.GetJSON(ctx, "/v2/activity/combos", params.valuesWith(user, conditions), polyhttp.AuthNone, out)
 }

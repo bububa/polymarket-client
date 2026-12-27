@@ -3,6 +3,7 @@ package clob
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -55,7 +56,7 @@ func TestCLOBAdditionalMarketDataEndpoints(t *testing.T) {
 	defer srv.Close()
 
 	client := NewClient(srv.URL)
-	rebates, err := client.GetCurrentRebates(context.Background(), RebateParams{Date: "2026-02-27", MakerAddress: "0xmaker"})
+	rebates, err := client.GetCurrentRebates(context.Background(), &RebateParams{Date: "2026-02-27", MakerAddress: "0xmaker"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -111,7 +112,7 @@ func TestGetOpenOrdersAcceptsPagedAndArrayResponses(t *testing.T) {
 				}),
 			)
 
-			got, err := client.GetOpenOrders(context.Background(), OpenOrderParams{Market: "0xabc"})
+			got, err := client.GetOpenOrders(context.Background(), &OpenOrderParams{Market: "0xabc"})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -158,12 +159,9 @@ func TestGetOpenOrdersPageDecodesPaginationMetadata(t *testing.T) {
 		}),
 	)
 
-	page, err := client.GetOpenOrdersPage(context.Background(), OpenOrderParams{Market: "0xabc"})
-	if err != nil {
+	var page Page[OpenOrder]
+	if err := client.GetOpenOrdersPage(context.Background(), &OpenOrderParams{Market: "0xabc"}, &page); err != nil {
 		t.Fatal(err)
-	}
-	if page == nil {
-		t.Fatal("page is nil")
 	}
 
 	if page.Limit != 100 {
@@ -238,12 +236,9 @@ func TestGetOpenOrdersPageDecodesPaginationMetadataFromWrappedShapes(t *testing.
 				}),
 			)
 
-			page, err := client.GetOpenOrdersPage(context.Background(), OpenOrderParams{})
-			if err != nil {
+			var page Page[OpenOrder]
+			if err := client.GetOpenOrdersPage(context.Background(), nil, &page); err != nil {
 				t.Fatal(err)
-			}
-			if page == nil {
-				t.Fatal("page is nil")
 			}
 			if len(page.Data) != 1 {
 				t.Fatalf("len(page.Data) = %d, want 1", len(page.Data))
@@ -301,15 +296,12 @@ func TestGetOpenOrdersPageSendsNextCursor(t *testing.T) {
 		}),
 	)
 
-	page, err := client.GetOpenOrdersPage(context.Background(), OpenOrderParams{
+	var page Page[OpenOrder]
+	if err := client.GetOpenOrdersPage(context.Background(), &OpenOrderParams{
 		Market:     "0xabc",
 		NextCursor: "LTE=",
-	})
-	if err != nil {
+	}, &page); err != nil {
 		t.Fatal(err)
-	}
-	if page == nil {
-		t.Fatal("page is nil")
 	}
 	if len(page.Data) != 0 {
 		t.Fatalf("len(page.Data) = %d, want 0", len(page.Data))
@@ -359,12 +351,12 @@ func TestGetTradesPageUsesOfficialParamsAndEnvelope(t *testing.T) {
 		}),
 	)
 
-	page, err := client.GetTradesPage(context.Background(), TradeParams{
+	var page Page[Trade]
+	if err := client.GetTradesPage(context.Background(), &TradeParams{
 		MakerAddress: "0xmaker",
 		Market:       "0xabc",
 		NextCursor:   "MA==",
-	})
-	if err != nil {
+	}, &page); err != nil {
 		t.Fatal(err)
 	}
 	if page.NextCursor != "LTE=" || len(page.Data) != 1 {
@@ -404,7 +396,7 @@ func TestGetTradesAggregatesPages(t *testing.T) {
 		}),
 	)
 
-	trades, err := client.GetTrades(context.Background(), TradeParams{})
+	trades, err := client.GetTrades(context.Background(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -436,8 +428,8 @@ func TestGetMarketTradesEventsDecodesLiveActivityObject(t *testing.T) {
 	defer srv.Close()
 
 	client := NewClient(srv.URL)
-	got, err := client.GetMarketTradesEvents(context.Background(), "0xabc")
-	if err != nil {
+	var got MarketLiveActivity
+	if err := client.GetMarketTradesEvents(context.Background(), "0xabc", &got); err != nil {
 		t.Fatal(err)
 	}
 	if got.ConditionID != "0xabc" || got.Question != "Will it happen?" || len(got.Events) != 0 {
@@ -470,8 +462,8 @@ func TestGetMarketTradesEventsDecodesEventArray(t *testing.T) {
 	defer srv.Close()
 
 	client := NewClient(srv.URL)
-	got, err := client.GetMarketTradesEvents(context.Background(), "0xabc")
-	if err != nil {
+	var got MarketLiveActivity
+	if err := client.GetMarketTradesEvents(context.Background(), "0xabc", &got); err != nil {
 		t.Fatal(err)
 	}
 	if len(got.Events) != 1 || got.Events[0].Market.AssetID.String() != "123" {
@@ -544,16 +536,16 @@ func TestBuildOrder_UsesDefaultSignatureType(t *testing.T) {
 	)
 	builder := NewOrderBuilder(client)
 
-	order, err := builder.BuildOrder(OrderArgsV2{
+	var order SignedOrder
+	if err := builder.BuildOrder(&OrderArgsV2{
 		TokenID: "123",
 		Price:   "0.50",
 		Size:    "10",
 		Side:    Buy,
 		// SignatureType intentionally nil.
-	}, CreateOrderOptions{
+	}, &CreateOrderOptions{
 		TickSize: "0.01",
-	})
-	if err != nil {
+	}, &order); err != nil {
 		t.Fatal(err)
 	}
 
@@ -589,16 +581,16 @@ func TestBuildOrder_ExplicitSignatureTypeOverridesDefault(t *testing.T) {
 	)
 	builder := NewOrderBuilder(client)
 	SignatureType := SignatureTypeEOA
-	order, err := builder.BuildOrder(OrderArgsV2{
+	var order SignedOrder
+	if err := builder.BuildOrder(&OrderArgsV2{
 		TokenID:       "123",
 		Price:         "0.50",
 		Size:          "10",
 		Side:          Buy,
 		SignatureType: &SignatureType,
-	}, CreateOrderOptions{
+	}, &CreateOrderOptions{
 		TickSize: "0.01",
-	})
-	if err != nil {
+	}, &order); err != nil {
 		t.Fatal(err)
 	}
 
@@ -634,16 +626,16 @@ func TestBuildMarketOrder_UsesDefaultSignatureType(t *testing.T) {
 	)
 	builder := NewOrderBuilder(client)
 
-	order, err := builder.BuildMarketOrder(MarketOrderArgsV2{
+	var order SignedOrder
+	if err := builder.BuildMarketOrder(&MarketOrderArgsV2{
 		TokenID: "123",
 		Price:   "0.50",
 		Amount:  "100",
 		Side:    Buy,
 		// SignatureType intentionally nil.
-	}, CreateOrderOptions{
+	}, &CreateOrderOptions{
 		TickSize: "0.01",
-	})
-	if err != nil {
+	}, &order); err != nil {
 		t.Fatal(err)
 	}
 
@@ -679,16 +671,16 @@ func TestBuildMarketOrder_ExplicitSignatureTypeOverridesDefault(t *testing.T) {
 	)
 	builder := NewOrderBuilder(client)
 	SignatureType := SignatureTypeEOA
-	order, err := builder.BuildMarketOrder(MarketOrderArgsV2{
+	var order SignedOrder
+	if err := builder.BuildMarketOrder(&MarketOrderArgsV2{
 		TokenID:       "123",
 		Price:         "0.50",
 		Amount:        "100",
 		Side:          Buy,
 		SignatureType: &SignatureType,
-	}, CreateOrderOptions{
+	}, &CreateOrderOptions{
 		TickSize: "0.01",
-	})
-	if err != nil {
+	}, &order); err != nil {
 		t.Fatal(err)
 	}
 
@@ -727,7 +719,7 @@ func TestUpdateBalanceAllowanceSendsGetQueryWithPoly1271AndConditionalV2(t *test
 	)
 
 	var out BalanceAllowanceResponse
-	if err := client.UpdateBalanceAllowance(context.Background(), BalanceAllowanceParams{
+	if err := client.UpdateBalanceAllowance(context.Background(), &BalanceAllowanceParams{
 		AssetType:     AssetConditionalV2,
 		TokenID:       "895257453734540292493143124621755605615887197499956109032745153687078305792",
 		SignatureType: SignatureTypePoly1271,
@@ -763,7 +755,7 @@ func TestUpdateBalanceAllowancePreservesExplicitEOASignatureTypeZero(t *testing.
 	)
 
 	var out BalanceAllowanceResponse
-	if err := client.UpdateBalanceAllowance(context.Background(), BalanceAllowanceParams{
+	if err := client.UpdateBalanceAllowance(context.Background(), &BalanceAllowanceParams{
 		AssetType:     AssetCollateral,
 		SignatureType: SignatureTypeEOA,
 	}, &out); err != nil {
@@ -836,7 +828,7 @@ func TestRewardsUserEndpointsIncludeOfficialParams(t *testing.T) {
 	)
 
 	var user Page[UserEarning]
-	if err := client.GetEarningsForUserForDayWithParams(context.Background(), UserRewardsParams{
+	if err := client.GetEarningsForUserForDayWithParams(context.Background(), &UserRewardsParams{
 		Date:          "2026-05-13",
 		SignatureType: SignatureTypeGnosisSafe,
 		MakerAddress:  "0xmaker",
@@ -850,7 +842,7 @@ func TestRewardsUserEndpointsIncludeOfficialParams(t *testing.T) {
 	}
 
 	var total []TotalUserEarning
-	if err := client.GetTotalEarningsForUserForDayWithParams(context.Background(), UserRewardsParams{
+	if err := client.GetTotalEarningsForUserForDayWithParams(context.Background(), &UserRewardsParams{
 		Date:          "2026-05-13",
 		SignatureType: SignatureTypeGnosisSafe,
 		MakerAddress:  "0xmaker",
@@ -862,7 +854,7 @@ func TestRewardsUserEndpointsIncludeOfficialParams(t *testing.T) {
 		t.Fatalf("unexpected total rewards: %+v", total)
 	}
 
-	pct, err := client.GetRewardPercentagesWithParams(context.Background(), UserRewardsParams{
+	pct, err := client.GetRewardPercentagesWithParams(context.Background(), &UserRewardsParams{
 		SignatureType: SignatureTypeGnosisSafe,
 		MakerAddress:  "0xmaker",
 	})
@@ -874,7 +866,7 @@ func TestRewardsUserEndpointsIncludeOfficialParams(t *testing.T) {
 	}
 
 	var markets Page[UserRewardsEarning]
-	if err := client.GetUserEarningsAndMarketsConfig(context.Background(), EarningsParams{
+	if err := client.GetUserEarningsAndMarketsConfig(context.Background(), &EarningsParams{
 		Date:              "2026-05-13",
 		Sponsored:         true,
 		Q:                 "election",
@@ -936,7 +928,7 @@ func TestRewardsMarketsMultiUsesOfficialParams(t *testing.T) {
 
 	client := NewClient(srv.URL)
 	var out Page[MarketReward]
-	if err := client.GetRewardsMarketsMulti(context.Background(), RewardsMarketsMultiParams{
+	if err := client.GetRewardsMarketsMulti(context.Background(), &RewardsMarketsMultiParams{
 		Q:            "election",
 		TagSlugs:     []string{"sports", "politics"},
 		EventID:      []int{100, 200, 300},
@@ -984,7 +976,7 @@ func TestCurrentRewardsUsesOfficialParamsAndFields(t *testing.T) {
 
 	client := NewClient(srv.URL)
 	var out Page[CurrentReward]
-	if err := client.GetCurrentRewardsWithParams(context.Background(), CurrentRewardsParams{
+	if err := client.GetCurrentRewardsWithParams(context.Background(), &CurrentRewardsParams{
 		Sponsored:  true,
 		NextCursor: "abc",
 	}, &out); err != nil {
@@ -1016,7 +1008,7 @@ func TestRewardsForMarketUsesOfficialParamsAndFields(t *testing.T) {
 
 	client := NewClient(srv.URL)
 	var out Page[MarketReward]
-	if err := client.GetRewardsForMarketWithParams(context.Background(), "0xcond", RewardsMarketParams{
+	if err := client.GetRewardsForMarketWithParams(context.Background(), "0xcond", &RewardsMarketParams{
 		Sponsored:  true,
 		NextCursor: "abc",
 	}, &out); err != nil {
@@ -1068,5 +1060,22 @@ func TestGetTotalEarningsForUserForDayAggregatesLegacyOutput(t *testing.T) {
 	}
 	if float64(out.AssetRate) != 1 {
 		t.Fatalf("asset_rate = %v, want 1", out.AssetRate)
+	}
+}
+
+func TestCLOBNilOutputGuardsFailBeforeHTTP(t *testing.T) {
+	client := NewClient("http://127.0.0.1:1")
+	ctx := context.Background()
+	if err := client.GetGeoblock(ctx, nil); !errors.Is(err, ErrNilOutput) {
+		t.Fatalf("GetGeoblock(nil) = %v, want ErrNilOutput", err)
+	}
+	if err := client.GetOpenOrdersPage(ctx, nil, nil); !errors.Is(err, ErrNilOutput) {
+		t.Fatalf("GetOpenOrdersPage(nil out) = %v, want ErrNilOutput", err)
+	}
+	if err := client.PostOrder(ctx, &PostOrderRequest{}, nil); !errors.Is(err, ErrNilOutput) {
+		t.Fatalf("PostOrder(nil out) = %v, want ErrNilOutput", err)
+	}
+	if err := NewOrderBuilder(client).BuildOrder(&OrderArgsV2{}, nil, nil); !errors.Is(err, ErrNilOutput) {
+		t.Fatalf("BuildOrder(nil out) = %v, want ErrNilOutput", err)
 	}
 }

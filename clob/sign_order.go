@@ -102,10 +102,12 @@ func SignOrder(signer *polyauth.Signer, chainID int64, order *SignedOrder, opts 
 
 	config := signOrderConfig{now: time.Now}
 	for _, opt := range opts {
-		opt(&config)
+		if opt != nil {
+			opt(&config)
+		}
 	}
 
-	contracts, err := Contracts(chainID)
+	contracts, err := contractsReadOnly(chainID)
 	if err != nil {
 		return err
 	}
@@ -121,7 +123,7 @@ func SignOrder(signer *polyauth.Signer, chainID int64, order *SignedOrder, opts 
 			return err
 		}
 
-		signature, err := buildDepositWalletOrderSignature(signer, chainID, verifyingContract, domainVersion, depositWallet, *order, config.sessionSigner)
+		signature, err := buildDepositWalletOrderSignature(signer, chainID, verifyingContract, domainVersion, depositWallet, order, config.sessionSigner)
 		if err != nil {
 			return err
 		}
@@ -135,7 +137,8 @@ func SignOrder(signer *polyauth.Signer, chainID int64, order *SignedOrder, opts 
 	if err := prepareOrderForSigning(signer, order, config); err != nil {
 		return err
 	}
-	signature, err := polyauth.SignTypedData(signer, buildOrderTypedDataWithVersion(chainID, verifyingContract, domainVersion, *order))
+	typedData := buildOrderTypedDataWithVersion(chainID, verifyingContract, domainVersion, order)
+	signature, err := polyauth.SignTypedData(signer, &typedData)
 	if err != nil {
 		return err
 	}
@@ -143,7 +146,7 @@ func SignOrder(signer *polyauth.Signer, chainID int64, order *SignedOrder, opts 
 	return nil
 }
 
-func resolveOrderSigningDomain(contracts ContractConfig, config signOrderConfig) (common.Address, string) {
+func resolveOrderSigningDomain(contracts *ContractConfig, config signOrderConfig) (common.Address, string) {
 	verifyingContract := contracts.Exchange
 	domainVersion := orderProtocolVersion
 	if config.protocolV2 {
@@ -269,11 +272,11 @@ func inferDepositWalletForSigning(order *SignedOrder) (common.Address, error) {
 	}
 }
 
-func buildOrderTypedData(chainID int64, verifyingContract common.Address, order SignedOrder) apitypes.TypedData {
+func buildOrderTypedData(chainID int64, verifyingContract common.Address, order *SignedOrder) apitypes.TypedData {
 	return buildOrderTypedDataWithVersion(chainID, verifyingContract, orderProtocolVersion, order)
 }
 
-func buildOrderTypedDataWithVersion(chainID int64, verifyingContract common.Address, domainVersion string, order SignedOrder) apitypes.TypedData {
+func buildOrderTypedDataWithVersion(chainID int64, verifyingContract common.Address, domainVersion string, order *SignedOrder) apitypes.TypedData {
 	if domainVersion == "" {
 		domainVersion = orderProtocolVersion
 	}

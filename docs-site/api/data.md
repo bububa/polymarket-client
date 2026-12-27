@@ -33,9 +33,9 @@ client := data.New(data.Config{Host: "https://data-api.polymarket.com"})
 | `GetTokens` | `GET /v2/tokens` | Token/condition lookup (`token_id` max 50 XOR `condition` max 10) |
 | `GetPricesHistory` | `GET /v2/prices-history` | Historical price series (`bucket_seconds`, `as_of`, cursor pagination) |
 | `GetUserPnL` | `GET /v2/user-pnl` | User PnL series |
-| `GetUserStats` | `GET /v2/user-stats` | User lifetime stats |
+| `GetUserStats` | `GET /v2/user-stats` | User lifetime stats (returns `data.ErrNotFound` on `data: null`) |
 | `GetUserVolume` | `GET /v2/user-volume` | User volume series |
-| `GetLeaderboard` / `GetUserLeaderboardRank` | `GET /v2/leaderboard` | Paginated leaderboard / single-user rank |
+| `GetLeaderboard` / `GetUserLeaderboardRank` | `GET /v2/leaderboard` | Paginated leaderboard / single-user rank (`GetUserLeaderboardRank` returns `data.ErrNotFound` on `data: null`) |
 | `GetBiggestWinners` | `GET /v2/biggest-winners` | Top winning positions |
 | `GetBuilderLeaderboard` | `GET /v2/builders/leaderboard` | Builder rankings |
 | `GetBuilderVolume` | `GET /v2/builders/volume` | Builder volume time series |
@@ -44,27 +44,30 @@ client := data.New(data.Config{Host: "https://data-api.polymarket.com"})
 
 ```go
 // Cursor-paginated user positions (v2 uses condition and cursor)
-page, err := client.GetPositions(ctx, data.PositionParams{
+var page data.Page[data.Position]
+err := client.GetPositions(ctx, &data.PositionParams{
     User:   "0xYourWalletAddress",
     Status: data.PositionStatusOpen,
     Limit:  50,
-})
+}, &page)
 for _, pos := range page.Data {
     fmt.Printf("%s (%s): size=%v\n", pos.EventTitle, pos.Outcome, pos.CurrentSize)
 }
 
 // Historical prices with an explicit time window (interval, start/end, as_of, or cursor is required)
-history, err := client.GetPricesHistory(ctx, data.PriceHistoryParams{
+var history data.Page[data.PricePoint]
+err = client.GetPricesHistory(ctx, &data.PriceHistoryParams{
     TokenID:       "1234567890",
     Interval:      "1w",
     BucketSeconds: 3600,
     Limit:         100,
-})
+}, &history)
 
 // Trader leaderboard
-leaders, err := client.GetLeaderboard(ctx, data.LeaderboardParams{
+var leaders data.Page[data.LeaderboardEntry]
+err = client.GetLeaderboard(ctx, &data.LeaderboardParams{
     Limit:      50,
     TimePeriod: data.TimePeriodAll,
     SortBy:     "VOL",
-})
+}, &leaders)
 ```

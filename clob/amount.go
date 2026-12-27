@@ -28,6 +28,10 @@ func computeOrderAmounts(price, size string, side Side) (makerAmount, takerAmoun
 	if err != nil {
 		return "", "", err
 	}
+	return computeOrderAmountsRat(p, price, size, side)
+}
+
+func computeOrderAmountsRat(p *big.Rat, priceRaw, size string, side Side) (makerAmount, takerAmount string, err error) {
 	s, err := parseRat(size, "size")
 	if err != nil {
 		return "", "", err
@@ -37,17 +41,15 @@ func computeOrderAmounts(price, size string, side Side) (makerAmount, takerAmoun
 		return "", "", fmt.Errorf("polymarket: invalid side %q", side)
 	}
 	if p.Sign() < 0 {
-		return "", "", fmt.Errorf("polymarket: price must be >= 0, got %v", price)
+		return "", "", fmt.Errorf("polymarket: price must be >= 0, got %v", priceRaw)
 	}
 	if s.Sign() <= 0 {
 		return "", "", fmt.Errorf("polymarket: size must be > 0, got %v", size)
 	}
 
 	monetary := new(big.Rat).Mul(p, s)
-	scale := new(big.Int).SetInt64(orderScale)
-
-	monetaryScaled := new(big.Rat).Mul(monetary, new(big.Rat).SetInt(scale))
-	sizeScaled := new(big.Rat).Mul(s, new(big.Rat).SetInt(scale))
+	monetaryScaled := monetary.Mul(monetary, orderScaleRat)
+	sizeScaled := new(big.Rat).Mul(s, orderScaleRat)
 
 	makerInt := truncRat(monetaryScaled)
 	takerInt := truncRat(sizeScaled)
@@ -61,8 +63,48 @@ func computeOrderAmounts(price, size string, side Side) (makerAmount, takerAmoun
 }
 
 type limitRoundingConfig struct {
-	sizeQuantum   int64
-	amountQuantum int64
+	sizeQuantum   *big.Int
+	amountQuantum *big.Int
+}
+
+var (
+	bigOne               = big.NewInt(1)
+	quantumTenThousand   = big.NewInt(10_000)
+	quantumThousand      = big.NewInt(1_000)
+	quantumHundred       = big.NewInt(100)
+	quantumTen           = big.NewInt(10)
+	quantumOne           = big.NewInt(1)
+	marketMakerQuantumBI = quantumTenThousand
+	marketTakerQuantumBI = quantumHundred
+	orderScaleRat        = big.NewRat(orderScale, 1)
+	ratTickTenth         = big.NewRat(1, 10)
+	ratTickCent          = big.NewRat(1, 100)
+	ratTickHalf          = big.NewRat(5, 1000)
+	ratTickQuart         = big.NewRat(25, 10000)
+	ratTickMilli         = big.NewRat(1, 1000)
+	ratTickTenthM        = big.NewRat(1, 10000)
+)
+
+func roundingConfigForTickRat(t *big.Rat) (limitRoundingConfig, bool) {
+	if t == nil {
+		return limitRoundingConfig{}, false
+	}
+	switch {
+	case t.Cmp(ratTickTenth) == 0:
+		return limitRoundingConfig{sizeQuantum: quantumTenThousand, amountQuantum: quantumThousand}, true // size 2dp, amount 3dp
+	case t.Cmp(ratTickCent) == 0:
+		return limitRoundingConfig{sizeQuantum: quantumTenThousand, amountQuantum: quantumHundred}, true // size 2dp, amount 4dp
+	case t.Cmp(ratTickHalf) == 0:
+		return limitRoundingConfig{sizeQuantum: quantumTenThousand, amountQuantum: quantumTen}, true // size 2dp, amount 5dp
+	case t.Cmp(ratTickQuart) == 0:
+		return limitRoundingConfig{sizeQuantum: quantumTenThousand, amountQuantum: quantumOne}, true // size 2dp, amount 6dp
+	case t.Cmp(ratTickMilli) == 0:
+		return limitRoundingConfig{sizeQuantum: quantumTenThousand, amountQuantum: quantumTen}, true // size 2dp, amount 5dp
+	case t.Cmp(ratTickTenthM) == 0:
+		return limitRoundingConfig{sizeQuantum: quantumTenThousand, amountQuantum: quantumOne}, true // size 2dp, amount 6dp
+	default:
+		return limitRoundingConfig{}, false
+	}
 }
 
 func roundingConfigForTickSize(tickSize string) (limitRoundingConfig, bool) {
@@ -73,22 +115,7 @@ func roundingConfigForTickSize(tickSize string) (limitRoundingConfig, bool) {
 	if err != nil {
 		return limitRoundingConfig{}, false
 	}
-	switch {
-	case t.Cmp(big.NewRat(1, 10)) == 0:
-		return limitRoundingConfig{sizeQuantum: 10_000, amountQuantum: 1_000}, true // size 2dp, amount 3dp
-	case t.Cmp(big.NewRat(1, 100)) == 0:
-		return limitRoundingConfig{sizeQuantum: 10_000, amountQuantum: 100}, true // size 2dp, amount 4dp
-	case t.Cmp(big.NewRat(5, 1000)) == 0:
-		return limitRoundingConfig{sizeQuantum: 10_000, amountQuantum: 10}, true // size 2dp, amount 5dp
-	case t.Cmp(big.NewRat(25, 10000)) == 0:
-		return limitRoundingConfig{sizeQuantum: 10_000, amountQuantum: 1}, true // size 2dp, amount 6dp
-	case t.Cmp(big.NewRat(1, 1000)) == 0:
-		return limitRoundingConfig{sizeQuantum: 10_000, amountQuantum: 10}, true // size 2dp, amount 5dp
-	case t.Cmp(big.NewRat(1, 10000)) == 0:
-		return limitRoundingConfig{sizeQuantum: 10_000, amountQuantum: 1}, true // size 2dp, amount 6dp
-	default:
-		return limitRoundingConfig{}, false
-	}
+	return roundingConfigForTickRat(t)
 }
 
 // computeLimitOrderAmounts converts limit-order price and size into makerAmount/takerAmount
@@ -97,13 +124,23 @@ func roundingConfigForTickSize(tickSize string) (limitRoundingConfig, bool) {
 // official RoundingConfig (matching ts-sdk and clob-client-v2). When tickSize is empty, it
 // falls back to computeOrderAmounts.
 func computeLimitOrderAmounts(price, size string, side Side, tickSize string) (makerAmount, takerAmount string, err error) {
-	cfg, ok := roundingConfigForTickSize(tickSize)
-	if !ok {
-		return computeOrderAmounts(price, size, side)
-	}
 	p, err := parseRat(price, "price")
 	if err != nil {
 		return "", "", err
+	}
+	var tickRat *big.Rat
+	if tickSize != "" {
+		if t, parseErr := parseRat(tickSize, "tickSize"); parseErr == nil {
+			tickRat = t
+		}
+	}
+	return computeLimitOrderAmountsRat(p, price, size, side, tickRat)
+}
+
+func computeLimitOrderAmountsRat(p *big.Rat, priceRaw, size string, side Side, tickRat *big.Rat) (makerAmount, takerAmount string, err error) {
+	cfg, ok := roundingConfigForTickRat(tickRat)
+	if !ok {
+		return computeOrderAmountsRat(p, priceRaw, size, side)
 	}
 	s, err := parseRat(size, "size")
 	if err != nil {
@@ -113,19 +150,19 @@ func computeLimitOrderAmounts(price, size string, side Side, tickSize string) (m
 		return "", "", fmt.Errorf("polymarket: invalid side %q", side)
 	}
 	if p.Sign() < 0 {
-		return "", "", fmt.Errorf("polymarket: price must be >= 0, got %v", price)
+		return "", "", fmt.Errorf("polymarket: price must be >= 0, got %v", priceRaw)
 	}
 	if s.Sign() <= 0 {
 		return "", "", fmt.Errorf("polymarket: size must be > 0, got %v", size)
 	}
 
-	scaleRat := big.NewRat(orderScale, 1)
-	sizeScaled := new(big.Rat).Mul(s, scaleRat)
-	sizeInt := truncRatToQuantum(sizeScaled, cfg.sizeQuantum)
-	actualSize := new(big.Rat).Quo(new(big.Rat).SetInt(sizeInt), scaleRat)
+	sizeScaled := new(big.Rat).Mul(s, orderScaleRat)
+	sizeInt := truncRatToQuantumBI(sizeScaled, cfg.sizeQuantum)
+	actualSize := new(big.Rat).Quo(new(big.Rat).SetInt(sizeInt), orderScaleRat)
 
-	monetaryScaled := new(big.Rat).Mul(new(big.Rat).Mul(actualSize, p), scaleRat)
-	amountInt := truncRatToQuantum(monetaryScaled, cfg.amountQuantum)
+	monetaryScaled := actualSize.Mul(actualSize, p)
+	monetaryScaled.Mul(monetaryScaled, orderScaleRat)
+	amountInt := truncRatToQuantumBI(monetaryScaled, cfg.amountQuantum)
 
 	if side == Buy {
 		return amountInt.String(), sizeInt.String(), nil
@@ -158,6 +195,10 @@ func computeMarketOrderAmounts(price, amount string, side Side) (makerAmount, ta
 	if err != nil {
 		return "", "", err
 	}
+	return computeMarketOrderAmountsRat(p, price, amount, side)
+}
+
+func computeMarketOrderAmountsRat(p *big.Rat, priceRaw, amount string, side Side) (makerAmount, takerAmount string, err error) {
 	a, err := parseRat(amount, "amount")
 	if err != nil {
 		return "", "", err
@@ -167,29 +208,26 @@ func computeMarketOrderAmounts(price, amount string, side Side) (makerAmount, ta
 		return "", "", fmt.Errorf("polymarket: invalid side %q", side)
 	}
 	if p.Sign() <= 0 {
-		return "", "", fmt.Errorf("polymarket: market order price must be > 0, got %v", price)
+		return "", "", fmt.Errorf("polymarket: market order price must be > 0, got %v", priceRaw)
 	}
 	if a.Sign() <= 0 {
 		return "", "", fmt.Errorf("polymarket: market order amount must be > 0, got %v", amount)
 	}
 
-	scale := new(big.Int).SetInt64(orderScale)
-	amtScaled := new(big.Rat).Mul(a, new(big.Rat).SetInt(scale))
+	amtScaled := new(big.Rat).Mul(a, orderScaleRat)
+	makerInt := truncRatToQuantumBI(amtScaled, marketMakerQuantumBI)
+	actualMakerAmount := new(big.Rat).Quo(new(big.Rat).SetInt(makerInt), orderScaleRat)
 
 	if side == Buy {
 		// makerAmount = USDC (floor), takerAmount = USDC / price (ceil → protects worst price)
-		makerInt := truncRatToQuantum(amtScaled, marketMakerQuantum)
-		actualMakerAmount := new(big.Rat).Quo(new(big.Rat).SetInt(makerInt), new(big.Rat).SetInt(scale))
-		takerAmt := new(big.Rat).Quo(actualMakerAmount, p)
-		takerScaled := new(big.Rat).Mul(takerAmt, new(big.Rat).SetInt(scale))
-		return makerInt.String(), ceilRatToQuantum(takerScaled, marketTakerQuantum).String(), nil
+		takerScaled := actualMakerAmount.Quo(actualMakerAmount, p)
+		takerScaled.Mul(takerScaled, orderScaleRat)
+		return makerInt.String(), ceilRatToQuantumBI(takerScaled, marketTakerQuantumBI).String(), nil
 	}
 	// seller: makerAmount = shares (floor), takerAmount = shares x price (ceil → protects worst price)
-	makerInt := truncRatToQuantum(amtScaled, marketMakerQuantum)
-	actualMakerAmount := new(big.Rat).Quo(new(big.Rat).SetInt(makerInt), new(big.Rat).SetInt(scale))
-	takerAmt := new(big.Rat).Mul(actualMakerAmount, p)
-	takerScaled := new(big.Rat).Mul(takerAmt, new(big.Rat).SetInt(scale))
-	return makerInt.String(), ceilRatToQuantum(takerScaled, marketTakerQuantum).String(), nil
+	takerScaled := actualMakerAmount.Mul(actualMakerAmount, p)
+	takerScaled.Mul(takerScaled, orderScaleRat)
+	return makerInt.String(), ceilRatToQuantumBI(takerScaled, marketTakerQuantumBI).String(), nil
 }
 
 func parseRat(s, name string) (*big.Rat, error) {
@@ -207,23 +245,20 @@ func truncRat(r *big.Rat) *big.Int {
 func ceilRat(r *big.Rat) *big.Int {
 	num := r.Num()
 	den := r.Denom()
-	q := new(big.Int).Div(num, den)
-	rem := new(big.Int).Mod(num, den)
+	q, rem := new(big.Int).QuoRem(num, den, new(big.Int))
 	if rem.Sign() > 0 {
-		q.Add(q, big.NewInt(1))
+		q.Add(q, bigOne)
 	}
 	return q
 }
 
-func truncRatToQuantum(r *big.Rat, quantum int64) *big.Int {
+func truncRatToQuantumBI(r *big.Rat, q *big.Int) *big.Int {
 	value := truncRat(r)
-	q := big.NewInt(quantum)
 	return value.Div(value, q).Mul(value, q)
 }
 
-func ceilRatToQuantum(r *big.Rat, quantum int64) *big.Int {
+func ceilRatToQuantumBI(r *big.Rat, q *big.Int) *big.Int {
 	value := ceilRat(r)
-	q := big.NewInt(quantum)
 	rem := new(big.Int).Mod(value, q)
 	if rem.Sign() == 0 {
 		return value

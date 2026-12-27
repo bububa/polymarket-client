@@ -276,7 +276,7 @@ func (c *Client) signSessionKeyBatch(depositWallet common.Address, nonce, deadli
 	if err != nil {
 		return "", err
 	}
-	sig, err := polyauth.SignTypedData(c.auth.Signer, typedData)
+	sig, err := polyauth.SignTypedData(c.auth.Signer, &typedData)
 	if err != nil {
 		return "", fmt.Errorf("polymarket: sign session key batch: %w", err)
 	}

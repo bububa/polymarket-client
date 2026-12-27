@@ -42,19 +42,21 @@
 //	b := clob.NewOrderBuilder(client)
 //
 //	// Limit order — auto-fetches tickSize and negRisk
-//	resp, err := b.CreateAndPostOrderForToken(ctx, clob.OrderArgsV2{
+//	var resp clob.PostOrderResponse
+//	err := b.CreateAndPostOrderForToken(ctx, &clob.OrderArgsV2{
 //	    TokenID: "token-id", Price: "0.50", Size: "10.0", Side: clob.Buy,
-//	}, clob.GTC, nil)
+//	}, clob.GTC, nil, &resp)
 //
 //	// Market order — Amount is USDC for BUY, shares for SELL
-//	resp, err := b.CreateAndPostMarketOrderForToken(ctx, clob.MarketOrderArgsV2{
+//	err = b.CreateAndPostMarketOrderForToken(ctx, &clob.MarketOrderArgsV2{
 //	    TokenID: "token-id", Price: "0.50", Amount: "100", Side: clob.Buy,
-//	}, clob.FOK, nil)
+//	}, clob.FOK, nil, &resp)
 //
 // The *ForToken methods automatically call GetMarketOptions to retrieve
 // tickSize and negRisk from the CLOB API. For manual control, use:
 //
-//	b.BuildOrder(args, clob.CreateOrderOptions{TickSize: "0.01", NegRisk: false})
+//	var signed clob.SignedOrder
+//	b.BuildOrder(&args, &clob.CreateOrderOptions{TickSize: "0.01", NegRisk: false}, &signed)
 //
 // OrderBuilder constructs, validates, signs, and optionally submits orders.
 // It does not check balance, allowance, or reserved open order capacity.
@@ -64,7 +66,7 @@
 // PostOrder requires a pre-built SignedOrder and auth headers:
 //
 //	var resp clob.PostOrderResponse
-//	err := client.PostOrder(ctx, clob.PostOrderRequest{Order: signed, Owner: apiKey, OrderType: clob.GTC}, &resp)
+//	err := client.PostOrder(ctx, &clob.PostOrderRequest{Order: signed, Owner: apiKey, OrderType: clob.GTC}, &resp)
 //
 // # Market Data (No Auth Required)
 //
@@ -81,12 +83,12 @@
 //
 // # Orders & Trading (AuthL2 Required)
 //
-//	client.PostOrder(ctx, clob.PostOrderRequest{...}, &resp)
+//	client.PostOrder(ctx, &clob.PostOrderRequest{...}, &resp)
 //	resps, err := client.PostOrders(ctx, []clob.PostOrderRequest{...}) // max 15 orders
 //	client.CancelOrder(ctx, "order-id", &cancelResp)
-//	client.GetOpenOrders(ctx, clob.OpenOrderParams{Market: "0x..."})
-//	client.GetWalletOpenOrders(ctx, clob.WalletOpenOrderParams{Market: "0x..."}, &walletOrders)
-//	client.GetTrades(ctx, clob.TradeParams{...})
+//	client.GetOpenOrders(ctx, &clob.OpenOrderParams{Market: "0x..."})
+//	client.GetWalletOpenOrders(ctx, &clob.WalletOpenOrderParams{Market: "0x..."}, &walletOrders)
+//	client.GetTrades(ctx, &clob.TradeParams{...})
 //
 // # Combinatorial RFQ & Protocol V2
 //
@@ -115,7 +117,7 @@
 //
 //	client.GetEarningsForUserForDay(ctx, date, sigType, "", &earnings)
 //	client.GetCurrentRewards(ctx, "", &rewards)
-//	client.GetCurrentRebates(ctx, clob.RebateParams{Date: date})
+//	client.GetCurrentRebates(ctx, &clob.RebateParams{Date: date})
 //
 // See README.md for the full endpoint reference.
 package clob

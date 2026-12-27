@@ -1,12 +1,9 @@
 package combo
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"math/big"
 	"net/http"
 	"net/url"
@@ -117,8 +114,7 @@ type BuilderRFQConfig struct {
 // status reads (GET) authenticate with CLOB L2 headers only (matching official ts-sdk).
 type BuilderRFQClient struct {
 	host        string
-	httpClient  *http.Client
-	userAgent   string
+	http        *polyhttp.Client
 	credentials *clob.Credentials
 	builder     *relayer.BuilderCredentials
 	signer      *polyauth.Signer
@@ -129,14 +125,15 @@ type BuilderRFQClient struct {
 
 // NewBuilderRFQClient creates a Builder Gateway RFQ Requester client.
 func NewBuilderRFQClient(cfg BuilderRFQConfig) *BuilderRFQClient {
-	host := strings.TrimSpace(cfg.Host)
+	host := strings.TrimRight(strings.TrimSpace(cfg.Host), "/")
 	if host == "" {
 		host = DefaultBuilderGatewayHost
 	}
 	httpClient := cfg.HTTPClient
 	if httpClient == nil {
 		// Quote competition and last-look acceptance hold requests up to 30s.
-		httpClient = &http.Client{Timeout: 35 * time.Second}
+		httpClient = polyhttp.NewDefaultHTTPClient()
+		httpClient.Timeout = 35 * time.Second
 	}
 	ua := strings.TrimSpace(cfg.UserAgent)
 	if ua == "" {
@@ -150,10 +147,8 @@ func NewBuilderRFQClient(cfg BuilderRFQConfig) *BuilderRFQClient {
 	if authAddr == "" && cfg.Signer != nil {
 		authAddr = cfg.Signer.Address().Hex()
 	}
-	return &BuilderRFQClient{
-		host:        strings.TrimRight(host, "/"),
-		httpClient:  httpClient,
-		userAgent:   ua,
+	c := &BuilderRFQClient{
+		host:        host,
 		credentials: cfg.Credentials,
 		builder:     cfg.BuilderCredentials,
 		signer:      cfg.Signer,
@@ -161,32 +156,43 @@ func NewBuilderRFQClient(cfg BuilderRFQConfig) *BuilderRFQClient {
 		identity:    cfg.Identity,
 		chainID:     chainID,
 	}
+	c.http = &polyhttp.Client{
+		BaseURL:      host,
+		HTTPClient:   httpClient,
+		UserAgent:    ua,
+		WriteHeaders: c.writeHeaders,
+	}
+	return c
 }
 
 // Host returns the configured Builder Gateway host.
 func (c *BuilderRFQClient) Host() string { return c.host }
 
 // CreateRequest submits a combo RFQ request via POST /v1/builder/rfq/requests.
-func (c *BuilderRFQClient) CreateRequest(ctx context.Context, req BuilderRFQCreateRequest, out *BuilderRFQCreateResponse) error {
+func (c *BuilderRFQClient) CreateRequest(ctx context.Context, req *BuilderRFQCreateRequest, out *BuilderRFQCreateResponse) error {
 	if out == nil {
-		return errors.New("combo: output is required")
+		return ErrNilOutput
 	}
-	if req.SignerAddress == "" && req.MakerAddress == "" {
-		req.Identity = c.identity
+	if req == nil {
+		return errors.New("combo: builder rfq create request is nil")
 	}
-	if !common.IsHexAddress(req.SignerAddress) || !common.IsHexAddress(req.MakerAddress) {
+	wireReq := *req
+	if wireReq.SignerAddress == "" && wireReq.MakerAddress == "" {
+		wireReq.Identity = c.identity
+	}
+	if !common.IsHexAddress(wireReq.SignerAddress) || !common.IsHexAddress(wireReq.MakerAddress) {
 		return errors.New("combo: signer and maker addresses must be valid evm addresses")
 	}
-	if len(req.LegPositionIDs) < 2 || len(req.LegPositionIDs) > 50 {
+	if len(wireReq.LegPositionIDs) < 2 || len(wireReq.LegPositionIDs) > 50 {
 		return errors.New("combo: leg_position_ids must contain between 2 and 50 legs")
 	}
 	type parsedLeg struct {
 		val *big.Int
 		raw pmtypes.String
 	}
-	legs := make([]parsedLeg, 0, len(req.LegPositionIDs))
-	seenLegs := make(map[string]struct{}, len(req.LegPositionIDs))
-	for _, leg := range req.LegPositionIDs {
+	legs := make([]parsedLeg, 0, len(wireReq.LegPositionIDs))
+	seenLegs := make(map[string]struct{}, len(wireReq.LegPositionIDs))
+	for _, leg := range wireReq.LegPositionIDs {
 		val, err := parseUint256Field("leg_position_id", leg, true)
 		if err != nil {
 			return err
@@ -203,52 +209,55 @@ func (c *BuilderRFQClient) CreateRequest(ctx context.Context, req BuilderRFQCrea
 	for i, l := range legs {
 		sortedLegs[i] = l.raw
 	}
-	req.LegPositionIDs = sortedLegs
+	wireReq.LegPositionIDs = sortedLegs
 
-	if req.Direction != DirectionBuy && req.Direction != DirectionSell {
+	if wireReq.Direction != DirectionBuy && wireReq.Direction != DirectionSell {
 		return errors.New("combo: direction must be BUY or SELL")
 	}
-	if req.Side == "" {
-		req.Side = SideYes
+	if wireReq.Side == "" {
+		wireReq.Side = SideYes
 	}
-	if req.Side != SideYes {
-		return fmt.Errorf("combo: unsupported combo RFQ side %q (must be YES)", req.Side)
+	if wireReq.Side != SideYes {
+		return fmt.Errorf("combo: unsupported combo RFQ side %q (must be YES)", wireReq.Side)
 	}
-	if req.RequestedSize.Unit == "" {
-		if req.Direction == DirectionBuy {
-			req.RequestedSize.Unit = RequestedSizeNotional
+	if wireReq.RequestedSize.Unit == "" {
+		if wireReq.Direction == DirectionBuy {
+			wireReq.RequestedSize.Unit = RequestedSizeNotional
 		} else {
-			req.RequestedSize.Unit = RequestedSizeShares
+			wireReq.RequestedSize.Unit = RequestedSizeShares
 		}
 	}
-	if req.Direction == DirectionBuy && req.RequestedSize.Unit != RequestedSizeNotional {
+	if wireReq.Direction == DirectionBuy && wireReq.RequestedSize.Unit != RequestedSizeNotional {
 		return errors.New("combo: BUY RFQ requests require requested_size.unit=\"notional\"")
 	}
-	if req.Direction == DirectionSell && req.RequestedSize.Unit != RequestedSizeShares {
+	if wireReq.Direction == DirectionSell && wireReq.RequestedSize.Unit != RequestedSizeShares {
 		return errors.New("combo: SELL RFQ requests require requested_size.unit=\"shares\"")
 	}
-	if _, err := parseUint256Field("requested_size.value_e6", req.RequestedSize.ValueE6, true); err != nil {
+	if _, err := parseUint256Field("requested_size.value_e6", wireReq.RequestedSize.ValueE6, true); err != nil {
 		return err
 	}
-	return c.do(ctx, http.MethodPost, "/v1/builder/rfq/requests", req, out)
+	return c.http.PostJSON(ctx, "/v1/builder/rfq/requests", &wireReq, polyhttp.AuthL2, out)
 }
 
 // GetStatus polls a builder RFQ status via GET /v1/builder/rfq/requests/{rfqId}.
 func (c *BuilderRFQClient) GetStatus(ctx context.Context, rfqID RFQID, out *BuilderRFQStatusResponse) error {
 	if out == nil {
-		return errors.New("combo: output is required")
+		return ErrNilOutput
 	}
 	id := strings.TrimSpace(string(rfqID))
 	if id == "" {
 		return errors.New("combo: rfq_id is required")
 	}
-	return c.do(ctx, http.MethodGet, "/v1/builder/rfq/requests/"+url.PathEscape(id), nil, out)
+	return c.http.GetJSON(ctx, "/v1/builder/rfq/requests/"+url.PathEscape(id), nil, polyhttp.AuthL2, out)
 }
 
 // AcceptQuote accepts a builder RFQ quote via POST /v1/builder/rfq/requests/{rfqId}/accept.
-func (c *BuilderRFQClient) AcceptQuote(ctx context.Context, rfqID RFQID, req BuilderRFQAcceptRequest, out *BuilderRFQStatusResponse) error {
+func (c *BuilderRFQClient) AcceptQuote(ctx context.Context, rfqID RFQID, req *BuilderRFQAcceptRequest, out *BuilderRFQStatusResponse) error {
 	if out == nil {
-		return errors.New("combo: output is required")
+		return ErrNilOutput
+	}
+	if req == nil {
+		return errors.New("combo: accept quote request is nil")
 	}
 	id := strings.TrimSpace(string(rfqID))
 	if id == "" {
@@ -260,27 +269,30 @@ func (c *BuilderRFQClient) AcceptQuote(ctx context.Context, rfqID RFQID, req Bui
 	if strings.TrimSpace(req.SignedOrder.Signature) == "" {
 		return errors.New("combo: signed_order.signature is required")
 	}
-	return c.do(ctx, http.MethodPost, "/v1/builder/rfq/requests/"+url.PathEscape(id)+"/accept", req, out)
+	return c.http.PostJSON(ctx, "/v1/builder/rfq/requests/"+url.PathEscape(id)+"/accept", req, polyhttp.AuthL2, out)
 }
 
 // SignTakerOrder constructs and signs the Exchange V3 taker order needed to accept
-// a quote-ready BuilderRFQCreateResponse.
-func (c *BuilderRFQClient) SignTakerOrder(quoteResp *BuilderRFQCreateResponse, opts *SignTakerOrderOptions) (SignedOrder, error) {
+// a quote-ready BuilderRFQCreateResponse, writing the signed order into out.
+func (c *BuilderRFQClient) SignTakerOrder(quoteResp *BuilderRFQCreateResponse, opts *SignTakerOrderOptions, out *SignedOrder) error {
+	if out == nil {
+		return ErrNilOutput
+	}
 	if c.signer == nil {
-		return SignedOrder{}, errors.New("combo: signer is required")
+		return errors.New("combo: signer is required")
 	}
 	if quoteResp == nil || quoteResp.Request == nil || quoteResp.Quote == nil {
-		return SignedOrder{}, errors.New("combo: quote-ready response with request and quote is required")
+		return errors.New("combo: quote-ready response with request and quote is required")
 	}
 	if err := validateOrderIdentity(c.identity, c.signer); err != nil {
-		return SignedOrder{}, err
+		return err
 	}
 	contracts, err := clob.Contracts(c.chainID)
 	if err != nil {
-		return SignedOrder{}, fmt.Errorf("combo: resolve contracts: %w", err)
+		return fmt.Errorf("combo: resolve contracts: %w", err)
 	}
 	if contracts.ComboExchange == (common.Address{}) {
-		return SignedOrder{}, fmt.Errorf("combo: combo exchange is not configured for chain id %d", c.chainID)
+		return fmt.Errorf("combo: combo exchange is not configured for chain id %d", c.chainID)
 	}
 
 	tokenID := quoteResp.Request.YesPositionID
@@ -288,14 +300,14 @@ func (c *BuilderRFQClient) SignTakerOrder(quoteResp *BuilderRFQCreateResponse, o
 		tokenID = quoteResp.Request.NoPositionID
 	}
 	if strings.TrimSpace(string(tokenID)) == "" {
-		return SignedOrder{}, errors.New("combo: position id is missing on quote response")
+		return errors.New("combo: position id is missing on quote response")
 	}
 
 	orderSide := 0
 	if quoteResp.Request.Direction == DirectionSell {
 		orderSide = 1
 	} else if quoteResp.Request.Direction != DirectionBuy {
-		return SignedOrder{}, fmt.Errorf("combo: invalid direction %q", quoteResp.Request.Direction)
+		return fmt.Errorf("combo: invalid direction %q", quoteResp.Request.Direction)
 	}
 
 	builderCode := strings.TrimSpace(quoteResp.BuilderCode)
@@ -303,7 +315,7 @@ func (c *BuilderRFQClient) SignTakerOrder(quoteResp *BuilderRFQCreateResponse, o
 		builderCode = ZeroBytes32
 	}
 	if err := validateBytes32Field("builder", builderCode); err != nil {
-		return SignedOrder{}, err
+		return err
 	}
 
 	metadata := ZeroBytes32
@@ -319,15 +331,15 @@ func (c *BuilderRFQClient) SignTakerOrder(quoteResp *BuilderRFQCreateResponse, o
 		sessionSigner = opts.SessionSigner
 	}
 	if sessionSigner && c.identity.SignatureType != clob.SignatureTypePoly1271 {
-		return SignedOrder{}, errors.New("combo: session signer wrapping requires SignatureTypePoly1271")
+		return errors.New("combo: session signer wrapping requires SignatureTypePoly1271")
 	}
 	if err := validateBytes32Field("metadata", metadata); err != nil {
-		return SignedOrder{}, err
+		return err
 	}
 
 	salt, err := randomSalt()
 	if err != nil {
-		return SignedOrder{}, fmt.Errorf("combo: generate salt: %w", err)
+		return fmt.Errorf("combo: generate salt: %w", err)
 	}
 
 	order := SignedOrder{
@@ -346,18 +358,19 @@ func (c *BuilderRFQClient) SignTakerOrder(quoteResp *BuilderRFQCreateResponse, o
 
 	if c.identity.SignatureType == clob.SignatureTypePoly1271 {
 		order.Signer = c.identity.MakerAddress
-		order.Signature, err = signPoly1271WithSession(c.signer, c.chainID, contracts.ComboExchange, common.HexToAddress(c.identity.MakerAddress), order, sessionSigner)
+		order.Signature, err = signPoly1271WithSession(c.signer, c.chainID, contracts.ComboExchange, common.HexToAddress(c.identity.MakerAddress), &order, sessionSigner)
 	} else {
-		typed := buildTypedData(c.chainID, contracts.ComboExchange, order)
-		order.Signature, err = polyauth.SignTypedData(c.signer, typed)
+		typed := buildTypedData(c.chainID, contracts.ComboExchange, &order)
+		order.Signature, err = polyauth.SignTypedData(c.signer, &typed)
 	}
 	if err != nil {
-		return SignedOrder{}, fmt.Errorf("combo: sign taker order: %w", err)
+		return fmt.Errorf("combo: sign taker order: %w", err)
 	}
-	return order, nil
+	*out = order
+	return nil
 }
 
-func (c *BuilderRFQClient) do(ctx context.Context, method, path string, body any, out any) error {
+func (c *BuilderRFQClient) writeHeaders(_ context.Context, dst http.Header, method, path string, payload []byte, _ polyhttp.AuthLevel, _ *int64) error {
 	if c.credentials == nil {
 		return errors.New("combo: CLOB api credentials are required for builder gateway")
 	}
@@ -369,67 +382,27 @@ func (c *BuilderRFQClient) do(ctx context.Context, method, path string, body any
 		return errors.New("combo: authenticated address must be a valid evm address")
 	}
 
-	var payload []byte
-	if body != nil {
-		var err error
-		payload, err = json.Marshal(body)
-		if err != nil {
-			return fmt.Errorf("combo: marshal builder rfq request: %w", err)
-		}
-	}
-	var reader io.Reader
-	if len(payload) > 0 {
-		reader = bytes.NewReader(payload)
-	}
-	req, err := http.NewRequestWithContext(ctx, method, c.host+path, reader)
-	if err != nil {
-		return fmt.Errorf("combo: create builder rfq request: %w", err)
-	}
-	req.Header.Set("Accept", "application/json")
-	req.Header.Set("User-Agent", c.userAgent)
-	if len(payload) > 0 {
-		req.Header.Set("Content-Type", "application/json")
-	}
-
 	ts := time.Now().Unix()
+	tsStr := strconv.FormatInt(ts, 10)
 	if requiresBuilderHeaders {
 		builderSig, err := polyauth.HMACSignature(c.builder.Secret, ts, method, path, payload)
 		if err != nil {
 			return fmt.Errorf("combo: sign builder gateway headers: %w", err)
 		}
-		req.Header.Set("POLY_BUILDER_API_KEY", c.builder.APIKey)
-		req.Header.Set("POLY_BUILDER_TIMESTAMP", strconv.FormatInt(ts, 10))
-		req.Header.Set("POLY_BUILDER_PASSPHRASE", c.builder.Passphrase)
-		req.Header.Set("POLY_BUILDER_SIGNATURE", builderSig)
+		dst.Set("POLY_BUILDER_API_KEY", c.builder.APIKey)
+		dst.Set("POLY_BUILDER_TIMESTAMP", tsStr)
+		dst.Set("POLY_BUILDER_PASSPHRASE", c.builder.Passphrase)
+		dst.Set("POLY_BUILDER_SIGNATURE", builderSig)
 	}
 
 	l2Sig, err := clob.BuildHMACSignature(c.credentials.Secret, ts, method, path, payload)
 	if err != nil {
 		return fmt.Errorf("combo: sign L2 headers: %w", err)
 	}
-	req.Header.Set("POLY_ADDRESS", c.authAddress)
-	req.Header.Set("POLY_API_KEY", c.credentials.Key)
-	req.Header.Set("POLY_PASSPHRASE", c.credentials.Passphrase)
-	req.Header.Set("POLY_TIMESTAMP", strconv.FormatInt(ts, 10))
-	req.Header.Set("POLY_SIGNATURE", l2Sig)
-
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return fmt.Errorf("combo: perform builder rfq request: %w", err)
-	}
-	defer resp.Body.Close()
-	data, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return fmt.Errorf("combo: read builder rfq response: %w", err)
-	}
-	if resp.StatusCode >= http.StatusBadRequest {
-		return polyhttp.NewAPIError(resp, data, payload)
-	}
-	if out == nil || len(bytes.TrimSpace(data)) == 0 {
-		return nil
-	}
-	if err := json.Unmarshal(data, out); err != nil {
-		return fmt.Errorf("combo: decode builder rfq response: %w", err)
-	}
+	dst.Set("POLY_ADDRESS", c.authAddress)
+	dst.Set("POLY_API_KEY", c.credentials.Key)
+	dst.Set("POLY_PASSPHRASE", c.credentials.Passphrase)
+	dst.Set("POLY_TIMESTAMP", tsStr)
+	dst.Set("POLY_SIGNATURE", l2Sig)
 	return nil
 }

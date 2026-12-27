@@ -8,10 +8,8 @@ import (
 	"strings"
 
 	"github.com/ethereum/go-ethereum"
-	"github.com/ethereum/go-ethereum/accounts/abi"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/crypto"
-	"github.com/ethereum/go-ethereum/ethclient"
 	"github.com/ethereum/go-ethereum/rpc"
 )
 
@@ -133,7 +131,7 @@ func (c *Client) ResolveDepositWalletAddress(ctx context.Context, owner common.A
 		return common.Address{}, fmt.Errorf("polymarket: deposit wallet factory is not configured for chain %d", c.auth.ChainID)
 	}
 
-	beacon, err := fetchDepositWalletFactoryBeacon(ctx, c.rpcURL, contracts.DepositWalletFactory)
+	beacon, err := c.fetchDepositWalletFactoryBeacon(ctx, contracts.DepositWalletFactory)
 	if err != nil {
 		return common.Address{}, err
 	}
@@ -146,12 +144,11 @@ func (c *Client) ResolveDepositWalletAddress(ctx context.Context, owner common.A
 	return deriveDepositWalletAddress(owner, contracts.DepositWalletFactory, contracts.DepositWalletImplementation)
 }
 
-func fetchDepositWalletFactoryBeacon(ctx context.Context, rpcURL string, factory common.Address) (common.Address, error) {
-	ec, err := ethclient.DialContext(ctx, rpcURL)
+func (c *Client) fetchDepositWalletFactoryBeacon(ctx context.Context, factory common.Address) (common.Address, error) {
+	ec, err := c.dialRPC(ctx)
 	if err != nil {
-		return common.Address{}, fmt.Errorf("polymarket: dial rpc: %w", err)
+		return common.Address{}, err
 	}
-	defer ec.Close()
 
 	data, err := ec.CallContract(ctx, ethereum.CallMsg{
 		To:   &factory,
@@ -184,10 +181,10 @@ func isJSONRPCContractRevert(err error) bool {
 	return strings.Contains(msg, "execution reverted")
 }
 
+var depositWalletCreate2ABIArgs = mustABIArgs("address", "bytes32")
+
 func encodeDepositWalletArgs(owner, factory common.Address) ([]byte, error) {
-	addressT, _ := abi.NewType("address", "", nil)
-	bytes32T, _ := abi.NewType("bytes32", "", nil)
-	args := abi.Arguments{{Type: addressT}, {Type: bytes32T}}
+	args := depositWalletCreate2ABIArgs
 
 	var walletID [32]byte
 	copy(walletID[12:], owner.Bytes())

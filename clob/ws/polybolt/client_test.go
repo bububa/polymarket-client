@@ -31,9 +31,9 @@ func TestValidateSubscriptionRules(t *testing.T) {
 		EsportsSeriesSubscription("42", ProviderGrid),
 		EsportsSeriesSubscription("42"),
 	}
-	for _, sub := range valid {
-		if err := ValidateSubscription(sub); err != nil {
-			t.Fatalf("expected valid subscription %+v, got %v", sub, err)
+	for i := range valid {
+		if err := ValidateSubscription(&valid[i]); err != nil {
+			t.Fatalf("expected valid subscription %+v, got %v", valid[i], err)
 		}
 	}
 
@@ -49,9 +49,9 @@ func TestValidateSubscriptionRules(t *testing.T) {
 		{Channel: ChannelPricePolymarket, Filter: Filter{AssetID: "abc"}},
 		{Channel: ChannelEsportsSeries, Filter: Filter{EventID: "012"}},
 	}
-	for _, sub := range invalid {
-		if err := ValidateSubscription(sub); err == nil {
-			t.Fatalf("expected error for invalid subscription %+v", sub)
+	for i := range invalid {
+		if err := ValidateSubscription(&invalid[i]); err == nil {
+			t.Fatalf("expected error for invalid subscription %+v", invalid[i])
 		}
 	}
 }
@@ -152,8 +152,8 @@ func TestAuthSubscribeSnapshotAndLiveUpdates(t *testing.T) {
 	if !env1.Snapshot || env1.Seq != 1 || env1.Channel != ChannelPriceEquity {
 		t.Fatalf("env1 = %+v", env1)
 	}
-	snap, err := env1.DecodeEquitySnapshot()
-	if err != nil {
+	var snap EquitySnapshot
+	if err := env1.DecodeEquitySnapshot(&snap); err != nil {
 		t.Fatal(err)
 	}
 	if snap.Symbol != "aapl" || snap.MarketStatus != MarketStatusOpen || len(snap.Data) != 1 || snap.Data[0].FullAccuracyValue != "262.71" {
@@ -161,8 +161,8 @@ func TestAuthSubscribeSnapshotAndLiveUpdates(t *testing.T) {
 	}
 
 	env2 := <-client.Events()
-	pt, err := env2.DecodeEquityPoint()
-	if err != nil {
+	var pt EquityPoint
+	if err := env2.DecodeEquityPoint(&pt); err != nil {
 		t.Fatal(err)
 	}
 	if pt.MarketStatus != MarketStatusClosed || pt.IsCarriedForward == nil || !*pt.IsCarriedForward || pt.ReceivedAt == nil || *pt.ReceivedAt != 1792526401200 {
@@ -377,17 +377,34 @@ func TestPolyBoltRemediationHardening(t *testing.T) {
 		Channel: ChannelPriceCrypto,
 		Payload: json.RawMessage(`{"symbol":"btcusd","value":"95000.25","full_accuracy_value":"95000.25","timestamp":1765000000000,"source":"chainlink","received_at":1765000000100,"is_carried_forward":true}`),
 	}
-	cp, err := env.DecodeCryptoPoint()
+	var cp CryptoPoint
+	err := env.DecodeCryptoPoint(&cp)
 	if err != nil || cp.Value != 95000.25 || cp.ReceivedAt == nil || *cp.ReceivedAt != 1765000000100 || cp.IsCarriedForward == nil || !*cp.IsCarriedForward {
 		t.Fatalf("DecodeCryptoPoint = %+v, err=%v", cp, err)
 	}
+	if err := env.DecodeCryptoPoint(nil); !errors.Is(err, ErrNilOutput) {
+		t.Fatalf("DecodeCryptoPoint(nil) = %v, want ErrNilOutput", err)
+	}
+
+	// Empty cold-token / null payloads return ErrEmptyPayload.
+	var bba BestBidAsk
+	if err := (&Envelope{Payload: json.RawMessage(`[]`)}).DecodeBestBidAsk(&bba); !errors.Is(err, ErrEmptyPayload) {
+		t.Fatalf("DecodeBestBidAsk([]) = %v, want ErrEmptyPayload", err)
+	}
+	var esp EsportsSeriesDoc
+	if err := (&Envelope{Payload: json.RawMessage(`null`)}).DecodeEsportsSeries(&esp); !errors.Is(err, ErrEmptyPayload) {
+		t.Fatalf("DecodeEsportsSeries(null) = %v, want ErrEmptyPayload", err)
+	}
 
 	// Normalized subscriptionKey deduplicates leading zeros and equity casing.
-	if subscriptionKey(PolymarketPriceSubscription("000123")) != subscriptionKey(PolymarketPriceSubscription("123")) {
+	s1 := PolymarketPriceSubscription("000123")
+	s2 := PolymarketPriceSubscription("123")
+	if subscriptionKey(&s1) != subscriptionKey(&s2) {
 		t.Fatal("expected normalized asset_id subscriptionKey to match")
 	}
-	if subscriptionKey(Subscription{Channel: ChannelPriceEquity, Filter: Filter{Symbol: "AAPL", Provider: ProviderPyth}}) !=
-		subscriptionKey(EquityPriceSubscription("aapl", ProviderPyth)) {
+	eq1 := Subscription{Channel: ChannelPriceEquity, Filter: Filter{Symbol: "AAPL", Provider: ProviderPyth}}
+	eq2 := EquityPriceSubscription("aapl", ProviderPyth)
+	if subscriptionKey(&eq1) != subscriptionKey(&eq2) {
 		t.Fatal("expected normalized equity symbol subscriptionKey to match")
 	}
 

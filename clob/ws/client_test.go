@@ -2269,3 +2269,74 @@ func TestConnectSportsDoesNotSendClientTextPing(t *testing.T) {
 	case <-time.After(150 * time.Millisecond):
 	}
 }
+
+func sameStrings(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	seen := make(map[string]int, len(a))
+	for _, value := range a {
+		seen[value]++
+	}
+	for _, value := range b {
+		if seen[value] == 0 {
+			return false
+		}
+		seen[value]--
+	}
+	return true
+}
+
+func TestPerConnectionWatchdogsCleanupOnDisconnectAndClose(t *testing.T) {
+	var connNum atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.CloseNow()
+		if connNum.Add(1) == 1 {
+			// Drop first connection immediately to verify old 23h lifetimeWatchdog exits on disconnect.
+			_ = conn.Close(websocket.StatusInternalError, "drop")
+			return
+		}
+		_, _, _ = conn.Read(r.Context())
+	}))
+	defer server.Close()
+
+	reconnected := make(chan struct{}, 1)
+	client := New(
+		WithHost("ws"+strings.TrimPrefix(server.URL, "http")),
+		WithHeartbeatInterval(50*time.Millisecond),
+		WithStaleTimeout(time.Hour),
+		WithMaxConnectionLifetime(23*time.Hour),
+		WithOnReconnected(func() {
+			select {
+			case reconnected <- struct{}{}:
+			default:
+			}
+		}),
+	)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := client.ConnectMarket(ctx); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-reconnected:
+	case <-ctx.Done():
+		t.Fatal("timed out waiting for reconnect")
+	}
+
+	// Close must cancel all per-connection workers (including 23h lifetimeWatchdog) and return promptly.
+	done := make(chan struct{})
+	go func() {
+		_ = client.Close()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Close() blocked waiting for per-connection goroutines")
+	}
+}

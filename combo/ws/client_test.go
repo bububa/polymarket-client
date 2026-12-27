@@ -62,12 +62,12 @@ func TestSessionQuoteAndAck(t *testing.T) {
 	defer session.Close()
 	select {
 	case raw := <-session.Events():
-		event, ok := raw.(QuoteRequestEvent)
+		event, ok := raw.(*QuoteRequestEvent)
 		if !ok {
 			t.Fatalf("event = %T", raw)
 		}
-		ref, err := session.Quote(context.Background(), event, QuoteOptions{Price: "0.45"})
-		if err != nil {
+		var ref QuoteReference
+		if err := session.Quote(context.Background(), event, &QuoteOptions{Price: "0.45"}, &ref); err != nil {
 			t.Fatal(err)
 		}
 		if ref.QuoteID != "q1" {
@@ -95,36 +95,36 @@ func TestSessionOperationsRejectMissingIDsBeforeRegisteringPending(t *testing.T)
 		{
 			name: "quote missing rfq id",
 			call: func() error {
-				_, err := session.Quote(context.Background(), QuoteRequestEvent{}, QuoteOptions{})
-				return err
+				var out QuoteReference
+				return session.Quote(context.Background(), &QuoteRequestEvent{}, &QuoteOptions{}, &out)
 			},
 		},
 		{
 			name: "cancel missing rfq id",
 			call: func() error {
-				_, err := session.CancelQuote(context.Background(), QuoteReference{QuoteID: "q1"})
-				return err
+				var out CancelQuoteAck
+				return session.CancelQuote(context.Background(), &QuoteReference{QuoteID: "q1"}, &out)
 			},
 		},
 		{
 			name: "cancel missing quote id",
 			call: func() error {
-				_, err := session.CancelQuote(context.Background(), QuoteReference{RFQID: "r1"})
-				return err
+				var out CancelQuoteAck
+				return session.CancelQuote(context.Background(), &QuoteReference{RFQID: "r1"}, &out)
 			},
 		},
 		{
 			name: "confirmation missing rfq id",
 			call: func() error {
-				_, err := session.RespondConfirmation(context.Background(), "", "q1", combo.ConfirmationConfirm)
-				return err
+				var out ConfirmationAck
+				return session.RespondConfirmation(context.Background(), "", "q1", combo.ConfirmationConfirm, &out)
 			},
 		},
 		{
 			name: "confirmation missing quote id",
 			call: func() error {
-				_, err := session.RespondConfirmation(context.Background(), "r1", "", combo.ConfirmationConfirm)
-				return err
+				var out ConfirmationAck
+				return session.RespondConfirmation(context.Background(), "r1", "", combo.ConfirmationConfirm, &out)
 			},
 		},
 	}
@@ -302,8 +302,8 @@ func TestSessionCloseRejectsPendingAndClosesOutputs(t *testing.T) {
 	for i, wait := range waits {
 		select {
 		case result := <-wait:
-			if result.err == nil || !strings.Contains(result.err.Error(), "session closed") {
-				t.Fatalf("pending %d error = %v", i, result.err)
+			if !errors.Is(result.err, ErrSessionClosed) {
+				t.Fatalf("pending %d error = %v, want ErrSessionClosed", i, result.err)
 			}
 		default:
 			t.Fatalf("pending %d was not rejected", i)
@@ -476,5 +476,14 @@ func TestUnmatchedCorrelatedRFQErrorReportsToErrorsChannel(t *testing.T) {
 		}
 	default:
 		t.Fatal("expected unmatched correlated RFQ_ERROR to be forwarded to Errors()")
+	}
+	if err := session.Quote(context.Background(), &QuoteRequestEvent{}, &QuoteOptions{}, nil); !errors.Is(err, ErrNilOutput) {
+		t.Fatalf("Quote(nil out) = %v, want ErrNilOutput", err)
+	}
+	if err := session.CancelQuote(context.Background(), &QuoteReference{RFQID: "r1", QuoteID: "q1"}, nil); !errors.Is(err, ErrNilOutput) {
+		t.Fatalf("CancelQuote(nil out) = %v, want ErrNilOutput", err)
+	}
+	if err := session.RespondConfirmation(context.Background(), "r1", "q1", combo.ConfirmationConfirm, nil); !errors.Is(err, ErrNilOutput) {
+		t.Fatalf("RespondConfirmation(nil out) = %v, want ErrNilOutput", err)
 	}
 }

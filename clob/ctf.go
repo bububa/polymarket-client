@@ -46,7 +46,7 @@ func (c *Client) BuildSplitPositionTx(req *SplitPositionRequest, out *CTFTransac
 	if err != nil {
 		return fmt.Errorf("ctf: pack splitPosition: %w", err)
 	}
-	to, err := c.contractAddress(func(cc ContractConfig) common.Address {
+	to, err := c.contractAddress(func(cc *ContractConfig) common.Address {
 		if req.NegRisk {
 			return cc.NegRiskCTFCollateralAdapter
 		}
@@ -87,7 +87,7 @@ func (c *Client) BuildMergePositionsTx(req *MergePositionsRequest, out *CTFTrans
 	if err != nil {
 		return fmt.Errorf("ctf: pack mergePositions: %w", err)
 	}
-	to, err := c.contractAddress(func(cc ContractConfig) common.Address {
+	to, err := c.contractAddress(func(cc *ContractConfig) common.Address {
 		if req.NegRisk {
 			return cc.NegRiskCTFCollateralAdapter
 		}
@@ -125,7 +125,7 @@ func (c *Client) BuildRedeemPositionsTx(req *RedeemPositionsRequest, out *CTFTra
 	if err != nil {
 		return fmt.Errorf("ctf: pack redeemPositions: %w", err)
 	}
-	to, err := c.contractAddress(func(cc ContractConfig) common.Address { return cc.CTFCollateralAdapter })
+	to, err := c.contractAddress(func(cc *ContractConfig) common.Address { return cc.CTFCollateralAdapter })
 	if err != nil {
 		return err
 	}
@@ -192,7 +192,7 @@ func (c *Client) BuildConvertPositionsTx(req *ConvertPositionsRequest, out *CTFT
 	if err != nil {
 		return fmt.Errorf("ctf: pack neg-risk convertPositions: %w", err)
 	}
-	to, err := c.contractAddress(func(cc ContractConfig) common.Address { return cc.NegRiskCTFCollateralAdapter })
+	to, err := c.contractAddress(func(cc *ContractConfig) common.Address { return cc.NegRiskCTFCollateralAdapter })
 	if err != nil {
 		return err
 	}
@@ -433,8 +433,8 @@ func PositionID(collateralToken common.Address, collectionID common.Hash) *big.I
 	return new(big.Int).SetBytes(h.Bytes())
 }
 
-func (c *Client) contractAddress(field func(ContractConfig) common.Address) (common.Address, error) {
-	config, err := Contracts(c.auth.ChainID)
+func (c *Client) contractAddress(field func(*ContractConfig) common.Address) (common.Address, error) {
+	config, err := contractsReadOnly(c.auth.ChainID)
 	if err != nil {
 		return common.Address{}, err
 	}
@@ -451,14 +451,10 @@ func (c *Client) sendCTFTxAndWait(ctx context.Context, txRequest *CTFTransaction
 	if c.auth.Signer == nil {
 		return errors.New("ctf: signer is required")
 	}
-	if c.rpcURL == "" {
-		return errors.New("ctf: rpc url is required")
-	}
-	ec, err := ethclient.DialContext(ctx, c.rpcURL)
+	ec, err := c.dialRPC(ctx)
 	if err != nil {
-		return fmt.Errorf("ctf: dial rpc: %w", err)
+		return fmt.Errorf("ctf: %w", err)
 	}
-	defer ec.Close()
 
 	key := c.auth.Signer.PrivateKey()
 	from := crypto.PubkeyToAddress(key.PublicKey)

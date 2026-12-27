@@ -80,7 +80,7 @@ func TestCollateralReturnClientPlanAndSubmit(t *testing.T) {
 	}
 
 	var submitResp relayer.SubmitTransactionResponse
-	err := client.Submit(context.Background(), CollateralReturnSubmitRequest{
+	err := client.Submit(context.Background(), &CollateralReturnSubmitRequest{
 		PlanHash: plan.PlanHash,
 		Envelope: relayer.SubmitTransactionRequest{
 			Type: relayer.NonceTypeWallet,
@@ -107,7 +107,7 @@ func TestCollateralReturnClientPlanAndSubmit(t *testing.T) {
 	if err := unauthClient.Plan(context.Background(), walletAddr, &unauthPlan); err != nil {
 		t.Fatalf("unauthenticated Plan failed: %v", err)
 	}
-	if err := unauthClient.Submit(context.Background(), CollateralReturnSubmitRequest{
+	if err := unauthClient.Submit(context.Background(), &CollateralReturnSubmitRequest{
 		PlanHash: "0xabc123",
 		Envelope: relayer.SubmitTransactionRequest{Type: relayer.NonceTypeWallet},
 	}, &submitResp); err == nil {
@@ -214,7 +214,7 @@ func TestCollateralReturnDirectionalPlanSplitAndSubmit(t *testing.T) {
 
 	// 2. PlanDirectionalSplit with ConditionID -> bytes32 event_id & normalized max_pusd_input
 	var splitPlan DirectionalPlanResponse
-	if err := client.PlanDirectionalSplit(context.Background(), DirectionalSplitPlanRequest{
+	if err := client.PlanDirectionalSplit(context.Background(), &DirectionalSplitPlanRequest{
 		Wallet:      walletAddr,
 		MaxSpend:    "2.500",
 		ConditionID: condHex,
@@ -233,7 +233,7 @@ func TestCollateralReturnDirectionalPlanSplitAndSubmit(t *testing.T) {
 
 	// 3. SubmitDirectional -> POST /v1/positions/plan/submit
 	var submitResp relayer.SubmitTransactionResponse
-	err := client.SubmitDirectional(context.Background(), DirectionalPlanSubmitRequest{
+	err := client.SubmitDirectional(context.Background(), &DirectionalPlanSubmitRequest{
 		PlanHash: splitPlan.PlanHash,
 		Scope:    splitPlan.Scope,
 		Envelope: relayer.SubmitTransactionRequest{Type: relayer.NonceTypeWallet, From: walletAddr},
@@ -247,14 +247,14 @@ func TestCollateralReturnDirectionalPlanSplitAndSubmit(t *testing.T) {
 
 	// 4. Validation errors on MaxSpend & Scope
 	for _, badSpend := range []string{"", "0", "0.0000001", "1000000000.000001", "-1", "1e2", "abc"} {
-		if err := client.PlanDirectionalSplit(context.Background(), DirectionalSplitPlanRequest{
+		if err := client.PlanDirectionalSplit(context.Background(), &DirectionalSplitPlanRequest{
 			Wallet:   walletAddr,
 			MaxSpend: badSpend,
 		}, &splitPlan); err == nil {
 			t.Fatalf("expected error for invalid MaxSpend %q", badSpend)
 		}
 	}
-	if err := client.SubmitDirectional(context.Background(), DirectionalPlanSubmitRequest{
+	if err := client.SubmitDirectional(context.Background(), &DirectionalPlanSubmitRequest{
 		PlanHash: "0x1",
 		Scope:    CollateralReturnScope("invalid"),
 		Envelope: relayer.SubmitTransactionRequest{Type: relayer.NonceTypeWallet},

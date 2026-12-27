@@ -47,11 +47,11 @@ for {
 
 ## URL Query Parameters
 
-Request structs use `url` tags for automatic query parameter encoding:
+Filter and request parameter structs are passed by pointer (`*TradeParams`, `*PositionParams`, `*MarketFilterParams`, etc.) and encoded with typed `toQuery()` / `appendQuery()` / `values()` helpers (no runtime reflection):
 
 ```go
-type TradeParams struct {
-    Market string `url:"market,omitempty"`
-    Before int64  `url:"before,omitempty"`
-}
+trades, err := client.GetTrades(ctx, &clob.TradeParams{
+    Market: "0xconditionID",
+    Before: 1760000000,
+})
 ```

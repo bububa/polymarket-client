@@ -14,9 +14,18 @@ import (
 
 const MaxTierAddresses = 100
 
-var errMissingIdentifier = errors.New("polymarket: missing identifier on output value")
+var (
+	// ErrNilOutput is returned when a caller passes a nil output pointer.
+	ErrNilOutput = errors.New("gamma: output pointer is nil")
+	// ErrMissingIdentifier is returned when a required ID, slug, or address is missing.
+	ErrMissingIdentifier = errors.New("gamma: missing identifier")
+)
 
 const DefaultHost = "https://gamma-api.polymarket.com"
+
+type tierAddressesRequest struct {
+	Addresses []string `json:"addresses"`
+}
 
 type Client struct {
 	host string
@@ -32,8 +41,9 @@ type Config struct {
 
 // New creates a Gamma API client.
 func New(config Config) *Client {
-	if config.Host == "" {
-		config.Host = DefaultHost
+	host := strings.TrimSpace(config.Host)
+	if host == "" {
+		host = DefaultHost
 	}
 	if config.HTTPClient == nil {
 		config.HTTPClient = polyhttp.NewDefaultHTTPClient()
@@ -42,8 +52,8 @@ func New(config Config) *Client {
 		config.UserAgent = "polymarket-client-go/gamma"
 	}
 	return &Client{
-		host: config.Host,
-		http: &polyhttp.Client{BaseURL: config.Host, HTTPClient: config.HTTPClient, UserAgent: config.UserAgent},
+		host: host,
+		http: &polyhttp.Client{BaseURL: host, HTTPClient: config.HTTPClient, UserAgent: config.UserAgent},
 	}
 }
 
@@ -58,12 +68,15 @@ func (c *Client) GetStatus(ctx context.Context) (string, error) {
 
 // GetMarket writes a market into out using out.ID, or out.Slug when ID is empty.
 func (c *Client) GetMarket(ctx context.Context, out *Market, opts ...MarketGetOptions) error {
-	if out == nil || out.ID < 0 {
-		return errMissingIdentifier
+	if out == nil {
+		return ErrNilOutput
+	}
+	if out.ID < 0 {
+		return ErrMissingIdentifier
 	}
 	var q url.Values
 	if len(opts) > 0 {
-		q = filterValues(opts[0])
+		q = filterValues(&opts[0])
 	}
 	if out.ID > 0 {
 		return c.http.GetJSON(ctx, "/markets/"+strconv.Itoa(int(out.ID)), q, polyhttp.AuthNone, out)
@@ -71,45 +84,58 @@ func (c *Client) GetMarket(ctx context.Context, out *Market, opts ...MarketGetOp
 	if strings.TrimSpace(out.Slug) != "" {
 		return c.GetMarketBySlug(ctx, out, opts...)
 	}
-	return errMissingIdentifier
+	return ErrMissingIdentifier
 }
 
 // GetMarketBySlug writes a market by out.Slug into out.
 func (c *Client) GetMarketBySlug(ctx context.Context, out *Market, opts ...MarketGetOptions) error {
 	if out == nil {
-		return errMissingIdentifier
+		return ErrNilOutput
 	}
 	slug := strings.TrimSpace(out.Slug)
 	if slug == "" {
-		return errMissingIdentifier
+		return ErrMissingIdentifier
 	}
 	var q url.Values
 	if len(opts) > 0 {
-		q = filterValues(opts[0])
+		q = filterValues(&opts[0])
 	}
 	return c.http.GetJSON(ctx, "/markets/slug/"+url.PathEscape(slug), q, polyhttp.AuthNone, out)
 }
 
 // GetMarkets returns markets matching params.
-func (c *Client) GetMarkets(ctx context.Context, params MarketFilterParams) ([]Market, error) {
+func (c *Client) GetMarkets(ctx context.Context, params *MarketFilterParams) ([]Market, error) {
+	var q url.Values
+	if params != nil {
+		q = filterValues(params)
+	}
 	var out []Market
-	return out, c.http.GetJSON(ctx, "/markets", filterValues(params), polyhttp.AuthNone, &out)
+	return out, c.http.GetJSON(ctx, "/markets", q, polyhttp.AuthNone, &out)
 }
 
-// ListMarketsKeyset returns markets using cursor-based keyset pagination.
-func (c *Client) ListMarketsKeyset(ctx context.Context, params MarketKeysetParams) (MarketKeysetPage, error) {
-	var out MarketKeysetPage
-	return out, c.http.GetJSON(ctx, "/markets/keyset", filterValues(params), polyhttp.AuthNone, &out)
+// ListMarketsKeyset writes markets using cursor-based keyset pagination into out.
+func (c *Client) ListMarketsKeyset(ctx context.Context, params *MarketKeysetParams, out *MarketKeysetPage) error {
+	if out == nil {
+		return ErrNilOutput
+	}
+	var q url.Values
+	if params != nil {
+		q = filterValues(params)
+	}
+	return c.http.GetJSON(ctx, "/markets/keyset", q, polyhttp.AuthNone, out)
 }
 
 // GetEvent writes an event into out using out.ID, or out.Slug when ID is empty.
 func (c *Client) GetEvent(ctx context.Context, out *Event, opts ...EventGetOptions) error {
-	if out == nil || out.ID < 0 {
-		return errMissingIdentifier
+	if out == nil {
+		return ErrNilOutput
+	}
+	if out.ID < 0 {
+		return ErrMissingIdentifier
 	}
 	var q url.Values
 	if len(opts) > 0 {
-		q = filterValues(opts[0])
+		q = filterValues(&opts[0])
 	}
 	if out.ID > 0 {
 		return c.http.GetJSON(ctx, "/events/"+strconv.Itoa(int(out.ID)), q, polyhttp.AuthNone, out)
@@ -117,50 +143,64 @@ func (c *Client) GetEvent(ctx context.Context, out *Event, opts ...EventGetOptio
 	if strings.TrimSpace(out.Slug) != "" {
 		return c.GetEventBySlug(ctx, out, opts...)
 	}
-	return errMissingIdentifier
+	return ErrMissingIdentifier
 }
 
 // GetEventBySlug writes an event by out.Slug into out.
 func (c *Client) GetEventBySlug(ctx context.Context, out *Event, opts ...EventGetOptions) error {
 	if out == nil {
-		return errMissingIdentifier
+		return ErrNilOutput
 	}
 	slug := strings.TrimSpace(out.Slug)
 	if slug == "" {
-		return errMissingIdentifier
+		return ErrMissingIdentifier
 	}
 	var q url.Values
 	if len(opts) > 0 {
-		q = filterValues(opts[0])
+		q = filterValues(&opts[0])
 	}
 	return c.http.GetJSON(ctx, "/events/slug/"+url.PathEscape(slug), q, polyhttp.AuthNone, out)
 }
 
 // GetEvents returns events matching params.
-func (c *Client) GetEvents(ctx context.Context, params EventFilterParams) ([]Event, error) {
+func (c *Client) GetEvents(ctx context.Context, params *EventFilterParams) ([]Event, error) {
+	var q url.Values
+	if params != nil {
+		q = filterValues(params)
+	}
 	var out []Event
-	return out, c.http.GetJSON(ctx, "/events", filterValues(params), polyhttp.AuthNone, &out)
+	return out, c.http.GetJSON(ctx, "/events", q, polyhttp.AuthNone, &out)
 }
 
-// ListEventsKeyset returns events using cursor-based keyset pagination.
-func (c *Client) ListEventsKeyset(ctx context.Context, params EventKeysetParams) (EventKeysetPage, error) {
-	var out EventKeysetPage
-	return out, c.http.GetJSON(ctx, "/events/keyset", filterValues(params), polyhttp.AuthNone, &out)
+// ListEventsKeyset writes events using cursor-based keyset pagination into out.
+func (c *Client) ListEventsKeyset(ctx context.Context, params *EventKeysetParams, out *EventKeysetPage) error {
+	if out == nil {
+		return ErrNilOutput
+	}
+	var q url.Values
+	if params != nil {
+		q = filterValues(params)
+	}
+	return c.http.GetJSON(ctx, "/events/keyset", q, polyhttp.AuthNone, out)
 }
 
 // GetMarketTags returns tags attached to a market via GET /markets/{id}/tags.
 func (c *Client) GetMarketTags(ctx context.Context, marketID int) ([]Tag, error) {
 	if marketID <= 0 {
-		return nil, errMissingIdentifier
+		return nil, ErrMissingIdentifier
 	}
 	var out []Tag
 	return out, c.http.GetJSON(ctx, "/markets/"+strconv.Itoa(marketID)+"/tags", nil, polyhttp.AuthNone, &out)
 }
 
 // ListMarketClarifications lists published market clarifications via GET /market-clarifications.
-func (c *Client) ListMarketClarifications(ctx context.Context, params MarketClarificationParams) ([]MarketClarification, error) {
+func (c *Client) ListMarketClarifications(ctx context.Context, params *MarketClarificationParams) ([]MarketClarification, error) {
+	var q url.Values
+	if params != nil {
+		q = filterValues(params)
+	}
 	var out []MarketClarification
-	return out, c.http.GetJSON(ctx, "/market-clarifications", filterValues(params), polyhttp.AuthNone, &out)
+	return out, c.http.GetJSON(ctx, "/market-clarifications", q, polyhttp.AuthNone, &out)
 }
 
 // GetTakerTiers returns taker rebate tiers and 30-day weighted volume for up to 100 addresses via POST /tiers.
@@ -172,9 +212,9 @@ func (c *Client) GetTakerTiers(ctx context.Context, addresses []string, out *Tak
 		return fmt.Errorf("gamma: POST /tiers supports at most %d addresses, got %d", MaxTierAddresses, len(addresses))
 	}
 	if out == nil {
-		return errors.New("gamma: taker tiers output is nil")
+		return ErrNilOutput
 	}
-	return c.http.PostJSON(ctx, "/tiers", map[string][]string{"addresses": addresses}, polyhttp.AuthNone, out)
+	return c.http.PostJSON(ctx, "/tiers", tierAddressesRequest{Addresses: addresses}, polyhttp.AuthNone, out)
 }
 
 // GetMakerTiers returns maker rebate tiers, rebate bps, and 30-day weighted volume for up to 100 addresses
@@ -187,39 +227,51 @@ func (c *Client) GetMakerTiers(ctx context.Context, addresses []string, out *Mak
 		return fmt.Errorf("gamma: POST /v1/maker-tier/tiers supports at most %d addresses, got %d", MaxTierAddresses, len(addresses))
 	}
 	if out == nil {
-		return errors.New("gamma: maker tiers output is nil")
+		return ErrNilOutput
 	}
-	return c.http.PostJSON(ctx, "/v1/maker-tier/tiers", map[string][]string{"addresses": addresses}, polyhttp.AuthNone, out)
+	return c.http.PostJSON(ctx, "/v1/maker-tier/tiers", tierAddressesRequest{Addresses: addresses}, polyhttp.AuthNone, out)
 }
 
 // Search writes market, event, tag, and public-profile matches into out via GET /public-search.
-func (c *Client) Search(ctx context.Context, params SearchParams, out *SearchResults) error {
-	params.Q = strings.TrimSpace(params.Q)
-	if params.Q == "" {
+func (c *Client) Search(ctx context.Context, params *SearchParams, out *SearchResults) error {
+	if params == nil {
+		return errors.New("gamma: search query q is required")
+	}
+	if out == nil {
+		return ErrNilOutput
+	}
+	if strings.TrimSpace(params.Q) == "" {
 		return errors.New("gamma: search query q is required")
 	}
 	return c.http.GetJSON(ctx, "/public-search", filterValues(params), polyhttp.AuthNone, out)
 }
 
 // PublicSearch writes market, event, tag, and public-profile matches into out via GET /public-search.
-func (c *Client) PublicSearch(ctx context.Context, params SearchParams, out *SearchResults) error {
+func (c *Client) PublicSearch(ctx context.Context, params *SearchParams, out *SearchResults) error {
 	return c.Search(ctx, params, out)
 }
 
 // ListSeries returns series matching params.
-func (c *Client) ListSeries(ctx context.Context, params SeriesFilterParams) ([]Series, error) {
+func (c *Client) ListSeries(ctx context.Context, params *SeriesFilterParams) ([]Series, error) {
+	var q url.Values
+	if params != nil {
+		q = filterValues(params)
+	}
 	var out []Series
-	return out, c.http.GetJSON(ctx, "/series", filterValues(params), polyhttp.AuthNone, &out)
+	return out, c.http.GetJSON(ctx, "/series", q, polyhttp.AuthNone, &out)
 }
 
 // GetSeries writes a series by out.ID into out.
 func (c *Client) GetSeries(ctx context.Context, out *Series, opts ...SeriesGetOptions) error {
-	if out == nil || out.ID <= 0 {
-		return errMissingIdentifier
+	if out == nil {
+		return ErrNilOutput
+	}
+	if out.ID <= 0 {
+		return ErrMissingIdentifier
 	}
 	var q url.Values
 	if len(opts) > 0 {
-		q = filterValues(opts[0])
+		q = filterValues(&opts[0])
 	}
 	return c.http.GetJSON(ctx, "/series/"+strconv.Itoa(int(out.ID)), q, polyhttp.AuthNone, out)
 }
@@ -228,7 +280,7 @@ func (c *Client) GetSeries(ctx context.Context, out *Series, opts ...SeriesGetOp
 func (c *Client) GetTags(ctx context.Context, params ...TagFilterParams) ([]Tag, error) {
 	var q url.Values
 	if len(params) > 0 {
-		q = filterValues(params[0])
+		q = filterValues(&params[0])
 	}
 	var out []Tag
 	return out, c.http.GetJSON(ctx, "/tags", q, polyhttp.AuthNone, &out)
@@ -237,7 +289,7 @@ func (c *Client) GetTags(ctx context.Context, params ...TagFilterParams) ([]Tag,
 // GetEventTags returns tags attached to an event.
 func (c *Client) GetEventTags(ctx context.Context, eventID int) ([]Tag, error) {
 	if eventID <= 0 {
-		return nil, errMissingIdentifier
+		return nil, ErrMissingIdentifier
 	}
 	var out []Tag
 	return out, c.http.GetJSON(ctx, "/events/"+strconv.Itoa(eventID)+"/tags", nil, polyhttp.AuthNone, &out)
@@ -245,12 +297,15 @@ func (c *Client) GetEventTags(ctx context.Context, eventID int) ([]Tag, error) {
 
 // GetTag writes a tag into out using out.ID, or out.Slug when ID is empty.
 func (c *Client) GetTag(ctx context.Context, out *Tag, opts ...TagGetOptions) error {
-	if out == nil || out.ID < 0 {
-		return errMissingIdentifier
+	if out == nil {
+		return ErrNilOutput
+	}
+	if out.ID < 0 {
+		return ErrMissingIdentifier
 	}
 	var q url.Values
 	if len(opts) > 0 {
-		q = filterValues(opts[0])
+		q = filterValues(&opts[0])
 	}
 	if out.ID > 0 {
 		return c.http.GetJSON(ctx, "/tags/"+strconv.Itoa(int(out.ID)), q, polyhttp.AuthNone, out)
@@ -258,61 +313,77 @@ func (c *Client) GetTag(ctx context.Context, out *Tag, opts ...TagGetOptions) er
 	if strings.TrimSpace(out.Slug) != "" {
 		return c.GetTagBySlug(ctx, out, opts...)
 	}
-	return errMissingIdentifier
+	return ErrMissingIdentifier
 }
 
 // GetTagBySlug writes a tag by out.Slug into out.
 func (c *Client) GetTagBySlug(ctx context.Context, out *Tag, opts ...TagGetOptions) error {
 	if out == nil {
-		return errMissingIdentifier
+		return ErrNilOutput
 	}
 	slug := strings.TrimSpace(out.Slug)
 	if slug == "" {
-		return errMissingIdentifier
+		return ErrMissingIdentifier
 	}
 	var q url.Values
 	if len(opts) > 0 {
-		q = filterValues(opts[0])
+		q = filterValues(&opts[0])
 	}
 	return c.http.GetJSON(ctx, "/tags/slug/"+url.PathEscape(slug), q, polyhttp.AuthNone, out)
 }
 
 // GetRelatedTagRelationships returns ranked related-tag relationships for a tag ID.
-func (c *Client) GetRelatedTagRelationships(ctx context.Context, id int, params RelatedTagParams) ([]TagRelationship, error) {
+func (c *Client) GetRelatedTagRelationships(ctx context.Context, id int, params *RelatedTagParams) ([]TagRelationship, error) {
 	if id <= 0 {
-		return nil, errMissingIdentifier
+		return nil, ErrMissingIdentifier
+	}
+	var q url.Values
+	if params != nil {
+		q = filterValues(params)
 	}
 	var out []TagRelationship
-	return out, c.http.GetJSON(ctx, "/tags/"+strconv.Itoa(id)+"/related-tags", filterValues(params), polyhttp.AuthNone, &out)
+	return out, c.http.GetJSON(ctx, "/tags/"+strconv.Itoa(id)+"/related-tags", q, polyhttp.AuthNone, &out)
 }
 
 // GetRelatedTagRelationshipsBySlug returns ranked related-tag relationships for a tag slug.
-func (c *Client) GetRelatedTagRelationshipsBySlug(ctx context.Context, slug string, params RelatedTagParams) ([]TagRelationship, error) {
+func (c *Client) GetRelatedTagRelationshipsBySlug(ctx context.Context, slug string, params *RelatedTagParams) ([]TagRelationship, error) {
 	slug = strings.TrimSpace(slug)
 	if slug == "" {
-		return nil, errMissingIdentifier
+		return nil, ErrMissingIdentifier
+	}
+	var q url.Values
+	if params != nil {
+		q = filterValues(params)
 	}
 	var out []TagRelationship
-	return out, c.http.GetJSON(ctx, "/tags/slug/"+url.PathEscape(slug)+"/related-tags", filterValues(params), polyhttp.AuthNone, &out)
+	return out, c.http.GetJSON(ctx, "/tags/slug/"+url.PathEscape(slug)+"/related-tags", q, polyhttp.AuthNone, &out)
 }
 
 // GetRelatedTags returns related Tag records for a tag ID.
-func (c *Client) GetRelatedTags(ctx context.Context, id int, params RelatedTagParams) ([]Tag, error) {
+func (c *Client) GetRelatedTags(ctx context.Context, id int, params *RelatedTagParams) ([]Tag, error) {
 	if id <= 0 {
-		return nil, errMissingIdentifier
+		return nil, ErrMissingIdentifier
+	}
+	var q url.Values
+	if params != nil {
+		q = filterValues(params)
 	}
 	var out []Tag
-	return out, c.http.GetJSON(ctx, "/tags/"+strconv.Itoa(id)+"/related-tags/tags", filterValues(params), polyhttp.AuthNone, &out)
+	return out, c.http.GetJSON(ctx, "/tags/"+strconv.Itoa(id)+"/related-tags/tags", q, polyhttp.AuthNone, &out)
 }
 
 // GetRelatedTagsBySlug returns related Tag records for a tag slug.
-func (c *Client) GetRelatedTagsBySlug(ctx context.Context, slug string, params RelatedTagParams) ([]Tag, error) {
+func (c *Client) GetRelatedTagsBySlug(ctx context.Context, slug string, params *RelatedTagParams) ([]Tag, error) {
 	slug = strings.TrimSpace(slug)
 	if slug == "" {
-		return nil, errMissingIdentifier
+		return nil, ErrMissingIdentifier
+	}
+	var q url.Values
+	if params != nil {
+		q = filterValues(params)
 	}
 	var out []Tag
-	return out, c.http.GetJSON(ctx, "/tags/slug/"+url.PathEscape(slug)+"/related-tags/tags", filterValues(params), polyhttp.AuthNone, &out)
+	return out, c.http.GetJSON(ctx, "/tags/slug/"+url.PathEscape(slug)+"/related-tags/tags", q, polyhttp.AuthNone, &out)
 }
 
 // GetSports returns sports metadata.
@@ -323,6 +394,9 @@ func (c *Client) GetSports(ctx context.Context) ([]SportsMetadata, error) {
 
 // GetValidSportsMarketTypes writes valid sports market types into out.
 func (c *Client) GetValidSportsMarketTypes(ctx context.Context, out *SportsMarketTypesResponse) error {
+	if out == nil {
+		return ErrNilOutput
+	}
 	return c.http.GetJSON(ctx, "/sports/market-types", nil, polyhttp.AuthNone, out)
 }
 
@@ -330,28 +404,38 @@ func (c *Client) GetValidSportsMarketTypes(ctx context.Context, out *SportsMarke
 func (c *Client) GetTeams(ctx context.Context, params ...TeamFilterParams) ([]Team, error) {
 	var q url.Values
 	if len(params) > 0 {
-		q = filterValues(params[0])
+		q = filterValues(&params[0])
 	}
 	var out []Team
 	return out, c.http.GetJSON(ctx, "/teams", q, polyhttp.AuthNone, &out)
 }
 
 // GetComments returns comments matching params.
-func (c *Client) GetComments(ctx context.Context, params CommentFilterParams) ([]Comment, error) {
+func (c *Client) GetComments(ctx context.Context, params *CommentFilterParams) ([]Comment, error) {
+	var q url.Values
+	if params != nil {
+		q = filterValues(params)
+	}
 	var out []Comment
-	return out, c.http.GetJSON(ctx, "/comments", filterValues(params), polyhttp.AuthNone, &out)
+	return out, c.http.GetJSON(ctx, "/comments", q, polyhttp.AuthNone, &out)
 }
 
-// ListCommentsKeyset returns comments using cursor-based keyset pagination via GET /comments/keyset.
-func (c *Client) ListCommentsKeyset(ctx context.Context, params CommentKeysetParams) (CommentKeysetPage, error) {
-	var out CommentKeysetPage
-	return out, c.http.GetJSON(ctx, "/comments/keyset", filterValues(params), polyhttp.AuthNone, &out)
+// ListCommentsKeyset writes comments using cursor-based keyset pagination into out via GET /comments/keyset.
+func (c *Client) ListCommentsKeyset(ctx context.Context, params *CommentKeysetParams, out *CommentKeysetPage) error {
+	if out == nil {
+		return ErrNilOutput
+	}
+	var q url.Values
+	if params != nil {
+		q = filterValues(params)
+	}
+	return c.http.GetJSON(ctx, "/comments/keyset", q, polyhttp.AuthNone, out)
 }
 
 // GetComment returns comments for a comment ID.
 func (c *Client) GetComment(ctx context.Context, id int, getPositions ...bool) ([]Comment, error) {
 	if id <= 0 {
-		return nil, errMissingIdentifier
+		return nil, ErrMissingIdentifier
 	}
 	var q url.Values
 	if len(getPositions) > 0 {
@@ -366,11 +450,11 @@ func (c *Client) GetComment(ctx context.Context, id int, getPositions ...bool) (
 func (c *Client) GetCommentsByUserAddress(ctx context.Context, address string, params ...UserCommentsParams) ([]Comment, error) {
 	address = strings.TrimSpace(address)
 	if address == "" {
-		return nil, errMissingIdentifier
+		return nil, ErrMissingIdentifier
 	}
 	var q url.Values
 	if len(params) > 0 {
-		q = filterValues(params[0])
+		q = filterValues(&params[0])
 	}
 	var out []Comment
 	return out, c.http.GetJSON(ctx, "/comments/user_address/"+url.PathEscape(address), q, polyhttp.AuthNone, &out)
@@ -380,11 +464,11 @@ func (c *Client) GetCommentsByUserAddress(ctx context.Context, address string, p
 // GET /public-profile?address={address}.
 func (c *Client) GetPublicProfile(ctx context.Context, out *PublicProfile) error {
 	if out == nil {
-		return errMissingIdentifier
+		return ErrNilOutput
 	}
 	addr := strings.TrimSpace(out.Address)
 	if addr == "" {
-		return errMissingIdentifier
+		return ErrMissingIdentifier
 	}
 	q := url.Values{"address": []string{addr}}
 	return c.http.GetJSON(ctx, "/public-profile", q, polyhttp.AuthNone, out)

@@ -661,19 +661,23 @@ func (s *SportsResultUpdate) UnmarshalJSON(data []byte) error {
 
 // DecodeEvent decodes a raw CLOB WebSocket event payload into a typed Event.
 func DecodeEvent(data []byte) (Event, error) {
-	var base BaseEvent
-	if err := json.Unmarshal(data, &base); err != nil {
+	var header struct {
+		EventType    EventType       `json:"event_type"`
+		PriceChanges json.RawMessage `json:"price_changes"`
+	}
+	if err := json.Unmarshal(data, &header); err != nil {
 		return nil, err
 	}
+	return decodeEventWithType(data, header.EventType, rawJSONPresent(header.PriceChanges))
+}
+
+func decodeEventWithType(data []byte, eventType EventType, hasPriceChanges bool) (Event, error) {
 	var out Event
-	switch base.EventType {
+	switch eventType {
 	case EventTypeBook:
 		out = &BookEvent{}
 	case EventTypePriceChange:
-		var probe struct {
-			PriceChanges *[]PriceChangeEvent `json:"price_changes"`
-		}
-		if err := json.Unmarshal(data, &probe); err == nil && probe.PriceChanges != nil {
+		if hasPriceChanges {
 			batch := &PriceChangeBatchEvent{}
 			if err := json.Unmarshal(data, batch); err != nil {
 				return nil, err
@@ -705,7 +709,7 @@ func DecodeEvent(data []byte) (Event, error) {
 	case EventTypeMarketResolved:
 		out = &MarketResolvedEvent{}
 	default:
-		return nil, fmt.Errorf("unknown websocket event type %q", base.EventType)
+		return nil, fmt.Errorf("unknown websocket event type %q", eventType)
 	}
 	if err := json.Unmarshal(data, out); err != nil {
 		return nil, err

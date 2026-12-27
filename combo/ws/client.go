@@ -20,6 +20,8 @@ import (
 
 const DefaultHost = "wss://combos-rfq-gateway-quoter.polymarket.com/ws/rfq"
 
+var comboWSOneE6 = big.NewInt(1_000_000)
+
 type Client struct {
 	host        string
 	credentials *clob.Credentials
@@ -43,7 +45,10 @@ func WithHost(host string) Option {
 	}
 }
 func WithCredentials(credentials clob.Credentials) Option {
-	return func(c *Client) { c.credentials = &credentials }
+	return func(c *Client) {
+		cp := credentials
+		c.credentials = &cp
+	}
 }
 func WithIdentity(identity combo.Identity) Option { return func(c *Client) { c.identity = identity } }
 func WithSigner(signer *polyauth.Signer) Option   { return func(c *Client) { c.signer = signer } }
@@ -83,7 +88,9 @@ func WithMaxPending(size int) Option {
 func New(opts ...Option) *Client {
 	c := &Client{host: DefaultHost, chainID: clob.PolygonChainID, authTimeout: 30 * time.Second, ackTimeout: 30 * time.Second, eventBuffer: 64, maxPending: 256}
 	for _, opt := range opts {
-		opt(c)
+		if opt != nil {
+			opt(c)
+		}
 	}
 	return c
 }
@@ -105,7 +112,7 @@ func (c *Client) Open(ctx context.Context) (*Session, error) {
 	conn.SetReadLimit(1 << 20)
 	runCtx, cancel := context.WithCancel(context.Background())
 	comboClient := combo.NewClient("", combo.WithCredentials(*c.credentials), combo.WithIdentity(c.identity), combo.WithSigner(c.signer), combo.WithAuthAddress(c.signer.Address().Hex()), combo.WithChainID(c.chainID))
-	s := &Session{conn: conn, ctx: runCtx, cancel: cancel, events: make(chan Event, c.eventBuffer), errs: make(chan error, 1), done: make(chan struct{}), readDone: make(chan struct{}), pending: make(map[string][]chan pendingResult), ackTimeout: c.ackTimeout, maxPending: c.maxPending, builder: combo.NewQuoteBuilder(comboClient), identity: c.identity}
+	s := &Session{conn: conn, ctx: runCtx, cancel: cancel, events: make(chan Event, c.eventBuffer), errs: make(chan error, 16), done: make(chan struct{}), readDone: make(chan struct{}), pending: make(map[string][]chan pendingResult), ackTimeout: c.ackTimeout, maxPending: c.maxPending, builder: combo.NewQuoteBuilder(comboClient), identity: c.identity}
 	authCh := make(chan error, 1)
 	s.auth = authCh
 	go s.readLoop()
@@ -153,109 +160,124 @@ type pendingResult struct {
 }
 
 type Session struct {
-	conn       *websocket.Conn
-	ctx        context.Context
-	cancel     context.CancelFunc
-	events     chan Event
-	errs       chan error
-	done       chan struct{}
-	readDone   chan struct{}
-	closeOnce  sync.Once
-	writeMu    sync.Mutex
-	pendingMu  sync.Mutex
-	pending    map[string][]chan pendingResult
-	auth       chan error
-	ackTimeout time.Duration
-	maxPending int
-	builder    *combo.QuoteBuilder
-	identity   combo.Identity
+	conn         *websocket.Conn
+	ctx          context.Context
+	cancel       context.CancelFunc
+	events       chan Event
+	errs         chan error
+	done         chan struct{}
+	readDone     chan struct{}
+	closeOnce    sync.Once
+	writeMu      sync.Mutex
+	pendingMu    sync.Mutex
+	pending      map[string][]chan pendingResult
+	pendingCount int
+	auth         chan error
+	ackTimeout   time.Duration
+	maxPending   int
+	builder      *combo.QuoteBuilder
+	identity     combo.Identity
 }
 
 func (s *Session) Events() <-chan Event { return s.events }
 func (s *Session) Errors() <-chan error { return s.errs }
 
-func (s *Session) Quote(ctx context.Context, request QuoteRequestEvent, opts QuoteOptions) (QuoteReference, error) {
-	if request.RFQID == "" {
-		return QuoteReference{}, errors.New("combo ws: rfq id is required")
+func (s *Session) Quote(ctx context.Context, request *QuoteRequestEvent, opts *QuoteOptions, out *QuoteReference) error {
+	if out == nil {
+		return ErrNilOutput
 	}
-	built, err := s.builder.BuildAndSign(request.QuoteRequest, opts)
-	if err != nil {
-		return QuoteReference{}, err
+	if request == nil || request.RFQID == "" {
+		return errors.New("combo ws: rfq id is required")
+	}
+	var built combo.BuiltQuote
+	if err := s.builder.BuildAndSign(&request.QuoteRequest, opts, &built); err != nil {
+		return err
 	}
 	key := "quote:" + string(request.RFQID)
 	wait, err := s.addPending(key)
 	if err != nil {
-		return QuoteReference{}, err
+		return err
 	}
-	if err := s.write(ctx, quoteMessage{Type: "RFQ_QUOTE", RFQID: request.RFQID, PriceE6: built.PriceE6, SizeE6: built.SizeE6, SignedOrder: built.SignedOrder}); err != nil {
+	if err := s.write(ctx, &quoteMessage{Type: "RFQ_QUOTE", RFQID: request.RFQID, PriceE6: built.PriceE6, SizeE6: built.SizeE6, SignedOrder: built.SignedOrder}); err != nil {
 		s.removePending(key, wait)
-		return QuoteReference{}, err
+		return err
 	}
 	value, err := s.wait(ctx, key, wait)
 	if err != nil {
-		return QuoteReference{}, err
+		return err
 	}
 	ref, ok := value.(QuoteReference)
 	if !ok {
-		return QuoteReference{}, errors.New("combo ws: invalid quote acknowledgement")
+		return errors.New("combo ws: invalid quote acknowledgement")
 	}
-	return ref, nil
+	*out = ref
+	return nil
 }
-func (s *Session) CancelQuote(ctx context.Context, ref QuoteReference) (CancelQuoteAck, error) {
-	if ref.RFQID == "" || ref.QuoteID == "" {
-		return CancelQuoteAck{}, errors.New("combo ws: rfq id and quote id are required")
+
+func (s *Session) CancelQuote(ctx context.Context, ref *QuoteReference, out *CancelQuoteAck) error {
+	if out == nil {
+		return ErrNilOutput
+	}
+	if ref == nil || ref.RFQID == "" || ref.QuoteID == "" {
+		return errors.New("combo ws: rfq id and quote id are required")
 	}
 	key := "cancel:" + string(ref.RFQID) + ":" + string(ref.QuoteID)
 	wait, err := s.addPending(key)
 	if err != nil {
-		return CancelQuoteAck{}, err
+		return err
 	}
 	msg := cancelMessage{Type: "RFQ_QUOTE_CANCEL", RFQID: ref.RFQID, QuoteID: ref.QuoteID, SignerAddress: s.identity.SignerAddress, MakerAddress: s.identity.MakerAddress}
-	if err := s.write(ctx, msg); err != nil {
+	if err := s.write(ctx, &msg); err != nil {
 		s.removePending(key, wait)
-		return CancelQuoteAck{}, err
+		return err
 	}
 	value, err := s.wait(ctx, key, wait)
 	if err != nil {
-		return CancelQuoteAck{}, err
+		return err
 	}
 	ack, ok := value.(CancelQuoteAck)
 	if !ok {
-		return CancelQuoteAck{}, errors.New("combo ws: invalid cancel acknowledgement")
+		return errors.New("combo ws: invalid cancel acknowledgement")
 	}
-	return ack, nil
+	*out = ack
+	return nil
 }
-func (s *Session) RespondConfirmation(ctx context.Context, rfqID combo.RFQID, quoteID combo.QuoteID, decision combo.ConfirmationDecision) (ConfirmationAck, error) {
+
+func (s *Session) RespondConfirmation(ctx context.Context, rfqID combo.RFQID, quoteID combo.QuoteID, decision combo.ConfirmationDecision, out *ConfirmationAck) error {
+	if out == nil {
+		return ErrNilOutput
+	}
 	if rfqID == "" || quoteID == "" {
-		return ConfirmationAck{}, errors.New("combo ws: rfq id and quote id are required")
+		return errors.New("combo ws: rfq id and quote id are required")
 	}
 	if decision != combo.ConfirmationConfirm && decision != combo.ConfirmationDecline {
-		return ConfirmationAck{}, errors.New("combo ws: invalid confirmation decision")
+		return errors.New("combo ws: invalid confirmation decision")
 	}
 	key := "confirm:" + string(rfqID) + ":" + string(quoteID)
 	wait, err := s.addPending(key)
 	if err != nil {
-		return ConfirmationAck{}, err
+		return err
 	}
-	if err := s.write(ctx, confirmationMessage{Type: "RFQ_CONFIRMATION_RESPONSE", RFQID: rfqID, QuoteID: quoteID, Decision: decision}); err != nil {
+	if err := s.write(ctx, &confirmationMessage{Type: "RFQ_CONFIRMATION_RESPONSE", RFQID: rfqID, QuoteID: quoteID, Decision: decision}); err != nil {
 		s.removePending(key, wait)
-		return ConfirmationAck{}, err
+		return err
 	}
 	value, err := s.wait(ctx, key, wait)
 	if err != nil {
-		return ConfirmationAck{}, err
+		return err
 	}
 	ack, ok := value.(ConfirmationAck)
 	if !ok {
-		return ConfirmationAck{}, errors.New("combo ws: invalid confirmation acknowledgement")
+		return errors.New("combo ws: invalid confirmation acknowledgement")
 	}
-	return ack, nil
+	*out = ack
+	return nil
 }
 
 func (s *Session) write(ctx context.Context, value any) error {
 	select {
 	case <-s.done:
-		return errors.New("combo ws: session closed")
+		return ErrSessionClosed
 	default:
 	}
 	payload, err := json.Marshal(value)
@@ -266,31 +288,30 @@ func (s *Session) write(ctx context.Context, value any) error {
 	defer s.writeMu.Unlock()
 	return s.conn.Write(ctx, websocket.MessageText, payload)
 }
+
 func (s *Session) addPending(key string) (chan pendingResult, error) {
 	ch := make(chan pendingResult, 1)
 	s.pendingMu.Lock()
 	select {
 	case <-s.done:
 		s.pendingMu.Unlock()
-		return nil, errors.New("combo ws: session closed")
+		return nil, ErrSessionClosed
 	default:
 	}
 	if len(s.pending[key]) > 0 {
 		s.pendingMu.Unlock()
 		return nil, errors.New("combo ws: operation already pending for correlation key")
 	}
-	count := 0
-	for _, items := range s.pending {
-		count += len(items)
-	}
-	if count >= s.maxPending {
+	if s.pendingCount >= s.maxPending {
 		s.pendingMu.Unlock()
 		return nil, errors.New("combo ws: too many pending requests")
 	}
 	s.pending[key] = append(s.pending[key], ch)
+	s.pendingCount++
 	s.pendingMu.Unlock()
 	return ch, nil
 }
+
 func (s *Session) removePending(key string, target chan pendingResult) {
 	s.pendingMu.Lock()
 	defer s.pendingMu.Unlock()
@@ -298,6 +319,9 @@ func (s *Session) removePending(key string, target chan pendingResult) {
 	for i, item := range items {
 		if item == target {
 			items = append(items[:i], items[i+1:]...)
+			if s.pendingCount > 0 {
+				s.pendingCount--
+			}
 			break
 		}
 	}
@@ -307,11 +331,15 @@ func (s *Session) removePending(key string, target chan pendingResult) {
 		s.pending[key] = items
 	}
 }
+
 func (s *Session) resolve(key string, value any, err error) bool {
 	s.pendingMu.Lock()
 	items := s.pending[key]
 	if len(items) > 0 {
 		s.pending[key] = items[1:]
+		if s.pendingCount > 0 {
+			s.pendingCount--
+		}
 		if len(s.pending[key]) == 0 {
 			delete(s.pending, key)
 		}
@@ -323,6 +351,7 @@ func (s *Session) resolve(key string, value any, err error) bool {
 	}
 	return false
 }
+
 func (s *Session) wait(ctx context.Context, key string, ch chan pendingResult) (any, error) {
 	timer := time.NewTimer(s.ackTimeout)
 	defer timer.Stop()
@@ -336,7 +365,7 @@ func (s *Session) wait(ctx context.Context, key string, ch chan pendingResult) (
 		s.removePending(key, ch)
 		return nil, ctx.Err()
 	case <-s.done:
-		return nil, errors.New("combo ws: session closed")
+		return nil, ErrSessionClosed
 	}
 }
 
@@ -369,7 +398,7 @@ func (s *Session) handle(payload []byte) error {
 	case "auth":
 		var msg authResponse
 		if err := json.Unmarshal(payload, &msg); err != nil {
-			return err
+			return fmt.Errorf("combo ws: decode auth response: %w", err)
 		}
 		var authErr error
 		if !msg.Success {
@@ -388,19 +417,19 @@ func (s *Session) handle(payload []byte) error {
 		if err := json.Unmarshal(payload, &wire); err != nil {
 			return fmt.Errorf("combo ws: decode quote request: %w", err)
 		}
-		if err := validateQuoteRequest(wire.QuoteRequest); err != nil {
+		if err := validateQuoteRequest(&wire.QuoteRequest); err != nil {
 			return err
 		}
-		return s.push(QuoteRequestEvent{wire.QuoteRequest})
+		return s.push(&QuoteRequestEvent{wire.QuoteRequest})
 	case "RFQ_CONFIRMATION_REQUEST":
 		var event ConfirmationRequestEvent
 		if err := json.Unmarshal(payload, &event); err != nil {
 			return fmt.Errorf("combo ws: decode confirmation request: %w", err)
 		}
-		if err := s.validateConfirmationRequest(event); err != nil {
+		if err := s.validateConfirmationRequest(&event); err != nil {
 			return err
 		}
-		return s.push(event)
+		return s.push(&event)
 	case "RFQ_EXECUTION_UPDATE":
 		var event ExecutionUpdateEvent
 		if err := json.Unmarshal(payload, &event); err != nil {
@@ -409,20 +438,20 @@ func (s *Session) handle(payload []byte) error {
 		if event.RFQID == "" || !validExecutionStatus(event.Status) {
 			return errors.New("combo ws: malformed execution update")
 		}
-		return s.push(event)
+		return s.push(&event)
 	case "RFQ_TRADE":
 		var event TradeEvent
 		if err := json.Unmarshal(payload, &event); err != nil {
 			return fmt.Errorf("combo ws: decode trade: %w", err)
 		}
-		if err := validateTradeEvent(event); err != nil {
+		if err := validateTradeEvent(&event); err != nil {
 			return err
 		}
-		return s.push(event)
+		return s.push(&event)
 	case "ACK_RFQ_QUOTE":
 		var ref QuoteReference
 		if err := json.Unmarshal(payload, &ref); err != nil {
-			return err
+			return fmt.Errorf("combo ws: decode quote acknowledgement: %w", err)
 		}
 		if ref.RFQID == "" || ref.QuoteID == "" {
 			return errors.New("combo ws: malformed quote acknowledgement")
@@ -432,7 +461,7 @@ func (s *Session) handle(payload []byte) error {
 	case "ACK_RFQ_QUOTE_CANCEL":
 		var ref QuoteReference
 		if err := json.Unmarshal(payload, &ref); err != nil {
-			return err
+			return fmt.Errorf("combo ws: decode quote cancellation acknowledgement: %w", err)
 		}
 		if ref.RFQID == "" || ref.QuoteID == "" {
 			return errors.New("combo ws: malformed quote cancellation acknowledgement")
@@ -442,7 +471,7 @@ func (s *Session) handle(payload []byte) error {
 	case "ACK_RFQ_CONFIRMATION_RESPONSE":
 		var ack ConfirmationAck
 		if err := json.Unmarshal(payload, &ack); err != nil {
-			return err
+			return fmt.Errorf("combo ws: decode confirmation acknowledgement: %w", err)
 		}
 		if ack.RFQID == "" || ack.QuoteID == "" ||
 			(ack.Decision != combo.ConfirmationConfirm && ack.Decision != combo.ConfirmationDecline) {
@@ -453,12 +482,12 @@ func (s *Session) handle(payload []byte) error {
 	case "RFQ_ERROR":
 		var rfqErr RFQError
 		if err := json.Unmarshal(payload, &rfqErr); err != nil {
-			return err
+			return fmt.Errorf("combo ws: decode rfq error: %w", err)
 		}
 		if rfqErr.Code == "" || rfqErr.Message == "" {
 			return errors.New("combo ws: malformed rfq error")
 		}
-		key, err := errorKey(rfqErr)
+		key, err := errorKey(&rfqErr)
 		if err != nil {
 			return err
 		}
@@ -468,7 +497,7 @@ func (s *Session) handle(payload []byte) error {
 		s.reportError(&rfqErr)
 		return nil
 	default:
-		return s.push(UnknownEvent{Type: head.Type, Raw: append(json.RawMessage(nil), payload...)})
+		return s.push(&UnknownEvent{Type: head.Type, Raw: append(json.RawMessage(nil), payload...)})
 	}
 }
 
@@ -481,7 +510,7 @@ func validExecutionStatus(status combo.ExecutionStatus) bool {
 	}
 }
 
-func validateQuoteRequest(request combo.QuoteRequest) error {
+func validateQuoteRequest(request *combo.QuoteRequest) error {
 	if request.RFQID == "" || request.RequestorPublicID == "" || len(request.LegPositionIDs) == 0 || request.SubmissionDeadline <= 0 {
 		return errors.New("combo ws: malformed quote request")
 	}
@@ -506,7 +535,7 @@ func validateQuoteRequest(request combo.QuoteRequest) error {
 	return nil
 }
 
-func (s *Session) validateConfirmationRequest(event ConfirmationRequestEvent) error {
+func (s *Session) validateConfirmationRequest(event *ConfirmationRequestEvent) error {
 	if event.RFQID == "" || event.QuoteID == "" || event.ConfirmBy <= 0 {
 		return errors.New("combo ws: malformed confirmation request")
 	}
@@ -531,7 +560,7 @@ func (s *Session) validateConfirmationRequest(event ConfirmationRequestEvent) er
 		return errors.New("combo ws: malformed confirmation request side")
 	}
 	price, ok := positiveWireInteger(string(event.PriceE6))
-	if !ok || price.Cmp(big.NewInt(1_000_000)) >= 0 {
+	if !ok || price.Cmp(comboWSOneE6) >= 0 {
 		return errors.New("combo ws: malformed confirmation request price")
 	}
 	if _, ok := positiveWireInteger(string(event.FillSizeE6)); !ok {
@@ -558,7 +587,7 @@ func validatePositionIDs(legs []pmtypes.String, yes, no pmtypes.String) error {
 	return nil
 }
 
-func validateTradeEvent(event TradeEvent) error {
+func validateTradeEvent(event *TradeEvent) error {
 	if event.RFQID == "" || event.RequesterID == "" || len(event.LegPositionIDs) == 0 || event.ExecutedAt <= 0 {
 		return errors.New("combo ws: malformed trade")
 	}
@@ -577,7 +606,7 @@ func validateTradeEvent(event TradeEvent) error {
 		return errors.New("combo ws: malformed trade side")
 	}
 	price, ok := positiveWireInteger(string(event.PriceE6))
-	if !ok || price.Cmp(big.NewInt(1_000_000)) >= 0 {
+	if !ok || price.Cmp(comboWSOneE6) >= 0 {
 		return errors.New("combo ws: malformed trade price")
 	}
 	if _, ok := positiveWireInteger(string(event.SizeE6)); !ok {
@@ -591,7 +620,7 @@ func positiveWireInteger(value string) (*big.Int, bool) {
 	return n, ok && n.Sign() > 0
 }
 
-func errorKey(e RFQError) (string, error) {
+func errorKey(e *RFQError) (string, error) {
 	switch e.RequestType {
 	case "RFQ_QUOTE":
 		if e.RFQID == "" {
@@ -611,15 +640,16 @@ func errorKey(e RFQError) (string, error) {
 	}
 	return "", nil
 }
+
 func (s *Session) push(event Event) error {
 	select {
 	case <-s.done:
-		return errors.New("combo ws: session closed")
+		return ErrSessionClosed
 	default:
 	}
 	select {
 	case <-s.done:
-		return errors.New("combo ws: session closed")
+		return ErrSessionClosed
 	case s.events <- event:
 		return nil
 	default:
@@ -674,15 +704,16 @@ func (s *Session) shutdown(err error) {
 		s.pendingMu.Lock()
 		pending := s.pending
 		s.pending = make(map[string][]chan pendingResult)
+		s.pendingCount = 0
 		s.pendingMu.Unlock()
 		for _, items := range pending {
 			for _, ch := range items {
-				ch <- pendingResult{err: errors.New("combo ws: session closed")}
+				ch <- pendingResult{err: ErrSessionClosed}
 			}
 		}
 		close(s.done)
 		if s.conn != nil {
-			_ = s.conn.Close(websocket.StatusNormalClosure, "closed")
+			_ = s.conn.CloseNow()
 		}
 	})
 }

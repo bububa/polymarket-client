@@ -24,7 +24,7 @@ func WalletCreateSubmitTransactionRequest(
 		return errors.New("relayer: signer is required")
 	}
 	if out == nil {
-		return errors.New("relayer: submit transaction request output is nil")
+		return fmt.Errorf("%w: submit transaction request output is nil", ErrNilOutput)
 	}
 
 	var from string
@@ -40,14 +40,14 @@ func WalletCreateSubmitTransactionRequest(
 		from = signer.Address().Hex()
 	}
 	if !common.IsHexAddress(from) {
-		return fmt.Errorf("relayer: from must be a valid hex address")
+		return errors.New("relayer: from must be a valid hex address")
 	}
 
 	if factory == "" {
 		return errors.New("relayer: deposit wallet factory is required")
 	}
 	if !common.IsHexAddress(factory) {
-		return fmt.Errorf("relayer: factory must be a valid hex address")
+		return errors.New("relayer: factory must be a valid hex address")
 	}
 
 	*out = SubmitTransactionRequest{

@@ -88,4 +88,18 @@ func TestRelayerDocumentedEndpoints(t *testing.T) {
 	if len(keys) != 1 || keys[0].Key != "key-1" || keys[0].UpdatedAt.IsZero() {
 		t.Fatalf("unexpected keys: %+v", keys)
 	}
+
+	// On HTTP failure, GetNonce preserves caller's out.Address instead of wiping it before I/O.
+	failSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, `{"error":"boom"}`, http.StatusInternalServerError)
+	}))
+	defer failSrv.Close()
+	failClient := New(Config{Host: failSrv.URL})
+	keep := NonceResponse{Address: "0xkeep"}
+	if err := failClient.GetNonce(context.Background(), &keep, NonceTypeSafe); err == nil {
+		t.Fatal("expected error from failing server")
+	}
+	if keep.Address != "0xkeep" {
+		t.Fatalf("GetNonce wiped out.Address on failure: got %q, want 0xkeep", keep.Address)
+	}
 }

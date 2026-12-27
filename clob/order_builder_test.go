@@ -26,13 +26,13 @@ func TestBuildOrder_HappyPath(t *testing.T) {
 	client := NewClient("", WithSigner(signer))
 	b := NewOrderBuilder(client)
 
-	order, err := b.BuildOrder(OrderArgsV2{
+	var order SignedOrder
+	if err := b.BuildOrder(&OrderArgsV2{
 		TokenID: "123456",
 		Price:   "0.67",
 		Size:    "10",
 		Side:    Buy,
-	}, CreateOrderOptions{})
-	if err != nil {
+	}, nil, &order); err != nil {
 		t.Fatal(err)
 	}
 
@@ -55,12 +55,13 @@ func TestBuildOrder_TickSizeRejectsMisaligned(t *testing.T) {
 	client := NewClient("", WithSigner(signer))
 	b := NewOrderBuilder(client)
 
-	_, err := b.BuildOrder(OrderArgsV2{
+	var order SignedOrder
+	err := b.BuildOrder(&OrderArgsV2{
 		TokenID: "123456",
 		Price:   "0.673",
 		Size:    "10",
 		Side:    Buy,
-	}, CreateOrderOptions{TickSize: "0.01"})
+	}, &CreateOrderOptions{TickSize: "0.01"}, &order)
 	if err == nil {
 		t.Fatal("expected error for price not aligned to tick size")
 	}
@@ -71,12 +72,13 @@ func TestBuildOrder_TickSizeAcceptsAligned(t *testing.T) {
 	client := NewClient("", WithSigner(signer))
 	b := NewOrderBuilder(client)
 
-	_, err := b.BuildOrder(OrderArgsV2{
+	var order SignedOrder
+	err := b.BuildOrder(&OrderArgsV2{
 		TokenID: "123456",
 		Price:   "0.67",
 		Size:    "10",
 		Side:    Buy,
-	}, CreateOrderOptions{TickSize: "0.01"})
+	}, &CreateOrderOptions{TickSize: "0.01"}, &order)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -87,13 +89,13 @@ func TestBuildOrder_Sell(t *testing.T) {
 	client := NewClient("", WithSigner(signer))
 	b := NewOrderBuilder(client)
 
-	order, err := b.BuildOrder(OrderArgsV2{
+	var order SignedOrder
+	if err := b.BuildOrder(&OrderArgsV2{
 		TokenID: "123456",
 		Price:   "0.25",
 		Size:    "100",
 		Side:    Sell,
-	}, CreateOrderOptions{})
-	if err != nil {
+	}, nil, &order); err != nil {
 		t.Fatal(err)
 	}
 
@@ -115,13 +117,13 @@ func TestBuildOrder_SellPriceInvariant(t *testing.T) {
 	// price=0.3333333, size=1.0:
 	// raw takerAmount = 333333.3 → ceil → 333334
 	// implied price = 333334 / 1000000 = 0.333334 >= 0.3333333
-	order, err := b.BuildOrder(OrderArgsV2{
+	var order SignedOrder
+	if err := b.BuildOrder(&OrderArgsV2{
 		TokenID: "123456",
 		Price:   "0.3333333",
 		Size:    "1.0",
 		Side:    Sell,
-	}, CreateOrderOptions{})
-	if err != nil {
+	}, nil, &order); err != nil {
 		t.Fatal(err)
 	}
 	takerVal, err := strconv.ParseInt(order.TakerAmount.String(), 10, 64)
@@ -151,13 +153,13 @@ func TestBuildOrder_BuyPriceInvariant(t *testing.T) {
 	// makerAmount = floor(233333.31) = 233333
 	// takerAmount = floor(700000) = 700000
 	// implied price = 233333 / 700000 = 0.333332... <= 0.3333333
-	order, err := b.BuildOrder(OrderArgsV2{
+	var order SignedOrder
+	if err := b.BuildOrder(&OrderArgsV2{
 		TokenID: "123456",
 		Price:   "0.3333333",
 		Size:    "0.7",
 		Side:    Buy,
-	}, CreateOrderOptions{})
-	if err != nil {
+	}, nil, &order); err != nil {
 		t.Fatal(err)
 	}
 	makerVal, err := strconv.ParseInt(order.MakerAmount.String(), 10, 64)
@@ -182,14 +184,14 @@ func TestBuildOrder_WithCustomExpiration(t *testing.T) {
 	client := NewClient("", WithSigner(signer))
 	b := NewOrderBuilder(client)
 
-	order, err := b.BuildOrder(OrderArgsV2{
+	var order SignedOrder
+	if err := b.BuildOrder(&OrderArgsV2{
 		TokenID:    "123456",
 		Price:      "0.50",
 		Size:       "10",
 		Side:       Buy,
 		Expiration: "9999999999",
-	}, CreateOrderOptions{})
-	if err != nil {
+	}, nil, &order); err != nil {
 		t.Fatal(err)
 	}
 	if order.Expiration.String() != "9999999999" {
@@ -202,20 +204,20 @@ func TestBuildOrder_NegRiskSignatureDiverges(t *testing.T) {
 	client := NewClient("", WithSigner(signer))
 	b := NewOrderBuilder(client)
 
-	args := OrderArgsV2{
+	args := &OrderArgsV2{
 		TokenID: "123456",
 		Price:   "0.50",
 		Size:    "10",
 		Side:    Buy,
 	}
 
-	orderNormal, err := b.BuildOrder(args, CreateOrderOptions{NegRisk: false})
-	if err != nil {
+	var orderNormal SignedOrder
+	if err := b.BuildOrder(args, &CreateOrderOptions{NegRisk: false}, &orderNormal); err != nil {
 		t.Fatal(err)
 	}
 
-	orderNegRisk, err := b.BuildOrder(args, CreateOrderOptions{NegRisk: true})
-	if err != nil {
+	var orderNegRisk SignedOrder
+	if err := b.BuildOrder(args, &CreateOrderOptions{NegRisk: true}, &orderNegRisk); err != nil {
 		t.Fatal(err)
 	}
 
@@ -229,24 +231,25 @@ func TestBuildOrder_InvalidBytes32(t *testing.T) {
 	client := NewClient("", WithSigner(signer))
 	b := NewOrderBuilder(client)
 
-	_, err := b.BuildOrder(OrderArgsV2{
+	var order SignedOrder
+	err := b.BuildOrder(&OrderArgsV2{
 		TokenID:     "123456",
 		Price:       "0.50",
 		Size:        "10",
 		Side:        Buy,
 		BuilderCode: "not-valid-hex",
-	}, CreateOrderOptions{})
+	}, nil, &order)
 	if err == nil {
 		t.Fatal("expected error for invalid builder code")
 	}
 
-	_, err = b.BuildOrder(OrderArgsV2{
+	err = b.BuildOrder(&OrderArgsV2{
 		TokenID:  "123456",
 		Price:    "0.50",
 		Size:     "10",
 		Side:     Buy,
 		Metadata: "0xabc",
-	}, CreateOrderOptions{})
+	}, nil, &order)
 	if err == nil {
 		t.Fatal("expected error for invalid metadata")
 	}
@@ -257,13 +260,13 @@ func TestBuildMarketOrder_HappyPath_BUY(t *testing.T) {
 	client := NewClient("", WithSigner(signer))
 	b := NewOrderBuilder(client)
 
-	order, err := b.BuildMarketOrder(MarketOrderArgsV2{
+	var order SignedOrder
+	if err := b.BuildMarketOrder(&MarketOrderArgsV2{
 		TokenID: "789",
 		Price:   "0.5",
 		Amount:  "100",
 		Side:    Buy,
-	}, CreateOrderOptions{})
-	if err != nil {
+	}, nil, &order); err != nil {
 		t.Fatal(err)
 	}
 	// BUY: makerAmount = 100 USDC, takerAmount = 100/0.5 = 200 shares
@@ -283,13 +286,13 @@ func TestBuildMarketOrder_HappyPath_SELL(t *testing.T) {
 	client := NewClient("", WithSigner(signer))
 	b := NewOrderBuilder(client)
 
-	order, err := b.BuildMarketOrder(MarketOrderArgsV2{
+	var order SignedOrder
+	if err := b.BuildMarketOrder(&MarketOrderArgsV2{
 		TokenID: "789",
 		Price:   "0.45",
 		Amount:  "200",
 		Side:    Sell,
-	}, CreateOrderOptions{})
-	if err != nil {
+	}, nil, &order); err != nil {
 		t.Fatal(err)
 	}
 	// SELL: makerAmount = 200 shares, takerAmount = 200*0.45 = 90 USDC
@@ -322,13 +325,13 @@ func TestCreateAndPostOrder_WithServer(t *testing.T) {
 	client := NewClient(srv.URL, WithSigner(signer), WithChainID(PolygonChainID), WithCredentials(Credentials{Key: "test-key"}))
 	b := NewOrderBuilder(client)
 
-	resp, err := b.CreateAndPostOrder(context.Background(), OrderArgsV2{
+	var resp PostOrderResponse
+	if err := b.CreateAndPostOrder(context.Background(), &OrderArgsV2{
 		TokenID: "123456",
 		Price:   "0.50",
 		Size:    "20",
 		Side:    Buy,
-	}, CreateOrderOptions{}, GTC, nil)
-	if err != nil {
+	}, nil, GTC, nil, &resp); err != nil {
 		t.Fatal(err)
 	}
 	if !resp.Success {
@@ -359,13 +362,13 @@ func TestCreateAndPostMarketOrder_FOK(t *testing.T) {
 	client := NewClient(srv.URL, WithSigner(signer), WithChainID(PolygonChainID), WithCredentials(Credentials{Key: "test-key"}))
 	b := NewOrderBuilder(client)
 
-	resp, err := b.CreateAndPostMarketOrder(context.Background(), MarketOrderArgsV2{
+	var resp PostOrderResponse
+	if err := b.CreateAndPostMarketOrder(context.Background(), &MarketOrderArgsV2{
 		TokenID: "123456",
 		Price:   "0.50",
 		Amount:  "100",
 		Side:    Buy,
-	}, CreateOrderOptions{}, FOK, nil)
-	if err != nil {
+	}, nil, FOK, nil, &resp); err != nil {
 		t.Fatal(err)
 	}
 	if !resp.Success {
@@ -381,12 +384,13 @@ func TestCreateAndPostMarketOrder_RejectGTC(t *testing.T) {
 	client := NewClient("", WithSigner(signer))
 	b := NewOrderBuilder(client)
 
-	_, err := b.CreateAndPostMarketOrder(context.Background(), MarketOrderArgsV2{
+	var resp PostOrderResponse
+	err := b.CreateAndPostMarketOrder(context.Background(), &MarketOrderArgsV2{
 		TokenID: "123456",
 		Price:   "0.50",
 		Amount:  "100",
 		Side:    Buy,
-	}, CreateOrderOptions{}, GTC, nil)
+	}, nil, GTC, nil, &resp)
 	if err == nil {
 		t.Fatal("expected error for GTC market order")
 	}
@@ -397,12 +401,13 @@ func TestCreateAndPostMarketOrder_RejectGTD(t *testing.T) {
 	client := NewClient("", WithSigner(signer))
 	b := NewOrderBuilder(client)
 
-	_, err := b.CreateAndPostMarketOrder(context.Background(), MarketOrderArgsV2{
+	var resp PostOrderResponse
+	err := b.CreateAndPostMarketOrder(context.Background(), &MarketOrderArgsV2{
 		TokenID: "123456",
 		Price:   "0.50",
 		Amount:  "100",
 		Side:    Buy,
-	}, CreateOrderOptions{}, GTD, nil)
+	}, nil, GTD, nil, &resp)
 	if err == nil {
 		t.Fatal("expected error for GTD market order")
 	}
@@ -429,33 +434,34 @@ func TestCreateAndPostMarketOrder_RejectPostOnlyAllowDeferExec(t *testing.T) {
 	b := NewOrderBuilder(client)
 
 	yes := true
-	_, err := b.CreateAndPostMarketOrder(context.Background(), MarketOrderArgsV2{
+	var resp PostOrderResponse
+	err := b.CreateAndPostMarketOrder(context.Background(), &MarketOrderArgsV2{
 		TokenID: "123456",
 		Price:   "0.50",
 		Amount:  "100",
 		Side:    Buy,
-	}, CreateOrderOptions{}, FOK, &PostOrderOptions{PostOnly: &yes})
+	}, nil, FOK, &PostOrderOptions{PostOnly: &yes}, &resp)
 	if err == nil {
 		t.Fatal("expected error for postOnly=true + FOK")
 	}
 
-	_, err = b.CreateAndPostMarketOrder(context.Background(), MarketOrderArgsV2{
+	err = b.CreateAndPostMarketOrder(context.Background(), &MarketOrderArgsV2{
 		TokenID: "123456",
 		Price:   "0.50",
 		Amount:  "100",
 		Side:    Buy,
-	}, CreateOrderOptions{}, FAK, &PostOrderOptions{PostOnly: &yes})
+	}, nil, FAK, &PostOrderOptions{PostOnly: &yes}, &resp)
 	if err == nil {
 		t.Fatal("expected error for postOnly=true + FAK")
 	}
 
 	// deferExec=true must be allowed on FAK/FOK (it is separate from postOnly).
-	resp, err := b.CreateAndPostMarketOrder(context.Background(), MarketOrderArgsV2{
+	err = b.CreateAndPostMarketOrder(context.Background(), &MarketOrderArgsV2{
 		TokenID: "123456",
 		Price:   "0.50",
 		Amount:  "100",
 		Side:    Buy,
-	}, CreateOrderOptions{}, FAK, &PostOrderOptions{DeferExec: &yes})
+	}, nil, FAK, &PostOrderOptions{DeferExec: &yes}, &resp)
 	if err != nil {
 		t.Fatalf("deferExec=true on FAK should succeed, got: %v", err)
 	}
@@ -531,12 +537,13 @@ func TestBuildOrder_EmptyTickSizeSkipsTickValidation(t *testing.T) {
 	b := NewOrderBuilder(client)
 
 	// "0.673" is NOT aligned to 0.01 tick, but empty TickSize should skip validation
-	_, err := b.BuildOrder(OrderArgsV2{
+	var order SignedOrder
+	err := b.BuildOrder(&OrderArgsV2{
 		TokenID: "123456",
 		Price:   "0.673",
 		Size:    "10",
 		Side:    Buy,
-	}, CreateOrderOptions{TickSize: ""})
+	}, &CreateOrderOptions{TickSize: ""}, &order)
 	if err != nil {
 		t.Fatalf("expected no error with empty TickSize, got %v", err)
 	}
@@ -549,14 +556,15 @@ func TestBuildOrder_WithMakerUsesFunderAsMaker(t *testing.T) {
 
 	funder := "0x1111111111111111111111111111111111111111"
 	SignatureType := SignatureTypeProxy
-	order, err := builder.BuildOrder(OrderArgsV2{
+	var order SignedOrder
+	err := builder.BuildOrder(&OrderArgsV2{
 		TokenID:       "123",
 		Price:         "0.50",
 		Size:          "10",
 		Side:          Buy,
 		SignatureType: &SignatureType,
 		Maker:         funder,
-	}, CreateOrderOptions{TickSize: "0.01"})
+	}, &CreateOrderOptions{TickSize: "0.01"}, &order)
 
 	require.NoError(t, err)
 	require.Equal(t, strings.ToLower(funder), strings.ToLower(order.Maker))
@@ -568,13 +576,14 @@ func TestBuildOrder_EmptyMakerDefaultsToSigner(t *testing.T) {
 	client := NewClient("", WithSigner(signer))
 	builder := NewOrderBuilder(client)
 	SignatureType := SignatureTypeEOA
-	order, err := builder.BuildOrder(OrderArgsV2{
+	var order SignedOrder
+	err := builder.BuildOrder(&OrderArgsV2{
 		TokenID:       "123",
 		Price:         "0.50",
 		Size:          "10",
 		Side:          Buy,
 		SignatureType: &SignatureType,
-	}, CreateOrderOptions{TickSize: "0.01"})
+	}, &CreateOrderOptions{TickSize: "0.01"}, &order)
 
 	require.NoError(t, err)
 	require.Equal(t, strings.ToLower(client.Signer().Address().Hex()), strings.ToLower(order.Maker))
@@ -587,14 +596,15 @@ func TestBuildMarketOrder_WithMakerUsesFunderAsMaker(t *testing.T) {
 
 	funder := "0x1111111111111111111111111111111111111111"
 	SignatureTypeProxy := SignatureTypeProxy
-	order, err := builder.BuildMarketOrder(MarketOrderArgsV2{
+	var order SignedOrder
+	err := builder.BuildMarketOrder(&MarketOrderArgsV2{
 		TokenID:       "123",
 		Price:         "0.50",
 		Amount:        "100",
 		Side:          Buy,
 		SignatureType: &SignatureTypeProxy,
 		Maker:         funder,
-	}, CreateOrderOptions{TickSize: "0.01"})
+	}, &CreateOrderOptions{TickSize: "0.01"}, &order)
 
 	require.NoError(t, err)
 	require.Equal(t, strings.ToLower(funder), strings.ToLower(order.Maker))

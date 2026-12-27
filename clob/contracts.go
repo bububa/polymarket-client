@@ -305,7 +305,7 @@ type ContractConfig struct {
 	EOAReporterModule common.Address
 }
 
-var contractConfigs = map[int64]ContractConfig{
+var contractConfigs = map[int64]*ContractConfig{
 	PolygonChainID: {
 		Exchange:                    common.HexToAddress(ContractAddressCTFExchange),
 		NegRiskExchange:             common.HexToAddress(ContractAddressNegRiskCTFExchange),
@@ -346,10 +346,21 @@ var contractConfigs = map[int64]ContractConfig{
 }
 
 // Contracts returns the known Polymarket contract addresses for chainID.
-func Contracts(chainID int64) (ContractConfig, error) {
+// The returned pointer references a fresh copy so callers cannot mutate package state.
+func Contracts(chainID int64) (*ContractConfig, error) {
 	config, ok := contractConfigs[chainID]
 	if !ok {
-		return ContractConfig{}, fmt.Errorf("polymarket: unsupported chain id %d", chainID)
+		return nil, fmt.Errorf("polymarket: unsupported chain id %d", chainID)
+	}
+	cp := *config
+	return &cp, nil
+}
+
+// contractsReadOnly returns the internal read-only ContractConfig pointer without copying.
+func contractsReadOnly(chainID int64) (*ContractConfig, error) {
+	config, ok := contractConfigs[chainID]
+	if !ok {
+		return nil, fmt.Errorf("polymarket: unsupported chain id %d", chainID)
 	}
 	return config, nil
 }

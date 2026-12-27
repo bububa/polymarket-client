@@ -261,8 +261,8 @@ type OrderBookSummary struct {
 }
 
 // BestBid returns the highest-priced bid level in the order book.
-func (b OrderBookSummary) BestBid() (OrderSummary, bool) {
-	if len(b.Bids) == 0 {
+func (b *OrderBookSummary) BestBid() (OrderSummary, bool) {
+	if b == nil || len(b.Bids) == 0 {
 		return OrderSummary{}, false
 	}
 	best := b.Bids[0]
@@ -275,8 +275,8 @@ func (b OrderBookSummary) BestBid() (OrderSummary, bool) {
 }
 
 // BestAsk returns the lowest-priced ask level in the order book.
-func (b OrderBookSummary) BestAsk() (OrderSummary, bool) {
-	if len(b.Asks) == 0 {
+func (b *OrderBookSummary) BestAsk() (OrderSummary, bool) {
+	if b == nil || len(b.Asks) == 0 {
 		return OrderSummary{}, false
 	}
 	best := b.Asks[0]
@@ -638,8 +638,8 @@ type PostOrderResponse struct {
 // IsAccepted reports whether the venue accepted the order at placement.
 // Orders canceled at placement without filling (e.g. self-trade prevention with
 // status "canceled") return false even if Success is true.
-func (r PostOrderResponse) IsAccepted() bool {
-	if !r.Success || strings.TrimSpace(r.ErrorMsg) != "" || strings.TrimSpace(r.OrderID) == "" {
+func (r *PostOrderResponse) IsAccepted() bool {
+	if r == nil || !r.Success || strings.TrimSpace(r.ErrorMsg) != "" || strings.TrimSpace(r.OrderID) == "" {
 		return false
 	}
 	switch strings.ToLower(strings.TrimSpace(r.Status)) {
@@ -835,7 +835,10 @@ type Trade struct {
 
 // MatchedAt returns the trade match timestamp with microsecond precision when
 // MatchTimeMicro is present, falling back to MatchTime.
-func (t Trade) MatchedAt() time.Time {
+func (t *Trade) MatchedAt() time.Time {
+	if t == nil {
+		return time.Time{}
+	}
 	if parsed, ok := ParseMatchTimeMicro(string(t.MatchTimeMicro)); ok {
 		return parsed
 	}
@@ -1028,19 +1031,18 @@ type Notification struct {
 	Type Int `json:"type"`
 	// Owner is the recipient address.
 	Owner string `json:"owner"`
-	// Payload contains the notification data.
-	Payload jsonRawObject `json:"payload"`
+	// Payload contains the raw JSON notification payload.
+	Payload json.RawMessage `json:"payload"`
 	// Timestamp is when the notification was created.
 	Timestamp Time `json:"timestamp,omitempty"`
 }
 
-// DecodePayload decodes n.Payload into a typed notification payload struct.
-func (n Notification) DecodePayload(dst any) error {
-	raw, err := json.Marshal(n.Payload)
-	if err != nil {
-		return err
+// DecodePayload decodes n.Payload directly into a typed notification payload struct.
+func (n *Notification) DecodePayload(dst any) error {
+	if n == nil || len(n.Payload) == 0 {
+		return nil
 	}
-	return json.Unmarshal(raw, dst)
+	return json.Unmarshal(n.Payload, dst)
 }
 
 // OrderNotificationPayload is the payload for ORDER_CANCELLATION (1), ORDER_FILL (2), and ORDER_FILL_FAILED (8).
@@ -1171,8 +1173,6 @@ type TakerTierUpgradedNotificationPayload struct {
 	RebateBps    Int    `json:"rebate_bps,omitempty"`
 	SnapshotDate string `json:"snapshot_date,omitempty"`
 }
-
-type jsonRawObject map[string]any
 
 // BanStatus reports whether a user is in closed-only mode.
 type BanStatus struct {

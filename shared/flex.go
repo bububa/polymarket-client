@@ -20,8 +20,11 @@ func (s *String) UnmarshalJSON(data []byte) error {
 		*s = ""
 		return nil
 	}
-	var str string
-	if err := json.Unmarshal(data, &str); err == nil {
+	if data[0] == '"' {
+		var str string
+		if err := json.Unmarshal(data, &str); err != nil {
+			return err
+		}
 		*s = String(str)
 		return nil
 	}
@@ -58,11 +61,15 @@ func (s *StringSlice) UnmarshalJSON(data []byte) error {
 		*s = nil
 		return nil
 	}
-	var values []string
-	if err := json.Unmarshal(data, &values); err == nil {
+	if data[0] == '[' {
+		var values []string
+		if err := json.Unmarshal(data, &values); err != nil {
+			return err
+		}
 		*s = values
 		return nil
 	}
+	var values []string
 	var raw string
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return err
@@ -101,11 +108,15 @@ func (s *Float64Slice) UnmarshalJSON(data []byte) error {
 		*s = nil
 		return nil
 	}
-	var values []Float64
-	if err := json.Unmarshal(data, &values); err == nil {
+	if data[0] == '[' {
+		var values []Float64
+		if err := json.Unmarshal(data, &values); err != nil {
+			return err
+		}
 		*s = values
 		return nil
 	}
+	var values []Float64
 	var raw string
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return err
@@ -165,7 +176,9 @@ func (n *Int) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-func (n Int) MarshalJSON() ([]byte, error) { return []byte(strconv.FormatInt(int64(n), 10)), nil }
+func (n Int) MarshalJSON() ([]byte, error) {
+	return strconv.AppendInt(make([]byte, 0, 20), int64(n), 10), nil
+}
 
 func (n *Int64) UnmarshalJSON(data []byte) error {
 	v, err := parseInt64JSON(data)
@@ -176,7 +189,9 @@ func (n *Int64) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-func (n Int64) MarshalJSON() ([]byte, error) { return []byte(strconv.FormatInt(int64(n), 10)), nil }
+func (n Int64) MarshalJSON() ([]byte, error) {
+	return strconv.AppendInt(make([]byte, 0, 20), int64(n), 10), nil
+}
 
 func (n *Uint64) UnmarshalJSON(data []byte) error {
 	v, err := parseUint64JSON(data)
@@ -188,7 +203,7 @@ func (n *Uint64) UnmarshalJSON(data []byte) error {
 }
 
 func (n Uint64) MarshalJSON() ([]byte, error) {
-	return []byte(strconv.FormatUint(uint64(n), 10)), nil
+	return strconv.AppendUint(make([]byte, 0, 20), uint64(n), 10), nil
 }
 
 func (n *Float64) UnmarshalJSON(data []byte) error {
@@ -226,7 +241,7 @@ func (n Float64) MarshalJSON() ([]byte, error) {
 	if math.IsNaN(v) || math.IsInf(v, 0) {
 		return nil, fmt.Errorf("polymarket: cannot marshal non-finite Float64 %v", v)
 	}
-	return []byte(strconv.FormatFloat(v, 'f', -1, 64)), nil
+	return strconv.AppendFloat(make([]byte, 0, 24), v, 'f', -1, 64), nil
 }
 
 func parseInt64JSON(data []byte) (int64, error) {
@@ -386,7 +401,11 @@ func (t Time) MarshalJSON() ([]byte, error) {
 	if t.IsZero() {
 		return []byte("null"), nil
 	}
-	return json.Marshal(t.Time().Format(time.RFC3339Nano))
+	buf := make([]byte, 0, len(time.RFC3339Nano)+2)
+	buf = append(buf, '"')
+	buf = t.Time().AppendFormat(buf, time.RFC3339Nano)
+	buf = append(buf, '"')
+	return buf, nil
 }
 
 func (t Time) MarshalBinary() ([]byte, error) {
@@ -447,7 +466,11 @@ func (d Date) MarshalJSON() ([]byte, error) {
 	if d.IsZero() {
 		return []byte("null"), nil
 	}
-	return json.Marshal(d.Time().Format("2006-01-02"))
+	buf := make([]byte, 0, 12)
+	buf = append(buf, '"')
+	buf = d.Time().AppendFormat(buf, "2006-01-02")
+	buf = append(buf, '"')
+	return buf, nil
 }
 
 func (d Date) MarshalBinary() ([]byte, error) {

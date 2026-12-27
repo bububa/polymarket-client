@@ -18,24 +18,24 @@ rest := combo.NewClient("",
 )
 
 var markets combo.MarketPage
-err := rest.GetMarkets(ctx, combo.MarketParams{Limit: 50}, &markets)
+err := rest.GetMarkets(ctx, &combo.MarketParams{Limit: 50}, &markets)
 ```
 
 ## Submitting, Cancelling, and Confirming Maker Quotes
 
 ```go
 var snapshot combo.RFQSnapshot
-err := rest.SubmitQuote(ctx, req, &snapshot)
+err := rest.SubmitQuote(ctx, &req, &snapshot)
 fmt.Println(snapshot.Status, snapshot.Request.RFQID)
 
-err = rest.CancelQuote(ctx, combo.CancelQuoteRequest{
+err = rest.CancelQuote(ctx, &combo.CancelQuoteRequest{
     RFQID:    snapshot.Request.RFQID,
     QuoteID:  req.QuoteID,
     Identity: rest.Identity(),
 }, &snapshot)
 
 var confirmation combo.MakerConfirmationResult
-err = rest.RespondLastLook(ctx, combo.LastLookRequest{
+err = rest.RespondLastLook(ctx, &combo.LastLookRequest{
     RFQID:    snapshot.Request.RFQID,
     QuoteID:  req.QuoteID,
     Identity: rest.Identity(),
@@ -73,7 +73,7 @@ builderRFQ := combo.NewBuilderRFQClient(combo.BuilderRFQConfig{
 
 // POST endpoints send both CLOB L2 and POLY_BUILDER_* headers.
 var created combo.BuilderRFQCreateResponse
-err := builderRFQ.CreateRequest(ctx, req, &created)
+err := builderRFQ.CreateRequest(ctx, &req, &created)
 
 // GET /v1/builder/rfq/requests/{rfqId} authenticates with CLOB L2 headers only.
 var status combo.BuilderRFQStatusResponse

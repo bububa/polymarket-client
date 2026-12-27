@@ -8,7 +8,6 @@ import (
 
 	"github.com/ethereum/go-ethereum"
 	"github.com/ethereum/go-ethereum/common"
-	"github.com/ethereum/go-ethereum/ethclient"
 )
 
 // ComboPositionBalance returns an owner's protocol-v2 ERC-1155 balance.
@@ -75,18 +74,14 @@ func (c *Client) ComboMaxMergeAmount(ctx context.Context, owner common.Address, 
 }
 
 func (c *Client) callComboPositionManager(ctx context.Context, data []byte, method string) ([]any, error) {
-	if c.rpcURL == "" {
-		return nil, errors.New("combo: rpc url is required")
-	}
 	contracts, err := c.comboContracts()
 	if err != nil {
 		return nil, err
 	}
-	client, err := ethclient.DialContext(ctx, c.rpcURL)
+	client, err := c.dialRPC(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("combo: dial rpc: %w", err)
+		return nil, fmt.Errorf("combo: %w", err)
 	}
-	defer client.Close()
 	result, err := client.CallContract(ctx, ethereum.CallMsg{To: &contracts.ComboPositionManager, Data: data}, nil)
 	if err != nil {
 		return nil, fmt.Errorf("combo: call %s: %w", method, err)

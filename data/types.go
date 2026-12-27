@@ -3,8 +3,6 @@ package data
 import (
 	"encoding/json"
 	"net/url"
-	"strconv"
-	"strings"
 
 	pmtypes "github.com/bububa/polymarket-client/shared"
 )
@@ -211,8 +209,9 @@ func (p *Position) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, &out); err != nil {
 		return err
 	}
+	raw := p.Raw[:0]
 	*p = Position(out)
-	p.Raw = append(p.Raw[:0], data...)
+	p.Raw = append(raw, data...)
 	return nil
 }
 
@@ -234,10 +233,13 @@ type PositionParams struct {
 	SortDirection   SortDirection
 }
 
-func (p PositionParams) values() url.Values {
+func (p *PositionParams) valuesWith(user string, conditions []string) url.Values {
+	if p == nil {
+		return nil
+	}
 	q := url.Values{}
-	setString(q, "user", p.User)
-	setCommaList(q, "condition", p.Conditions)
+	setString(q, "user", user)
+	setJoinedList(q, "condition", conditions)
 	setInt(q, "limit", p.Limit)
 	setString(q, "cursor", p.Cursor)
 	setString(q, "status", string(p.Status))
@@ -261,7 +263,10 @@ type PositionsSnapshotParams struct {
 	Cursor string
 }
 
-func (p PositionsSnapshotParams) values() url.Values {
+func (p *PositionsSnapshotParams) values() url.Values {
+	if p == nil {
+		return nil
+	}
 	q := url.Values{}
 	setString(q, "user", p.User)
 	setString(q, "date", p.Date)
@@ -348,8 +353,9 @@ func (t *Trade) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, &out); err != nil {
 		return err
 	}
+	raw := t.Raw[:0]
 	*t = Trade(out)
-	t.Raw = append(t.Raw[:0], data...)
+	t.Raw = append(raw, data...)
 	return nil
 }
 
@@ -368,7 +374,10 @@ type TradeParams struct {
 	Side         string
 }
 
-func (p TradeParams) values() url.Values {
+func (p *TradeParams) valuesWith(conditions []string) url.Values {
+	if p == nil {
+		return nil
+	}
 	q := url.Values{}
 	setString(q, "user", p.User)
 	setInt(q, "limit", p.Limit)
@@ -378,7 +387,7 @@ func (p TradeParams) values() url.Values {
 	setFloat(q, "filter_amount", p.FilterAmount)
 	setInt64(q, "start", p.Start)
 	setInt64(q, "end", p.End)
-	setCommaList(q, "condition", p.Conditions)
+	setJoinedList(q, "condition", conditions)
 	setIntList(q, "event_id", p.EventIDs)
 	setString(q, "side", p.Side)
 	return q
@@ -418,8 +427,9 @@ func (a *Activity) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, &out); err != nil {
 		return err
 	}
+	raw := a.Raw[:0]
 	*a = Activity(out)
-	a.Raw = append(a.Raw[:0], data...)
+	a.Raw = append(raw, data...)
 	return nil
 }
 
@@ -439,13 +449,16 @@ type ActivityParams struct {
 	ExcludeDepositsWithdrawals *bool
 }
 
-func (p ActivityParams) values() url.Values {
+func (p *ActivityParams) valuesWith(user string, conditions []string) url.Values {
+	if p == nil {
+		return nil
+	}
 	q := url.Values{}
-	setString(q, "user", p.User)
+	setString(q, "user", user)
 	setInt(q, "limit", p.Limit)
 	setString(q, "cursor", p.Cursor)
 	setCommaList(q, "type", p.Types)
-	setCommaList(q, "condition", p.Conditions)
+	setJoinedList(q, "condition", conditions)
 	setIntList(q, "event_id", p.EventIDs)
 	setString(q, "side", p.Side)
 	setInt64(q, "start", p.Start)
@@ -493,9 +506,12 @@ type HoldersParams struct {
 	IncludePnL *bool
 }
 
-func (p HoldersParams) values() url.Values {
+func (p *HoldersParams) valuesWith(conditions []string) url.Values {
+	if p == nil {
+		return nil
+	}
 	q := url.Values{}
-	setCommaList(q, "condition", p.Conditions)
+	setJoinedList(q, "condition", conditions)
 	setInt(q, "limit", p.Limit)
 	setString(q, "cursor", p.Cursor)
 	setFloat(q, "min_balance", p.MinBalance)
@@ -608,14 +624,17 @@ type ResolutionsParams struct {
 	EventIDs    []int
 }
 
-func (p ResolutionsParams) values() url.Values {
-	q := url.Values{}
-	if qid := strings.TrimSpace(p.QuestionID); qid != "" {
-		q.Set("question_id", qid)
-	} else {
-		setCommaList(q, "question_id", p.QuestionIDs)
+func (p *ResolutionsParams) valuesWith(questionID string, questionIDs, conditions []string) url.Values {
+	if p == nil {
+		return nil
 	}
-	setCommaList(q, "condition", p.Conditions)
+	q := url.Values{}
+	if questionID != "" {
+		q.Set("question_id", questionID)
+	} else {
+		setJoinedList(q, "question_id", questionIDs)
+	}
+	setJoinedList(q, "condition", conditions)
 	setIntList(q, "event_id", p.EventIDs)
 	return q
 }
@@ -648,10 +667,13 @@ type TokensParams struct {
 	Conditions []string
 }
 
-func (p TokensParams) values() url.Values {
+func (p *TokensParams) valuesWith(tokenIDs, conditions []string) url.Values {
+	if p == nil {
+		return nil
+	}
 	q := url.Values{}
-	setCommaList(q, "token_id", p.TokenIDs)
-	setCommaList(q, "condition", p.Conditions)
+	setJoinedList(q, "token_id", tokenIDs)
+	setJoinedList(q, "condition", conditions)
 	return q
 }
 
@@ -674,9 +696,12 @@ type PriceHistoryParams struct {
 	Cursor        string
 }
 
-func (p PriceHistoryParams) values() url.Values {
+func (p *PriceHistoryParams) valuesWith(tokenID string) url.Values {
+	if p == nil {
+		return nil
+	}
 	q := url.Values{}
-	setString(q, "token_id", p.TokenID)
+	setString(q, "token_id", tokenID)
 	setInt64(q, "start", p.Start)
 	setInt64(q, "end", p.End)
 	setString(q, "interval", p.Interval)
@@ -734,9 +759,12 @@ type UserPnlParams struct {
 	Fidelity string
 }
 
-func (p UserPnlParams) values() url.Values {
+func (p *UserPnlParams) valuesWith(user string) url.Values {
+	if p == nil {
+		return nil
+	}
 	q := url.Values{}
-	setString(q, "user", p.User)
+	setString(q, "user", user)
 	setString(q, "interval", p.Interval)
 	setString(q, "fidelity", p.Fidelity)
 	return q
@@ -766,9 +794,12 @@ type UserVolumeParams struct {
 	End   int64
 }
 
-func (p UserVolumeParams) values() url.Values {
+func (p *UserVolumeParams) valuesWith(user string) url.Values {
+	if p == nil {
+		return nil
+	}
 	q := url.Values{}
-	setString(q, "user", p.User)
+	setString(q, "user", user)
 	setInt64(q, "start", p.Start)
 	setInt64(q, "end", p.End)
 	return q
@@ -808,7 +839,10 @@ type LeaderboardParams struct {
 	Cursor     string
 }
 
-func (p LeaderboardParams) values() url.Values {
+func (p *LeaderboardParams) values() url.Values {
+	if p == nil {
+		return nil
+	}
 	q := url.Values{}
 	setString(q, "time_period", p.TimePeriod)
 	setString(q, "category", p.Category)
@@ -826,9 +860,12 @@ type UserLeaderboardParams struct {
 	SortBy     string
 }
 
-func (p UserLeaderboardParams) values() url.Values {
+func (p *UserLeaderboardParams) valuesWith(user string) url.Values {
+	if p == nil {
+		return nil
+	}
 	q := url.Values{}
-	setString(q, "user", p.User)
+	setString(q, "user", user)
 	setString(q, "time_period", p.TimePeriod)
 	setString(q, "category", p.Category)
 	setString(q, "sort_by", p.SortBy)
@@ -861,7 +898,10 @@ type BiggestWinnersParams struct {
 	Cursor     string
 }
 
-func (p BiggestWinnersParams) values() url.Values {
+func (p *BiggestWinnersParams) values() url.Values {
+	if p == nil {
+		return nil
+	}
 	q := url.Values{}
 	setString(q, "time_period", p.TimePeriod)
 	setString(q, "category", p.Category)
@@ -888,7 +928,10 @@ type BuilderLeaderboardParams struct {
 	Cursor     string
 }
 
-func (p BuilderLeaderboardParams) values() url.Values {
+func (p *BuilderLeaderboardParams) values() url.Values {
+	if p == nil {
+		return nil
+	}
 	q := url.Values{}
 	setString(q, "time_period", p.TimePeriod)
 	setInt(q, "limit", p.Limit)
@@ -914,15 +957,12 @@ type BuilderVolumeParams struct {
 	Limit    int
 }
 
-func (p BuilderVolumeParams) values() url.Values {
+func (p *BuilderVolumeParams) values() url.Values {
+	if p == nil {
+		return nil
+	}
 	q := url.Values{}
 	setString(q, "interval", p.Interval)
 	setInt(q, "limit", p.Limit)
 	return q
-}
-
-func setFloat(q url.Values, key string, val *float64) {
-	if val != nil {
-		q.Set(key, strconv.FormatFloat(*val, 'f', -1, 64))
-	}
 }

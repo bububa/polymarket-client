@@ -112,3 +112,21 @@ func TestNewAPIErrorPromotesSnakeCaseCodeOnNon400(t *testing.T) {
 		t.Fatalf("mixed case must not promote Code, got %q", errMixed.Code)
 	}
 }
+
+func TestClientMaxResponseBytesAndNoConnectionKeepAlive(t *testing.T) {
+	t.Parallel()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Connection") != "" {
+			t.Errorf("unexpected Connection header %q", r.Header.Get("Connection"))
+		}
+		_, _ = w.Write([]byte(`{"data":"0123456789abcdef"}`))
+	}))
+	defer srv.Close()
+
+	c := &Client{BaseURL: srv.URL, HTTPClient: srv.Client(), MaxResponseBytes: 8}
+	var out map[string]string
+	if err := c.GetJSON(context.Background(), "/test", nil, AuthNone, &out); err == nil {
+		t.Fatal("expected error when response body exceeds MaxResponseBytes")
+	}
+}

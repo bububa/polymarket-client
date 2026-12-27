@@ -2,6 +2,7 @@ package relayer
 
 import (
 	"context"
+	"errors"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
@@ -158,12 +159,16 @@ func TestDeriveProxyWalletAddressOfficialVector(t *testing.T) {
 	defer srv.Close()
 
 	rc := New(Config{Host: srv.URL})
-	tx, err := rc.WaitTransaction(context.Background(), "tx-ok", 5*time.Millisecond)
-	if err != nil || tx == nil || tx.State != StateConfirmed || tx.TransactionHash != "0xconfirmed" || calls < 2 {
+	var tx Transaction
+	if err := rc.WaitTransaction(context.Background(), "tx-ok", 5*time.Millisecond, &tx); err != nil || tx.State != StateConfirmed || tx.TransactionHash != "0xconfirmed" || calls < 2 {
 		t.Fatalf("WaitTransaction(ok) = %+v, calls=%d, err=%v", tx, calls, err)
 	}
-	if _, err := rc.WaitTransaction(context.Background(), "tx-fail", 5*time.Millisecond); err == nil {
-		t.Fatal("expected WaitTransaction(STATE_FAILED) to return error")
+	var failTx Transaction
+	if err := rc.WaitTransaction(context.Background(), "tx-fail", 5*time.Millisecond, &failTx); err == nil || failTx.State != StateFailed {
+		t.Fatalf("WaitTransaction(STATE_FAILED) = %+v, err=%v", failTx, err)
+	}
+	if err := rc.WaitTransaction(context.Background(), "tx-ok", 5*time.Millisecond, nil); !errors.Is(err, ErrNilOutput) {
+		t.Fatalf("WaitTransaction(nil out) = %v, want ErrNilOutput", err)
 	}
 }
 
@@ -203,8 +208,8 @@ func TestWave41RelayerNotFoundRetryRelayAddressClearAndAutoDerivedProxyWallet(t 
 	defer srv.Close()
 
 	rc := New(Config{Host: srv.URL})
-	tx, err := rc.WaitTransaction(context.Background(), "tx-eventual", 5*time.Millisecond)
-	if err != nil || tx == nil || tx.State != StateMined || txCalls < 2 {
+	var tx Transaction
+	if err := rc.WaitTransaction(context.Background(), "tx-eventual", 5*time.Millisecond, &tx); err != nil || tx.State != StateMined || txCalls < 2 {
 		t.Fatalf("WaitTransaction(eventual) = %+v, calls=%d, err=%v", tx, txCalls, err)
 	}
 

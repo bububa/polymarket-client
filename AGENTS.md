@@ -130,14 +130,15 @@ High-level `OrderBuilder` supports this path when `SignatureTypePoly1271` is set
 ```go
 sigType := clob.SignatureTypePoly1271
 
-order, err := builder.BuildOrder(clob.OrderArgsV2{
+var order clob.SignedOrder
+err := builder.BuildOrder(&clob.OrderArgsV2{
     TokenID:       tokenID,
     Price:         "0.42",
     Size:          "10",
     Side:          clob.Buy,
     SignatureType: &sigType,
     Maker:         depositWallet.Hex(),
-}, clob.CreateOrderOptions{TickSize: "0.01"})
+}, &clob.CreateOrderOptions{TickSize: "0.01"}, &order)
 ```
 
 `SignOrder` also dispatches to the deposit-wallet signing path when `SignatureTypePoly1271` is present. Do not route deposit-wallet orders through the legacy EOA/SAFE/PROXY signing assumptions.
@@ -159,7 +160,7 @@ For deposit wallet collateral refresh:
 ```go
 var out clob.BalanceAllowanceResponse
 
-err := client.UpdateBalanceAllowance(ctx, clob.BalanceAllowanceParams{
+err := client.UpdateBalanceAllowance(ctx, &clob.BalanceAllowanceParams{
     AssetType:     clob.AssetCollateral,
     SignatureType: clob.SignatureTypePoly1271,
 }, &out)
@@ -168,7 +169,7 @@ err := client.UpdateBalanceAllowance(ctx, clob.BalanceAllowanceParams{
 For conditional tokens (v1 CTF uses `AssetConditional`, Protocol V2 uses `AssetConditionalV2`):
 
 ```go
-err := client.UpdateBalanceAllowance(ctx, clob.BalanceAllowanceParams{
+err := client.UpdateBalanceAllowance(ctx, &clob.BalanceAllowanceParams{
     AssetType:     clob.AssetConditionalV2, // or clob.AssetConditional for v1 CTF
     TokenID:       positionID,
     SignatureType: clob.SignatureTypePoly1271,
@@ -358,26 +359,28 @@ Use `OrderBuilder` for trading whenever possible. It handles price conversion, t
 ```go
 b := clob.NewOrderBuilder(client)
 
-resp, err := b.CreateAndPostOrderForToken(ctx, clob.OrderArgsV2{
+var resp clob.PostOrderResponse
+err := b.CreateAndPostOrderForToken(ctx, &clob.OrderArgsV2{
     TokenID: "token-id",
     Price:   "0.50",
     Size:    "10.0",
     Side:    clob.Buy,
-}, clob.GTC, nil)
+}, clob.GTC, nil, &resp)
 ```
 
 Manual advanced build:
 
 ```go
-args := clob.OrderArgsV2{
+args := &clob.OrderArgsV2{
     TokenID: "token-id",
     Price:   "0.50",
     Size:    "10.0",
     Side:    clob.Buy,
 }
-opts := clob.CreateOrderOptions{TickSize: "0.01", NegRisk: false}
+opts := &clob.CreateOrderOptions{TickSize: "0.01", NegRisk: false}
 
-order, err := b.BuildOrder(args, opts)
+var order clob.SignedOrder
+err := b.BuildOrder(args, opts, &order)
 ```
 
 Market order semantics:
@@ -453,7 +456,9 @@ Deposit-wallet WALLET batch signing should also get a golden vector if an offici
 ## Conventions
 
 - JSON serialization uses shared scalar types to handle Polymarket's string-encoded decimals.
-- URL query parameters use struct tags `` `url:"param_name,omitempty"` `` and reflection helpers.
+- URL query parameters use explicit typed `toQuery()` / `appendQuery()` / `values()` helpers (no runtime `reflect` in hot paths).
+- Direct non-trivial struct request/filter/args parameters take pointers (`*T`), and struct/Page responses accept caller-provided `out *T` pre-allocation with `ErrNilOutput` pre-checks before network I/O; collection returns (`([]T, error)`, `(map[K]V, error)`) and ergonomic constructors/variadics stay idiomatic.
+- All HTTP packages (`clob`, `data`, `gamma`, `bridge`, `relayer`, `combo`) share `internal/polyhttp.Client` with bounded 32 MiB default response reads and `WriteHeaders` zero-map-alloc auth writers.
 - Do not export or recommend imports from `internal/` packages in docs or examples.
 - Keep chain-specific contract addresses in `clob/contracts.go`.
 - Keep relayer wire schema in `relayer/types.go`.

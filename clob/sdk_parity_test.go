@@ -63,8 +63,8 @@ func TestOrderBuilderGetMarketOptionsAutoDetectsV2(t *testing.T) {
 
 	builder := NewOrderBuilder(NewClient(srv.URL))
 
-	v2Opts, err := builder.GetMarketOptions(context.Background(), v2ID.String())
-	if err != nil {
+	var v2Opts GetMarketOptionsResponse
+	if err := builder.GetMarketOptions(context.Background(), v2ID.String(), &v2Opts); err != nil {
 		t.Fatal(err)
 	}
 	if !v2Opts.ProtocolV2 || v2Opts.NegRisk || v2Opts.TickSize != "0.005" {
@@ -74,8 +74,8 @@ func TestOrderBuilderGetMarketOptionsAutoDetectsV2(t *testing.T) {
 		t.Fatalf("expected /neg-risk to be skipped for V2 position ID, got %d calls", negRiskCalled)
 	}
 
-	v1Opts, err := builder.GetMarketOptions(context.Background(), v1ID.String())
-	if err != nil {
+	var v1Opts GetMarketOptionsResponse
+	if err := builder.GetMarketOptions(context.Background(), v1ID.String(), &v1Opts); err != nil {
 		t.Fatal(err)
 	}
 	if v1Opts.ProtocolV2 || !v1Opts.NegRisk || negRiskCalled != 1 {
@@ -195,7 +195,7 @@ func TestCLOBOfficialSDKParityEndpoints(t *testing.T) {
 	}
 
 	sigType := SignatureTypePoly1271
-	if err := l2Client.DropNotifications(context.Background(), DropNotificationParams{
+	if err := l2Client.DropNotifications(context.Background(), &DropNotificationParams{
 		IDs:           []string{"1", "2", "3"},
 		SignatureType: &sigType,
 	}); err != nil {
@@ -205,11 +205,11 @@ func TestCLOBOfficialSDKParityEndpoints(t *testing.T) {
 	// Public client (no L2 creds) for /builder/trades and /fees/builder-fees/{builderCode}
 	pubClient := NewClient(srv.URL)
 	var bTrades Page[BuilderTrade]
-	if err := pubClient.GetBuilderTrades(context.Background(), BuilderTradeParams{BuilderCode: ZeroBytes32}, &bTrades); err == nil {
+	if err := pubClient.GetBuilderTrades(context.Background(), &BuilderTradeParams{BuilderCode: ZeroBytes32}, &bTrades); err == nil {
 		t.Fatal("expected error for zero builder_code")
 	}
 	code := "0x0000000000000000000000000000000000000000000000000000000000000001"
-	if err := pubClient.GetBuilderTrades(context.Background(), BuilderTradeParams{BuilderCode: code}, &bTrades); err != nil {
+	if err := pubClient.GetBuilderTrades(context.Background(), &BuilderTradeParams{BuilderCode: code}, &bTrades); err != nil {
 		t.Fatal(err)
 	}
 	if len(bTrades.Data) != 1 || bTrades.Data[0].ErrMsg != "slippage" || bTrades.Data[0].BuilderCode != "0x01" || bTrades.Data[0].BuilderFee != 0.12 {

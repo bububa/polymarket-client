@@ -45,7 +45,12 @@ CLOB paginated responses use `shared.Page[T]` (`next_cursor`, `limit`), Data API
 
 ### Query Parameters
 
-Struct fields used as URL query params use `` `url:"param,omitempty"` `` tags (in `clob/`) or explicit query builders (`data/`, `gamma/`, `bridge/`). Follow the existing package pattern rather than adding new serialization libraries.
+URL query parameters use explicit typed `toQuery()` / `appendQuery()` / `values()` builders across all packages (`clob/`, `data/`, `gamma/`, `bridge/`, `relayer/`, `combo/`) with zero runtime reflection. Follow the existing package pattern rather than adding reflection or third-party serialization libraries.
+
+### Request & Response Conventions
+
+- Pass direct non-trivial request/filter/args structs as pointers (`*T`).
+- Accept caller-provided `out *T` pre-allocation for struct and `Page` responses, guarding against `nil` with `ErrNilOutput` before making network calls. Keep collection returns (`([]T, error)`, `(map[K]V, error)`) idiomatic.
 
 ### Documentation
 

@@ -163,20 +163,21 @@ func TestCLOBNewEndpointsAndValidations(t *testing.T) {
 	}
 
 	// Dec 14 validation: asset_id without market rejected locally
-	if _, err := client.GetOpenOrdersPage(ctx, OpenOrderParams{AssetID: "123"}); err == nil {
+	var openPage Page[OpenOrder]
+	if err := client.GetOpenOrdersPage(ctx, &OpenOrderParams{AssetID: "123"}, &openPage); err == nil {
 		t.Fatal("expected error when filtering /data/orders by asset_id without market")
 	}
 
 	// Wallet open orders & cancel wallet orders
 	var walletOrders WalletOpenOrdersPage
-	if err := client.GetWalletOpenOrders(ctx, WalletOpenOrderParams{SessionKeys: []string{"0x1", "0x2"}, Cursor: "cur1"}, &walletOrders); err != nil || len(walletOrders.Data) != 1 {
+	if err := client.GetWalletOpenOrders(ctx, &WalletOpenOrderParams{SessionKeys: []string{"0x1", "0x2"}, Cursor: "cur1"}, &walletOrders); err != nil || len(walletOrders.Data) != 1 {
 		t.Fatalf("GetWalletOpenOrders = %+v, err=%v", walletOrders, err)
 	}
-	if err := client.CancelWalletOrders(ctx, CancelWalletOrdersRequest{}, &CancelOrdersResponse{}); err == nil {
+	if err := client.CancelWalletOrders(ctx, &CancelWalletOrdersRequest{}, &CancelOrdersResponse{}); err == nil {
 		t.Fatal("expected error when neither order_ids nor all=true is set")
 	}
 	var cancelResp CancelOrdersResponse
-	if err := client.CancelWalletOrders(ctx, CancelWalletOrdersRequest{All: true}, &cancelResp); err != nil || len(cancelResp.Canceled) != 1 {
+	if err := client.CancelWalletOrders(ctx, &CancelWalletOrdersRequest{All: true}, &cancelResp); err != nil || len(cancelResp.Canceled) != 1 {
 		t.Fatalf("CancelWalletOrders = %+v, err=%v", cancelResp, err)
 	}
 
@@ -192,7 +193,7 @@ func TestCLOBNewEndpointsAndValidations(t *testing.T) {
 	if err := client.CancelOrders(ctx, make([]string, 1001), &cancelResp); err == nil {
 		t.Fatal("expected error for >1000 cancel order IDs")
 	}
-	if err := client.CancelWalletOrders(ctx, CancelWalletOrdersRequest{OrderIDs: make([]string, 1001)}, &cancelResp); err == nil {
+	if err := client.CancelWalletOrders(ctx, &CancelWalletOrdersRequest{OrderIDs: make([]string, 1001)}, &cancelResp); err == nil {
 		t.Fatal("expected error for >1000 wallet cancel order IDs")
 	}
 
@@ -206,7 +207,7 @@ func TestCLOBNewEndpointsAndValidations(t *testing.T) {
 
 	// TotalUserEarning native/sponsored breakdown
 	var totals []TotalUserEarning
-	if err := client.GetTotalEarningsForUserForDayWithParams(ctx, UserRewardsParams{Date: "2026-12-01"}, &totals); err != nil {
+	if err := client.GetTotalEarningsForUserForDayWithParams(ctx, &UserRewardsParams{Date: "2026-12-01"}, &totals); err != nil {
 		t.Fatal(err)
 	}
 	if len(totals) != 1 || totals[0].NativeEarnings == nil || *totals[0].NativeEarnings != 10.5 || totals[0].SponsoredEarnings == nil || *totals[0].SponsoredEarnings != 5.0 {
