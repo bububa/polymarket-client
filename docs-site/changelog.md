@@ -4,7 +4,7 @@ outline: deep
 
 # Changelog
 
-## Unreleased
+## v1.4.0 (2026-12-27)
 
 ### Breaking Changes
 
