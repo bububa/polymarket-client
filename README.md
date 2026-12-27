@@ -114,7 +114,11 @@ func main() {
     if err != nil {
         panic(err)
     }
-    fmt.Printf("Order placed: %s (success=%v)\n", resp.OrderID, resp.Success)
+    if !resp.IsAccepted() {
+        fmt.Printf("Order rejected (%s) %s\n", resp.Status, resp.ErrorMsg)
+        return
+    }
+    fmt.Printf("Order placed %s\n", resp.OrderID)
 }
 ```
 
@@ -137,9 +141,16 @@ if err := b.BuildOrder(args, opts, &order); err != nil {
     panic(err)
 }
 
-// Then post manually
+// Submit the same signed order after checking its exchange approval.
+if err := client.CheckOrderApproval(ctx, &order, opts); err != nil {
+    return err
+}
 var resp clob.PostOrderResponse
-err := b.CreateAndPostOrder(ctx, args, opts, clob.GTC, nil, &resp)
+err := client.PostOrder(ctx, &clob.PostOrderRequest{
+    Owner: client.Credentials().Key,
+    Order: order,
+    OrderType: clob.GTC,
+}, &resp)
 ```
 
 > **Note**: `OrderBuilder` only constructs, validates, signs, and optionally
@@ -147,7 +158,17 @@ err := b.CreateAndPostOrder(ctx, args, opts, clob.GTC, nil, &resp)
 > open-order capacity. The caller is responsible for ensuring sufficient
 > funds before posting.
 
+### Read placement results
+
+Always check the returned error before inspecting a receipt. If `errors.Is(err, clob.ErrOrderResultUnknown)`, reconcile affected orders before retrying. A batch can contain valid receipts at their original indices alongside an error. For a valid receipt use `resp.IsAccepted()` to distinguish an accepted order from a placement rejection.
+
+`MakingAmount` and `TakingAmount` are `decimal.Decimal` values from the maker and taker sides. They preserve the wire units. Empty strings decode as zero. For six-decimal fixed-point values, `resp.MakingAmount.Shift(-6)` converts to display units. Read `OpenOrder.SizeMatched` for cumulative fills.
+
+`hashes, err := client.WaitForOrderFillSettlement(ctx, &resp)` waits only for trade IDs in the placement receipt. It skips failed fills, returns `clob.ErrOrderFillsFailed` when all fail and defaults to a 30-second timeout if the context has no deadline. A timeout leaves the placement unchanged.
+
 ### Check approvals before posting
+
+Structured Protocol V2 IDs automatically select ExchangeV3 and domain `"3"` for both order builders and `SignOrder`. Set `NegRisk` for V1 negative-risk markets. For a session key, configure `clob.WithSessionWallet(wallet)` with the trusted deposit wallet address from your account configuration. This enables session signing and lets the approval check verify the maker. Owner checks use the signer's EOA, proxy, Safe or derived Beacon/UUPS wallet.
 
 Use the same market options for signing and checking. `CheckOrderApproval` reads the authenticated account's cached allowances. It never increases an allowance, sends a transaction or checks available funds. The BUY check applies the maximum pUSD allowance rule announced for December 29, 2026. SELL checks the position operator for the selected exchange.
 
@@ -270,7 +291,7 @@ Use `DepositWalletBatch` / `DepositWalletBatchRelayerRequest` only when you need
 | --------------------------------------------- | ----------------------------------------------------------------- | -------------------------------------------------------- | -------------------- |
 | [`clob`](#clob-package)                       | CLOB v2 & Protocol V2 — orders, markets, positions, session keys  | `https://clob.polymarket.com`                            | Depends on endpoint  |
 | [`clob/ws`](#websocket-clobws)                | WebSocket live order book, prices & user events                   | `wss://ws-subscriptions-clob.polymarket.com`             | L2 (user only)       |
-| [`clob/ws/polybolt`](#polybolt-websocket-clobwspolybolt) | PolyBolt live crypto/equity/TWAP prices & esports feeds | `wss://ws-live-v2.polymarket.com/ws`                     | CLOB creds (+ CL key)|
+| [`clob/ws/polybolt`](#polybolt-websocket-clobwspolybolt) | PolyBolt live crypto/equity/TWAP prices & esports feeds | `wss://ws-live-v2.polymarket.com/ws`                     | CLOB credentials or access token (+ CL key) |
 | [`combo`](#combo-package)                     | Combo market discovery and maker RFQ REST                         | `https://combos-rfq-api.polymarket.com`                  | Maker writes only    |
 | [`combo/ws`](#combo-package)                  | Authenticated Combo RFQ quoter session                            | `wss://combos-rfq-gateway-quoter.polymarket.com/ws/rfq`  | CLOB credentials     |
 | [`relayer`](#relayer-package)                 | Submit signed on-chain transactions & session-key authorizations  | `https://relayer-v2.polymarket.com`                      | API key / Builder    |
@@ -544,7 +565,8 @@ err = client.UpdateBalanceAllowance(ctx, &clob.BalanceAllowanceParams{
 | `GetOpenOrders`          | `/data/orders`               | List open orders from the current page                        |
 | `GetOpenOrdersPage`      | `/data/orders`               | Return paginated open orders (`asset_id` requires `market`)   |
 | `GetWalletOpenOrders`    | `/data/wallet-open-orders`   | List deposit-wallet open orders across API keys / session keys|
-| `GetTrades`              | `/data/trades`               | List user trades                                              |
+| `GetTrades` | `/data/trades` | List user trades. Repeated cursors return `ErrTradeCursorRepeated` |
+| `WaitForOrderFillSettlement` | `/data/trades?id=…` | Wait for placement fills and return confirmed hashes |
 | `IsOrderScoring`         | `/order-scoring`             | Check if order is scoring                                     |
 | `AreOrdersScoring` / `AreOrdersScoringByQuery` | `/orders-scoring` (POST/GET) | Batch scoring check                           |
 | `GetBalanceAllowance`    | `/balance-allowance`         | Token balance + allowance (`COLLATERAL`/`CONDITIONAL`/`CONDITIONAL-V2`) |

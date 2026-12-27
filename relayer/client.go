@@ -17,6 +17,8 @@ import (
 )
 
 var (
+	// ErrSubmissionUnknown means the submit receipt cannot be used to track execution.
+	ErrSubmissionUnknown = errors.New("relayer: submission result unknown")
 	// ErrNilOutput is returned when a caller passes a nil output pointer.
 	ErrNilOutput = errors.New("relayer: output parameter must not be nil")
 	// ErrMissingIdentifier is returned when a required ID or address is missing.
@@ -95,7 +97,19 @@ func (c *Client) SubmitTransaction(ctx context.Context, req *SubmitTransactionRe
 	if out == nil {
 		return ErrNilOutput
 	}
-	return c.do(ctx, http.MethodPost, "/submit", nil, req, polyhttp.Fresh(out))
+	var raw []byte
+	if err := c.do(ctx, http.MethodPost, "/submit", nil, req, &raw); err != nil {
+		return err
+	}
+	var receipt SubmitTransactionResponse
+	if err := json.Unmarshal(raw, &receipt); err != nil {
+		return fmt.Errorf("%w: %w", ErrSubmissionUnknown, err)
+	}
+	if strings.TrimSpace(receipt.TransactionID) == "" || strings.TrimSpace(receipt.State) == "" {
+		return fmt.Errorf("%w: missing transactionID or state", ErrSubmissionUnknown)
+	}
+	*out = receipt
+	return nil
 }
 
 // GetTransaction writes a relayer transaction by out.TransactionID into out.

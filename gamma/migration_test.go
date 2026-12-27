@@ -131,3 +131,77 @@ func TestOutcomeIDsDoNotCrossProtocolVersions(t *testing.T) {
 		t.Fatal("guessed IDs for an unknown version")
 	}
 }
+
+func TestEventKeysetHistoricalMarketAndRelations(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"events":[{"id":"1","parentEvent":"parent","parentEventId":"7","negRiskAugmented":false,
+            "eventMetadata":{"source":"schedule"},"bestLines":[{"id":"1","line":0}],
+            "externalPartners":[{"id":1,"eventId":"1","partnerId":2,"externalId":"other","partner":{"id":2,"name":"partner"}}],
+            "chats":[{"channelName":"channel"}],"templates":[{"displayName":"name"}],"collections":[{"title":"collection"}],
+            "categories":[{"id":"5"}],"eventCreators":[{"creatorURL":"url"}],"tags":[{"templates":[{"eventSlug":"slug"}]}],
+            "series":[{"categories":[{"id":"3"}],"chats":[{"live":false}],"collections":[{"id":"4"}]}],
+            "markets":[{"id":"245948","umaEndDate":"November 1, 2022","umaEndDateIso":"2022-11-01",
+            "approved":true,"tradingEligible":false,"submitted_by":"maker","resolutionMechanism":"oracle","fallbackResolutionType":"none",
+            "secondsDelay":3,"takerDelayMs":250,"version":"v2","outcomes":"[\"Up\",\"Down\"]","positionIds":["10","11"],
+            "clobTokenIds":["20","21"],"outcomePrices":["0","1"]}]},{"id":"2"}],"next_cursor":"next"}`)
+	}))
+	defer server.Close()
+	var page EventKeysetPage
+	if err := New(Config{Host: server.URL}).ListEventsKeyset(t.Context(), nil, &page); err != nil {
+		t.Fatal(err)
+	}
+	if len(page.Events) != 2 || page.NextCursor != "next" {
+		t.Fatal("incomplete page")
+	}
+	e := page.Events[0]
+	if *e.ParentEvent != "parent" || *e.ParentEventID != 7 || *e.NegRiskAugmented || string(e.EventMetadata["source"]) != `"schedule"` || *e.BestLines[0].Line != 0 || e.ExternalPartners[0].Partner.Name != "partner" {
+		t.Fatal("lost event fields")
+	}
+	if *e.Chats[0].ChannelName != "channel" || *e.Templates[0].DisplayName != "name" || *e.Collections[0].Title != "collection" || e.Categories[0].ID != "5" || *e.EventCreators[0].CreatorURL != "url" || *e.Tags[0].Templates[0].EventSlug != "slug" {
+		t.Fatal("lost event relations")
+	}
+	series := e.Series[0]
+	if *series.Chats[0].Live || series.Categories[0].ID != "3" || series.Collections[0].ID != "4" {
+		t.Fatal("lost series relations")
+	}
+	m := e.Markets[0]
+	if m.UMAEndDate.Time().Format("2006-01-02") != "2022-11-01" || !*m.Approved || *m.TradingEligible || *m.SubmittedBy != "maker" || *m.ResolutionMechanism != "oracle" || *m.FallbackResolutionType != "none" || *m.TakerDelayMs != 250 {
+		t.Fatal("lost market fields")
+	}
+	assets, err := m.OutcomeAssets()
+	if err != nil || len(assets) != 2 || assets[0].Label != "Up" || assets[0].AssetID != "10" || *assets[0].Price != 0 {
+		t.Fatalf("%+v %v", assets, err)
+	}
+	m.Version = "v1"
+	assets, err = m.OutcomeAssets()
+	if err != nil || assets[1].AssetID != "21" {
+		t.Fatalf("%+v %v", assets, err)
+	}
+	m.Outcomes = m.Outcomes[:1]
+	if _, err := m.OutcomeAssets(); err == nil {
+		t.Fatal("mismatched labels")
+	}
+	raw, err := json.Marshal(m)
+	if err != nil || strings.Contains(string(raw), "secondsDelay") {
+		t.Fatalf("retired field returned: %v", err)
+	}
+}
+
+func TestGammaDateAndSportFields(t *testing.T) {
+	var market Market
+	for _, v := range []string{`"2022-11-01"`, `"2022-11-01T00:00:00Z"`, `"November 1, 2022"`, `null`} {
+		if err := json.Unmarshal([]byte(`{"umaEndDate":`+v+`}`), &market); err != nil {
+			t.Fatal(err)
+		}
+		if (market.UMAEndDate == nil) != (v == "null") {
+			t.Fatal(v)
+		}
+	}
+	if err := json.Unmarshal([]byte(`{"umaEndDate":"not a date"}`), &market); err == nil {
+		t.Fatal("invalid date silently accepted")
+	}
+	var sport SportsMetadata
+	if err := json.Unmarshal([]byte(`{"tagId":1,"primaryTagId":105925}`), &sport); err != nil || sport.TagID != 1 || sport.PrimaryTagID == nil || *sport.PrimaryTagID != 105925 {
+		t.Fatalf("%+v %v", sport, err)
+	}
+}

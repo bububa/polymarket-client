@@ -16,6 +16,8 @@ client := relayer.New(relayer.Config{
 })
 ```
 
+`SubmitTransaction` requires a nonempty `transactionID` and `state`. If the receipt is missing or malformed, the error wraps `relayer.ErrSubmissionUnknown`. Check recent transactions before retrying. The caller's prior output stays unchanged on failure.
+
 ## Endpoints
 
 | Method | Description |

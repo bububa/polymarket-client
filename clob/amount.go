@@ -182,7 +182,7 @@ func computeLimitOrderAmountsRat(p *big.Rat, priceRaw, size string, side Side, t
 //	makerAmount = floor(amount x 1e6 to 2 decimals)       (tokens offered)
 //	takerAmount = ceil(amount x price x 1e6 to 4 decimals) (USDC wanted)
 //
-// We ceil the takerAmount so the implied execution price never worsens the user's worstPrice,
+// Without a tick we ceil the takerAmount so the implied execution price never worsens the user's worstPrice,
 // while matching CLOB market-order precision requirements.
 //
 // py-clob-client-v2 rounds market order amounts using its v2 builder rules.
@@ -195,10 +195,10 @@ func computeMarketOrderAmounts(price, amount string, side Side) (makerAmount, ta
 	if err != nil {
 		return "", "", err
 	}
-	return computeMarketOrderAmountsRat(p, price, amount, side)
+	return computeMarketOrderAmountsRat(p, price, amount, side, nil)
 }
 
-func computeMarketOrderAmountsRat(p *big.Rat, priceRaw, amount string, side Side) (makerAmount, takerAmount string, err error) {
+func computeMarketOrderAmountsRat(p *big.Rat, priceRaw, amount string, side Side, tick *big.Rat) (makerAmount, takerAmount string, err error) {
 	a, err := parseRat(amount, "amount")
 	if err != nil {
 		return "", "", err
@@ -219,9 +219,21 @@ func computeMarketOrderAmountsRat(p *big.Rat, priceRaw, amount string, side Side
 	actualMakerAmount := new(big.Rat).Quo(new(big.Rat).SetInt(makerInt), orderScaleRat)
 
 	if side == Buy {
-		// makerAmount = USDC (floor), takerAmount = USDC / price (ceil → protects worst price)
+		// makerAmount = USDC (floor), takerAmount = USDC / price
 		takerScaled := actualMakerAmount.Quo(actualMakerAmount, p)
 		takerScaled.Mul(takerScaled, orderScaleRat)
+		if cfg, ok := roundingConfigForTickRat(tick); ok {
+			// Rounding up shares can miss the exact limit price. Floor shares
+			// only when the next executable price remains unreachable even at
+			// the venue's finest supported tick.
+			shares := truncRatToQuantumBI(takerScaled, cfg.amountQuantum)
+			nextPrice := new(big.Rat).Add(p, ratTickTenthM)
+			nextCost := new(big.Rat).Mul(nextPrice, new(big.Rat).SetInt(shares))
+			if shares.Sign() == 0 || nextCost.Cmp(new(big.Rat).SetInt(makerInt)) <= 0 {
+				return "", "", fmt.Errorf("polymarket: cannot preserve BUY price limit at this amount and tick size")
+			}
+			return makerInt.String(), shares.String(), nil
+		}
 		return makerInt.String(), ceilRatToQuantumBI(takerScaled, marketTakerQuantumBI).String(), nil
 	}
 	// seller: makerAmount = shares (floor), takerAmount = shares x price (ceil → protects worst price)

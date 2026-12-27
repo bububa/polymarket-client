@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/url"
 	"strings"
+	"time"
 
 	pmtypes "github.com/bububa/polymarket-client/shared"
 )
@@ -142,7 +143,6 @@ type Market struct {
 	ResolvedBy                   string               `json:"resolvedBy,omitempty"`
 	ClosedTime                   *pmtypes.Time        `json:"closedTime,omitempty"`
 	TakerDelayMs                 *pmtypes.Int         `json:"takerDelayMs,omitempty"`
-	SecondsDelay                 *pmtypes.Int         `json:"secondsDelay,omitempty"`
 	FeesEnabled                  *bool                `json:"feesEnabled,omitempty"`
 	FeeType                      string               `json:"feeType,omitempty"`
 	MakerRebatesFeeShareBps      *pmtypes.Float64     `json:"makerRebatesFeeShareBps,omitempty"`
@@ -233,6 +233,19 @@ type Market struct {
 	WideFormat                   *bool                `json:"wideFormat,omitempty"`
 	XAxisValue                   *string              `json:"xAxisValue,omitempty"`
 	YAxisValue                   *string              `json:"yAxisValue,omitempty"`
+
+	InternalUsers            []InternalUser  `json:"internalUsers,omitempty"`
+	Markets                  []RelatedMarket `json:"markets,omitempty"`
+	TradingEligible          *bool           `json:"tradingEligible,omitempty"`
+	ResolutionMechanism      *string         `json:"resolutionMechanism,omitempty"`
+	FallbackResolutionType   *string         `json:"fallbackResolutionType,omitempty"`
+	Approved                 *bool           `json:"approved,omitempty"`
+	SubmittedBy              *string         `json:"submitted_by,omitempty"`
+	CategoryMailchimpTag     *string         `json:"categoryMailchimpTag,omitempty"`
+	SentDiscord              *bool           `json:"sentDiscord,omitempty"`
+	TwitterCardLastRefreshed *string         `json:"twitterCardLastRefreshed,omitempty"`
+	TwitterCardLastValidated *string         `json:"twitterCardLastValidated,omitempty"`
+	TwitterCardLocation      *string         `json:"twitterCardLocation,omitempty"`
 }
 
 // Instrument returns the market's directional instrument metadata when both
@@ -278,170 +291,219 @@ func (m *Market) OutcomeAssetIDs() ([]string, error) {
 	}
 }
 
+// OutcomeAsset associates an outcome with its tradable protocol-specific ID.
+type OutcomeAsset struct {
+	Label   string
+	AssetID string
+	Price   *pmtypes.Float64
+}
+
+// OutcomeAssets pairs the wire arrays by index, rejecting incomplete mappings.
+func (m *Market) OutcomeAssets() ([]OutcomeAsset, error) {
+	ids, err := m.OutcomeAssetIDs()
+	if err != nil {
+		return nil, err
+	}
+	if len(m.Outcomes) != len(ids) || (len(m.OutcomePrices) != 0 && len(m.OutcomePrices) != len(ids)) {
+		return nil, errors.New("gamma: mismatched outcome, asset ID or price counts")
+	}
+	assets := make([]OutcomeAsset, len(ids))
+	for i, id := range ids {
+		if strings.TrimSpace(id) == "" {
+			return nil, fmt.Errorf("gamma: missing asset ID for outcome %d", i)
+		}
+		assets[i] = OutcomeAsset{Label: m.Outcomes[i], AssetID: id}
+		if len(m.OutcomePrices) != 0 {
+			assets[i].Price = new(m.OutcomePrices[i])
+		}
+	}
+	return assets, nil
+}
+
 // Event describes a Gamma event.
 type Event struct {
-	ID                           pmtypes.Int        `json:"id"`
-	Ticker                       string             `json:"ticker"`
-	Slug                         string             `json:"slug"`
-	Title                        string             `json:"title"`
-	Subtitle                     string             `json:"subtitle"`
-	Description                  string             `json:"description"`
-	ResolutionSource             string             `json:"resolutionSource"`
-	StartDate                    pmtypes.Time       `json:"startDate"`
-	CreationDate                 pmtypes.Time       `json:"creationDate"`
-	EndDate                      pmtypes.Time       `json:"endDate"`
-	Image                        string             `json:"image"`
-	Icon                         string             `json:"icon"`
-	Active                       bool               `json:"active"`
-	Closed                       bool               `json:"closed"`
-	Archived                     bool               `json:"archived"`
-	New                          bool               `json:"new"`
-	Featured                     bool               `json:"featured"`
-	Restricted                   bool               `json:"restricted"`
-	Liquidity                    pmtypes.Float64    `json:"liquidity"`
-	Volume                       pmtypes.Float64    `json:"volume"`
-	OpenInterest                 pmtypes.Float64    `json:"openInterest"`
-	SortBy                       string             `json:"sortBy"`
-	Category                     string             `json:"category"`
-	Subcategory                  string             `json:"subcategory"`
-	IsTemplate                   bool               `json:"isTemplate"`
-	TemplateVariables            string             `json:"templateVariables"`
-	PublishedAt                  pmtypes.Time       `json:"published_at"`
-	CreatedAt                    pmtypes.Time       `json:"createdAt"`
-	UpdatedAt                    pmtypes.Time       `json:"updatedAt"`
-	CreatedBy                    pmtypes.String     `json:"createdBy"`
-	UpdatedBy                    pmtypes.String     `json:"updatedBy"`
-	Version                      string             `json:"version,omitempty"`
-	ModuleType                   string             `json:"moduleType,omitempty"`
-	Competitive                  pmtypes.Float64    `json:"competitive"`
-	Volume24hr                   pmtypes.Float64    `json:"volume24hr"`
-	Volume1wk                    pmtypes.Float64    `json:"volume1wk"`
-	Volume1mo                    pmtypes.Float64    `json:"volume1mo"`
-	Volume1yr                    pmtypes.Float64    `json:"volume1yr"`
-	LiquidityClob                pmtypes.Float64    `json:"liquidityClob"`
-	NegRisk                      bool               `json:"negRisk"`
-	NegRiskMarketID              string             `json:"negRiskMarketID,omitempty"`
-	NegRiskFeeBips               *pmtypes.Int       `json:"negRiskFeeBips,omitempty"`
-	EnableNegRisk                *bool              `json:"enableNegRisk,omitempty"`
-	EnableOrderBook              *bool              `json:"enableOrderBook,omitempty"`
-	Ended                        *bool              `json:"ended,omitempty"`
-	Live                         *bool              `json:"live,omitempty"`
-	CYOM                         *bool              `json:"cyom,omitempty"`
-	ClosedTime                   *pmtypes.Time      `json:"closedTime,omitempty"`
-	StartTime                    *pmtypes.Time      `json:"startTime,omitempty"`
-	EventDate                    string             `json:"eventDate,omitempty"`
-	EventWeek                    *pmtypes.Int       `json:"eventWeek,omitempty"`
-	FinishedTimestamp            *pmtypes.Time      `json:"finishedTimestamp,omitempty"`
-	ParentEventID                *pmtypes.Int       `json:"parentEventId,omitempty"`
-	GameID                       *pmtypes.Int       `json:"gameId,omitempty"`
-	GameStatus                   string             `json:"gameStatus,omitempty"`
-	Score                        string             `json:"score,omitempty"`
-	Elapsed                      string             `json:"elapsed,omitempty"`
-	Period                       string             `json:"period,omitempty"`
-	Sport                        string             `json:"-"`
-	SportObj                     *SportsMetadata    `json:"-"`
-	FeaturedImage                string             `json:"featuredImage,omitempty"`
-	ImageOptimized               *ImageOptimization `json:"imageOptimized,omitempty"`
-	IconOptimized                *ImageOptimization `json:"iconOptimized,omitempty"`
-	FeaturedImageOptimized       *ImageOptimization `json:"featuredImageOptimized,omitempty"`
-	EventMetadata                json.RawMessage    `json:"eventMetadata,omitempty"`
-	Chats                        []json.RawMessage  `json:"chats,omitempty"`
-	Templates                    []json.RawMessage  `json:"templates,omitempty"`
-	BestLines                    []json.RawMessage  `json:"bestLines,omitempty"`
-	ExternalPartners             []json.RawMessage  `json:"externalPartners,omitempty"`
-	EventCreators                []json.RawMessage  `json:"eventCreators,omitempty"`
-	Collections                  []json.RawMessage  `json:"collections,omitempty"`
-	Categories                   []json.RawMessage  `json:"categories,omitempty"`
-	Teams                        []Team             `json:"teams,omitempty"`
-	CommentCount                 pmtypes.Int        `json:"commentCount"`
-	Markets                      []Market           `json:"markets"`
-	Tags                         []Tag              `json:"tags"`
-	Series                       []Series           `json:"series"`
-	Raw                          json.RawMessage    `json:"-"`
-	AutomaticallyActive          *bool              `json:"automaticallyActive,omitempty"`
-	AutomaticallyResolved        *bool              `json:"automaticallyResolved,omitempty"`
-	CantEstimate                 *bool              `json:"cantEstimate,omitempty"`
-	CarouselMap                  *string            `json:"carouselMap,omitempty"`
-	CommentsEnabled              *bool              `json:"commentsEnabled,omitempty"`
-	Deploying                    *bool              `json:"deploying,omitempty"`
-	DeployingTimestamp           *pmtypes.Time      `json:"deployingTimestamp,omitempty"`
-	DisqusThread                 *string            `json:"disqusThread,omitempty"`
-	EstimateValue                *bool              `json:"estimateValue,omitempty"`
-	EstimatedValue               *pmtypes.String    `json:"estimatedValue,omitempty"`
-	FeaturedOrder                *pmtypes.Int       `json:"featuredOrder,omitempty"`
-	GMPChartMode                 *string            `json:"gmpChartMode,omitempty"`
-	PendingDeployment            *bool              `json:"pendingDeployment,omitempty"`
-	ScheduledDeploymentTimestamp *pmtypes.Time      `json:"scheduledDeploymentTimestamp,omitempty"`
-	SeriesSlug                   *string            `json:"seriesSlug,omitempty"`
-	ShowAllOutcomes              *bool              `json:"showAllOutcomes,omitempty"`
-	ShowMarketImages             *bool              `json:"showMarketImages,omitempty"`
-	SpreadsMainLine              *pmtypes.Float64   `json:"spreadsMainLine,omitempty"`
-	SubEvents                    []string           `json:"subEvents,omitempty"`
-	TotalsMainLine               *pmtypes.Float64   `json:"totalsMainLine,omitempty"`
-	TweetCount                   *pmtypes.Int       `json:"tweetCount,omitempty"`
+	ID                     pmtypes.Int        `json:"id"`
+	Ticker                 string             `json:"ticker"`
+	Slug                   string             `json:"slug"`
+	Title                  string             `json:"title"`
+	Subtitle               string             `json:"subtitle"`
+	Description            string             `json:"description"`
+	ResolutionSource       string             `json:"resolutionSource"`
+	StartDate              pmtypes.Time       `json:"startDate"`
+	CreationDate           pmtypes.Time       `json:"creationDate"`
+	EndDate                pmtypes.Time       `json:"endDate"`
+	Image                  string             `json:"image"`
+	Icon                   string             `json:"icon"`
+	Active                 bool               `json:"active"`
+	Closed                 bool               `json:"closed"`
+	Archived               bool               `json:"archived"`
+	New                    bool               `json:"new"`
+	Featured               bool               `json:"featured"`
+	Restricted             bool               `json:"restricted"`
+	Liquidity              pmtypes.Float64    `json:"liquidity"`
+	Volume                 pmtypes.Float64    `json:"volume"`
+	OpenInterest           pmtypes.Float64    `json:"openInterest"`
+	SortBy                 string             `json:"sortBy"`
+	Category               string             `json:"category"`
+	Subcategory            string             `json:"subcategory"`
+	IsTemplate             bool               `json:"isTemplate"`
+	TemplateVariables      string             `json:"templateVariables"`
+	PublishedAt            pmtypes.Time       `json:"published_at"`
+	CreatedAt              pmtypes.Time       `json:"createdAt"`
+	UpdatedAt              pmtypes.Time       `json:"updatedAt"`
+	CreatedBy              pmtypes.String     `json:"createdBy"`
+	UpdatedBy              pmtypes.String     `json:"updatedBy"`
+	Version                string             `json:"version,omitempty"`
+	ModuleType             string             `json:"moduleType,omitempty"`
+	Competitive            pmtypes.Float64    `json:"competitive"`
+	Volume24hr             pmtypes.Float64    `json:"volume24hr"`
+	Volume1wk              pmtypes.Float64    `json:"volume1wk"`
+	Volume1mo              pmtypes.Float64    `json:"volume1mo"`
+	Volume1yr              pmtypes.Float64    `json:"volume1yr"`
+	LiquidityClob          pmtypes.Float64    `json:"liquidityClob"`
+	NegRisk                bool               `json:"negRisk"`
+	NegRiskMarketID        string             `json:"negRiskMarketID,omitempty"`
+	NegRiskFeeBips         *pmtypes.Int       `json:"negRiskFeeBips,omitempty"`
+	EnableNegRisk          *bool              `json:"enableNegRisk,omitempty"`
+	EnableOrderBook        *bool              `json:"enableOrderBook,omitempty"`
+	Ended                  *bool              `json:"ended,omitempty"`
+	Live                   *bool              `json:"live,omitempty"`
+	CYOM                   *bool              `json:"cyom,omitempty"`
+	ClosedTime             *pmtypes.Time      `json:"closedTime,omitempty"`
+	StartTime              *pmtypes.Time      `json:"startTime,omitempty"`
+	EventDate              string             `json:"eventDate,omitempty"`
+	EventWeek              *pmtypes.Int       `json:"eventWeek,omitempty"`
+	FinishedTimestamp      *pmtypes.Time      `json:"finishedTimestamp,omitempty"`
+	ParentEventID          *pmtypes.Int       `json:"parentEventId,omitempty"`
+	GameID                 *pmtypes.Int       `json:"gameId,omitempty"`
+	GameStatus             string             `json:"gameStatus,omitempty"`
+	Score                  string             `json:"score,omitempty"`
+	Elapsed                string             `json:"elapsed,omitempty"`
+	Period                 string             `json:"period,omitempty"`
+	Sport                  string             `json:"-"`
+	SportObj               *SportsMetadata    `json:"-"`
+	FeaturedImage          string             `json:"featuredImage,omitempty"`
+	ImageOptimized         *ImageOptimization `json:"imageOptimized,omitempty"`
+	IconOptimized          *ImageOptimization `json:"iconOptimized,omitempty"`
+	FeaturedImageOptimized *ImageOptimization `json:"featuredImageOptimized,omitempty"`
+
+	EventMetadata    map[string]json.RawMessage `json:"eventMetadata,omitempty"`
+	Chats            []Chat                     `json:"chats,omitempty"`
+	Templates        []Template                 `json:"templates,omitempty"`
+	BestLines        []BestLine                 `json:"bestLines,omitempty"`
+	ExternalPartners []EventExternalPartner     `json:"externalPartners,omitempty"`
+	EventCreators    []EventCreator             `json:"eventCreators,omitempty"`
+	Collections      []Collection               `json:"collections,omitempty"`
+	Categories       []Category                 `json:"categories,omitempty"`
+
+	Teams                        []Team           `json:"teams,omitempty"`
+	CommentCount                 pmtypes.Int      `json:"commentCount"`
+	Markets                      []Market         `json:"markets"`
+	Tags                         []Tag            `json:"tags"`
+	Series                       []Series         `json:"series"`
+	Raw                          json.RawMessage  `json:"-"`
+	AutomaticallyActive          *bool            `json:"automaticallyActive,omitempty"`
+	AutomaticallyResolved        *bool            `json:"automaticallyResolved,omitempty"`
+	CantEstimate                 *bool            `json:"cantEstimate,omitempty"`
+	CarouselMap                  *string          `json:"carouselMap,omitempty"`
+	CommentsEnabled              *bool            `json:"commentsEnabled,omitempty"`
+	Deploying                    *bool            `json:"deploying,omitempty"`
+	DeployingTimestamp           *pmtypes.Time    `json:"deployingTimestamp,omitempty"`
+	DisqusThread                 *string          `json:"disqusThread,omitempty"`
+	EstimateValue                *bool            `json:"estimateValue,omitempty"`
+	EstimatedValue               *pmtypes.String  `json:"estimatedValue,omitempty"`
+	FeaturedOrder                *pmtypes.Int     `json:"featuredOrder,omitempty"`
+	GMPChartMode                 *string          `json:"gmpChartMode,omitempty"`
+	PendingDeployment            *bool            `json:"pendingDeployment,omitempty"`
+	ScheduledDeploymentTimestamp *pmtypes.Time    `json:"scheduledDeploymentTimestamp,omitempty"`
+	SeriesSlug                   *string          `json:"seriesSlug,omitempty"`
+	ShowAllOutcomes              *bool            `json:"showAllOutcomes,omitempty"`
+	ShowMarketImages             *bool            `json:"showMarketImages,omitempty"`
+	SpreadsMainLine              *pmtypes.Float64 `json:"spreadsMainLine,omitempty"`
+	SubEvents                    []string         `json:"subEvents,omitempty"`
+	TotalsMainLine               *pmtypes.Float64 `json:"totalsMainLine,omitempty"`
+	TweetCount                   *pmtypes.Int     `json:"tweetCount,omitempty"`
+
+	InternalUsers         []InternalUser `json:"internalUsers,omitempty"`
+	CountryName           *string        `json:"countryName,omitempty"`
+	ElectionType          *string        `json:"electionType,omitempty"`
+	Color                 *string        `json:"color,omitempty"`
+	SportsradarMatchID    *string        `json:"sportsradarMatchId,omitempty"`
+	HomeTeamName          *string        `json:"homeTeamName,omitempty"`
+	AwayTeamName          *string        `json:"awayTeamName,omitempty"`
+	TurnProviderID        *string        `json:"turnProviderId,omitempty"`
+	LastHighlight         *string        `json:"lastHighlight,omitempty"`
+	LastHighlightType     *string        `json:"lastHighlightType,omitempty"`
+	CumulativeMarkets     *bool          `json:"cumulativeMarkets,omitempty"`
+	RescheduledFromGameID *pmtypes.Int   `json:"rescheduledFromGameId,omitempty"`
+	LastHighlightAt       *pmtypes.Time  `json:"lastHighlightAt,omitempty"`
+	TagLabels             []string       `json:"tag_labels,omitempty"`
+	TagSlugs              []string       `json:"tag_slugs,omitempty"`
+	NegRiskAugmented      *bool          `json:"negRiskAugmented,omitempty"`
+	ParentEvent           *string        `json:"parentEvent,omitempty"`
 }
 
 // Series describes a Gamma series.
 type Series struct {
-	ID                pmtypes.Int       `json:"id"`
-	Ticker            string            `json:"ticker"`
-	Slug              string            `json:"slug"`
-	Title             string            `json:"title"`
-	Subtitle          string            `json:"subtitle"`
-	Description       string            `json:"description"`
-	Image             string            `json:"image"`
-	Icon              string            `json:"icon"`
-	Active            bool              `json:"active"`
-	Closed            bool              `json:"closed"`
-	Archived          bool              `json:"archived"`
-	SeriesType        string            `json:"seriesType,omitempty"`
-	Recurrence        string            `json:"recurrence,omitempty"`
-	Volume            pmtypes.Float64   `json:"volume"`
-	Volume24hr        pmtypes.Float64   `json:"volume24hr,omitempty"`
-	Liquidity         pmtypes.Float64   `json:"liquidity"`
-	CommentCount      pmtypes.Int       `json:"commentCount,omitempty"`
-	TemplateVariables *bool             `json:"templateVariables,omitempty"`
-	StartDate         pmtypes.Time      `json:"startDate"`
-	EndDate           pmtypes.Time      `json:"endDate"`
-	CreatedAt         pmtypes.Time      `json:"createdAt"`
-	UpdatedAt         pmtypes.Time      `json:"updatedAt"`
-	Chats             []json.RawMessage `json:"chats,omitempty"`
-	Collections       []json.RawMessage `json:"collections,omitempty"`
-	Categories        []json.RawMessage `json:"categories,omitempty"`
-	Events            []Event           `json:"events"`
-	Tags              []Tag             `json:"tags"`
-	Raw               json.RawMessage   `json:"-"`
-	CGAssetName       *string           `json:"cgAssetName,omitempty"`
-	CommentsEnabled   *bool             `json:"commentsEnabled,omitempty"`
-	Competitive       *string           `json:"competitive,omitempty"`
-	CreatedBy         *string           `json:"createdBy,omitempty"`
-	Featured          *bool             `json:"featured,omitempty"`
-	IsTemplate        *bool             `json:"isTemplate,omitempty"`
-	Layout            *string           `json:"layout,omitempty"`
-	New               *bool             `json:"new,omitempty"`
-	PublishedAt       *pmtypes.Time     `json:"publishedAt,omitempty"`
-	PythTokenID       *string           `json:"pythTokenID,omitempty"`
-	Restricted        *bool             `json:"restricted,omitempty"`
-	Score             *pmtypes.Int      `json:"score,omitempty"`
-	UpdatedBy         *string           `json:"updatedBy,omitempty"`
+	ID                pmtypes.Int     `json:"id"`
+	Ticker            string          `json:"ticker"`
+	Slug              string          `json:"slug"`
+	Title             string          `json:"title"`
+	Subtitle          string          `json:"subtitle"`
+	Description       string          `json:"description"`
+	Image             string          `json:"image"`
+	Icon              string          `json:"icon"`
+	Active            bool            `json:"active"`
+	Closed            bool            `json:"closed"`
+	Archived          bool            `json:"archived"`
+	SeriesType        string          `json:"seriesType,omitempty"`
+	Recurrence        string          `json:"recurrence,omitempty"`
+	Volume            pmtypes.Float64 `json:"volume"`
+	Volume24hr        pmtypes.Float64 `json:"volume24hr,omitempty"`
+	Liquidity         pmtypes.Float64 `json:"liquidity"`
+	CommentCount      pmtypes.Int     `json:"commentCount,omitempty"`
+	TemplateVariables *bool           `json:"templateVariables,omitempty"`
+	StartDate         pmtypes.Time    `json:"startDate"`
+	EndDate           pmtypes.Time    `json:"endDate"`
+	CreatedAt         pmtypes.Time    `json:"createdAt"`
+	UpdatedAt         pmtypes.Time    `json:"updatedAt"`
+	Chats             []Chat          `json:"chats,omitempty"`
+	Collections       []Collection    `json:"collections,omitempty"`
+	Categories        []Category      `json:"categories,omitempty"`
+	Events            []Event         `json:"events"`
+	Tags              []Tag           `json:"tags"`
+	Raw               json.RawMessage `json:"-"`
+	CGAssetName       *string         `json:"cgAssetName,omitempty"`
+	CommentsEnabled   *bool           `json:"commentsEnabled,omitempty"`
+	Competitive       *string         `json:"competitive,omitempty"`
+	CreatedBy         *string         `json:"createdBy,omitempty"`
+	Featured          *bool           `json:"featured,omitempty"`
+	IsTemplate        *bool           `json:"isTemplate,omitempty"`
+	Layout            *string         `json:"layout,omitempty"`
+	New               *bool           `json:"new,omitempty"`
+	PublishedAt       *pmtypes.Time   `json:"publishedAt,omitempty"`
+	PythTokenID       *string         `json:"pythTokenID,omitempty"`
+	Restricted        *bool           `json:"restricted,omitempty"`
+	Score             *pmtypes.Int    `json:"score,omitempty"`
+	UpdatedBy         *string         `json:"updatedBy,omitempty"`
 }
 
 // Tag describes a Gamma tag.
 type Tag struct {
-	ID                pmtypes.Int       `json:"id"`
-	Label             string            `json:"label"`
-	Slug              string            `json:"slug"`
-	ForceShow         bool              `json:"forceShow"`
-	PublishedAt       pmtypes.Time      `json:"publishedAt"`
-	CreatedBy         pmtypes.Int       `json:"createdBy"`
-	UpdatedBy         pmtypes.Int       `json:"updatedBy"`
-	CreatedAt         pmtypes.Time      `json:"createdAt"`
-	UpdatedAt         pmtypes.Time      `json:"updatedAt"`
-	ForceHide         bool              `json:"forceHide"`
-	IsCarousel        bool              `json:"isCarousel"`
-	ActiveEventsCount *pmtypes.Int      `json:"activeEventsCount,omitempty"`
-	Templates         []json.RawMessage `json:"templates,omitempty"`
-	Raw               json.RawMessage   `json:"-"`
+	ID                pmtypes.Int     `json:"id"`
+	Label             string          `json:"label"`
+	Slug              string          `json:"slug"`
+	ForceShow         bool            `json:"forceShow"`
+	PublishedAt       pmtypes.Time    `json:"publishedAt"`
+	CreatedBy         pmtypes.Int     `json:"createdBy"`
+	UpdatedBy         pmtypes.Int     `json:"updatedBy"`
+	CreatedAt         pmtypes.Time    `json:"createdAt"`
+	UpdatedAt         pmtypes.Time    `json:"updatedAt"`
+	ForceHide         bool            `json:"forceHide"`
+	IsCarousel        bool            `json:"isCarousel"`
+	ActiveEventsCount *pmtypes.Int    `json:"activeEventsCount,omitempty"`
+	Templates         []Template      `json:"templates,omitempty"`
+	Raw               json.RawMessage `json:"-"`
 }
 
 // TagRelationship describes a ranked relationship between two tags.
@@ -501,19 +563,20 @@ type SearchResults struct {
 
 // SportsMetadata describes a sport returned by GET /sports.
 type SportsMetadata struct {
-	ID         pmtypes.Int   `json:"id"`
-	Sport      string        `json:"sport"`
-	Name       string        `json:"name"`
-	Slug       string        `json:"slug"`
-	Label      string        `json:"label"`
-	TagID      pmtypes.Int   `json:"tagId"`
-	CreatedAt  pmtypes.Time  `json:"createdAt"`
-	Image      string        `json:"image"`
-	Resolution string        `json:"resolution"`
-	Ordering   string        `json:"ordering"`
-	Tags       string        `json:"tags"`
-	Series     string        `json:"series"`
-	UpdatedAt  *pmtypes.Time `json:"updatedAt,omitempty"`
+	PrimaryTagID *pmtypes.Int  `json:"primaryTagId,omitempty"`
+	ID           pmtypes.Int   `json:"id"`
+	Sport        string        `json:"sport"`
+	Name         string        `json:"name"`
+	Slug         string        `json:"slug"`
+	Label        string        `json:"label"`
+	TagID        pmtypes.Int   `json:"tagId"`
+	CreatedAt    pmtypes.Time  `json:"createdAt"`
+	Image        string        `json:"image"`
+	Resolution   string        `json:"resolution"`
+	Ordering     string        `json:"ordering"`
+	Tags         string        `json:"tags"`
+	Series       string        `json:"series"`
+	UpdatedAt    *pmtypes.Time `json:"updatedAt,omitempty"`
 }
 
 // Team describes a sports team returned by GET /teams.
@@ -748,11 +811,30 @@ type MakerTiersResponse struct {
 func (m *Market) UnmarshalJSON(data []byte) error {
 	prevID, prevSlug, rawBuf := m.ID, m.Slug, m.Raw[:0]
 	type alias Market
-	var out alias
-	if err := json.Unmarshal(data, &out); err != nil {
+	var wire struct {
+		alias
+		UMAEndDate json.RawMessage `json:"umaEndDate"`
+	}
+	if err := json.Unmarshal(data, &wire); err != nil {
 		return err
 	}
-	*m = Market(out)
+	if raw := wire.UMAEndDate; len(raw) != 0 && !bytes.Equal(raw, []byte("null")) {
+		var date pmtypes.Time
+		if err := json.Unmarshal(raw, &date); err != nil {
+			// Historical Gamma markets can contain calendar dates like "November 1, 2022".
+			var value string
+			if json.Unmarshal(raw, &value) != nil {
+				return fmt.Errorf("gamma: umaEndDate: %w", err)
+			}
+			parsed, parseErr := time.Parse("January 2, 2006", strings.TrimSpace(value))
+			if parseErr != nil {
+				return fmt.Errorf("gamma: umaEndDate: %w", err)
+			}
+			date = pmtypes.Time(parsed)
+		}
+		wire.alias.UMAEndDate = &date
+	}
+	*m = Market(wire.alias)
 	if m.ID == 0 {
 		m.ID = prevID
 	}

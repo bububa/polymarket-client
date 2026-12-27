@@ -21,6 +21,11 @@ import (
 )
 
 var (
+	// ErrOrderResultUnknown means the venue did not return a usable placement receipt.
+	// Reconcile the affected orders before submitting again.
+	ErrOrderResultUnknown = errors.New("polymarket: order placement result unknown")
+	// ErrTradeCursorRepeated indicates an incomplete trade history.
+	ErrTradeCursorRepeated = errors.New("polymarket: repeated trade cursor")
 	// ErrNilOutput is returned when a caller passes a nil output pointer.
 	ErrNilOutput         = errors.New("polymarket: output pointer is nil")
 	errMissingIdentifier = errors.New("polymarket: missing identifier on output value")
@@ -44,6 +49,7 @@ type Client struct {
 	defaultSignatureType *SignatureType
 	rateLimitHandler     func(*RateLimitInfo)
 	sessionSigner        bool
+	sessionWallet        common.Address
 
 	serverTimeMu     sync.Mutex
 	serverTimeOffset int64
@@ -113,6 +119,15 @@ func WithHTTPClient(h *http.Client) Option {
 // wrapper. Owner-only cancellation, authorization and revocation are blocked.
 func WithSessionSigner(enabled bool) Option {
 	return func(c *Client) { c.sessionSigner = enabled }
+}
+
+// WithSessionWallet binds a session signer to its trusted Deposit Wallet for
+// approval checks and enables session signing. Supply this from account configuration.
+func WithSessionWallet(wallet common.Address) Option {
+	return func(c *Client) {
+		c.sessionWallet = wallet
+		c.sessionSigner = true
+	}
 }
 
 // WithCredentials sets Polymarket API credentials for L2-authenticated requests.
@@ -729,7 +744,7 @@ func (c *Client) GetTrades(ctx context.Context, params *TradeParams) ([]Trade, e
 	var page Page[Trade]
 	for cursor != "" && cursor != endCursor {
 		if _, dup := seenCursors[cursor]; dup {
-			break
+			return nil, ErrTradeCursorRepeated
 		}
 		seenCursors[cursor] = struct{}{}
 		localParams.NextCursor = cursor
@@ -738,9 +753,6 @@ func (c *Client) GetTrades(ctx context.Context, params *TradeParams) ([]Trade, e
 			return nil, err
 		}
 		trades = append(trades, page.Data...)
-		if page.NextCursor == "" || page.NextCursor == cursor {
-			break
-		}
 		cursor = page.NextCursor
 	}
 	return trades, nil
@@ -781,18 +793,35 @@ func (c *Client) PostOrder(ctx context.Context, req *PostOrderRequest, out *Post
 	if err := req.validate(); err != nil {
 		return err
 	}
-	var response *PostOrderResponse
-	if err := c.do(ctx, http.MethodPost, "/order", nil, req, 2, &response); err != nil {
+	var raw []byte
+	if err := c.do(ctx, http.MethodPost, "/order", nil, req, 2, &raw); err != nil {
 		return err
 	}
-	if response == nil {
-		return errors.New("polymarket: empty order response")
+	response, err := decodeOrderReceipt(raw)
+	if err != nil {
+		return err
 	}
-	*out = *response
+	*out = response
 	return nil
 }
 
+func decodeOrderReceipt(raw []byte) (PostOrderResponse, error) {
+	var result PostOrderResponse
+	if err := result.decode(raw, true); err != nil {
+		return PostOrderResponse{}, fmt.Errorf("%w: %w", ErrOrderResultUnknown, err)
+	}
+	if result.Success && strings.TrimSpace(result.ErrorMsg) == "" && !result.IsAccepted() {
+		switch strings.ToLower(strings.TrimSpace(result.Status)) {
+		case OrderPostStatusCanceled, OrderPostStatusUnmatched:
+		default:
+			return PostOrderResponse{}, fmt.Errorf("%w: invalid acceptance status or orderID", ErrOrderResultUnknown)
+		}
+	}
+	return result, nil
+}
+
 // PostOrders submits multiple orders in a single batch request (1 to 15 orders).
+// On an invalid receipt, valid results retain their indices. Check the error before retrying.
 // Set PostOnly and DeferExec directly on each PostOrderRequest item.
 // Requires L2 auth.
 func (c *Client) PostOrders(ctx context.Context, reqs []PostOrderRequest) ([]PostOrderResponse, error) {
@@ -807,14 +836,28 @@ func (c *Client) PostOrders(ctx context.Context, reqs []PostOrderRequest) ([]Pos
 			return nil, fmt.Errorf("order %d: %w", i, err)
 		}
 	}
-	var out []PostOrderResponse
-	if err := c.do(ctx, http.MethodPost, "/orders", nil, reqs, 2, &out); err != nil {
+	var raw []byte
+	if err := c.do(ctx, http.MethodPost, "/orders", nil, reqs, 2, &raw); err != nil {
 		return nil, err
 	}
-	if len(out) != len(reqs) {
-		return out, fmt.Errorf("polymarket: got %d results for %d orders", len(out), len(reqs))
+	var receipts []json.RawMessage
+	if err := json.Unmarshal(raw, &receipts); err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrOrderResultUnknown, err)
 	}
-	return out, nil
+	var problems []error
+	if len(receipts) != len(reqs) {
+		problems = append(problems, fmt.Errorf("%w: got %d results for %d orders", ErrOrderResultUnknown, len(receipts), len(reqs)))
+	}
+	out := make([]PostOrderResponse, len(receipts))
+	for i, receipt := range receipts {
+		result, err := decodeOrderReceipt(receipt)
+		if err != nil {
+			problems = append(problems, fmt.Errorf("order %d: %w", i, err))
+			continue
+		}
+		out[i] = result
+	}
+	return out, errors.Join(problems...)
 }
 
 // CancelOrder cancels a single order by its ID.
@@ -1020,7 +1063,15 @@ func (c *Client) SendHeartbeat(ctx context.Context, heartbeatID string, out *Hea
 	if out == nil {
 		return ErrNilOutput
 	}
-	return c.do(ctx, http.MethodPost, "/v1/heartbeats", nil, &HeartbeatRequest{HeartbeatID: heartbeatID}, 2, polyhttp.Fresh(out))
+	var ack HeartbeatResponse
+	if err := c.do(ctx, http.MethodPost, "/v1/heartbeats", nil, &HeartbeatRequest{HeartbeatID: heartbeatID}, 2, &ack); err != nil {
+		return err
+	}
+	if strings.TrimSpace(ack.HeartbeatID) == "" {
+		return errors.New("polymarket: heartbeat response missing heartbeat_id")
+	}
+	*out = ack
+	return nil
 }
 
 // GetEarningsForUserForDay returns the user's reward earnings for a specific date.

@@ -108,3 +108,22 @@ func TestSessionKeyAuthorizeRevokeAndList(t *testing.T) {
 		t.Fatalf("RevokeSessionSigner = %+v, err=%v", revOut, err)
 	}
 }
+
+func TestSessionKeyWindowAndSigningDeadline(t *testing.T) {
+	c := NewClient("", WithSigner(testKey()))
+	args := AuthorizeSessionSignerArgs{
+		DepositWallet: "0x1111111111111111111111111111111111111111",
+		SessionSigner: "0x2222222222222222222222222222222222222222",
+		ValidUntil:    strconv.FormatInt(time.Now().Add(181*24*time.Hour).Unix(), 10),
+		Deadline:      strconv.FormatInt(time.Now().Add(time.Minute).Unix(), 10),
+		Nonce:         "1",
+	}
+	var out relayer.AuthorizeSessionSignerRequest
+	if err := c.BuildAuthorizeSessionSignerRequest(t.Context(), &args, &out); err == nil {
+		t.Fatal("accepted excessive session lifetime")
+	}
+	deadline := strconv.FormatInt(time.Now().Add(5*time.Second).Unix(), 10)
+	if _, err := c.signSessionKeyBatch(testKey().Address(), "1", deadline, []byte{1}); err == nil {
+		t.Fatal("signed with insufficient deadline after nonce lookup")
+	}
+}

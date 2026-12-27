@@ -178,7 +178,7 @@ func TestSignOrderProtocolV2AndSessionSignerEnvelope(t *testing.T) {
 	// EOA v1 vs v2 signatures must differ (domain version "2" vs "3" & CTF Exchange vs ExchangeV3).
 	v1Order := baseOrder(SignatureTypeEOA, signer.Address().Hex(), signer.Address().Hex())
 	v2Order := baseOrder(SignatureTypeEOA, signer.Address().Hex(), signer.Address().Hex())
-	if err := SignOrder(signer, PolygonChainID, &v1Order); err != nil {
+	if err := SignOrder(signer, PolygonChainID, &v1Order, WithSignOrderProtocolV2(false)); err != nil {
 		t.Fatalf("SignOrder v1 failed: %v", err)
 	}
 	if err := SignOrder(signer, PolygonChainID, &v2Order, WithSignOrderProtocolV2(true)); err != nil {

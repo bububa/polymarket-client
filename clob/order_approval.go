@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/bububa/polymarket-client/relayer"
 	"github.com/ethereum/go-ethereum/common"
 )
 
@@ -29,6 +30,10 @@ func (e *OrderApprovalError) Error() string {
 
 // CheckOrderApproval reads the authenticated wallet's exchange approval without
 // changing it. Use the same market options and signature type as the order.
+// Locally signed orders also retain their signing domain for comparison.
+// After JSON transport the caller must supply the original market options.
+// Owners are checked against the derived maker. A session signer requires
+// WithSessionWallet configured independently of the order.
 // BUY requires MAX_UINT256. SELL requires an approved position operator.
 // This does not check balances, refresh the cache or submit a transaction.
 func (c *Client) CheckOrderApproval(ctx context.Context, order *SignedOrder, opts *CreateOrderOptions) error {
@@ -38,20 +43,21 @@ func (c *Client) CheckOrderApproval(ctx context.Context, order *SignedOrder, opt
 	if err := validateUint256String("tokenId", order.TokenID, true, false); err != nil {
 		return err
 	}
-	if c.sessionSigner && order.SignatureType != SignatureTypePoly1271 {
-		return fmt.Errorf("polymarket: session order requires POLY_1271")
-	}
-	if order.SignatureType == SignatureTypeEOA && order.Maker != "" && c.Signer() != nil && !equalAddress(order.Maker, c.Signer().Address().Hex()) {
-		return fmt.Errorf("polymarket: order maker does not match the authenticated EOA")
+	if err := c.checkApprovalMaker(order, c.sessionSigner || (opts != nil && opts.SessionSigner)); err != nil {
+		return err
 	}
 	contracts, err := Contracts(c.auth.ChainID)
 	if err != nil {
 		return err
 	}
-	v2 := IsV2PositionID(order.TokenID.String()) || (opts != nil && opts.ProtocolV2)
-	spender, _ := resolveOrderSigningDomain(contracts, signOrderConfig{protocolV2: v2, negRisk: opts != nil && opts.NegRisk})
+	v2 := opts.usesProtocolV2(order.TokenID.String())
+	spender, version := resolveOrderSigningDomain(contracts, signOrderConfig{protocolV2: v2, negRisk: opts != nil && opts.NegRisk})
 	if spender == (common.Address{}) {
 		return fmt.Errorf("polymarket: exchange is not configured for chain %d", c.auth.ChainID)
+	}
+	expected := orderDomain{chainID: c.auth.ChainID, exchange: spender, version: version}
+	if order.signedDomain != (orderDomain{}) && order.signedDomain != expected {
+		return fmt.Errorf("polymarket: approval exchange or domain differs from the signed order")
 	}
 	params := BalanceAllowanceParams{SignatureType: order.SignatureType}
 	switch order.Side {
@@ -86,4 +92,55 @@ func (c *Client) CheckOrderApproval(ctx context.Context, order *SignedOrder, opt
 		break
 	}
 	return missing
+}
+
+// The allowance endpoint identifies the wallet from credentials and signature_type.
+func (c *Client) checkApprovalMaker(order *SignedOrder, session bool) error {
+	if c.Signer() == nil {
+		return fmt.Errorf("polymarket: approval check requires a signer")
+	}
+	owner := c.Signer().Address()
+	if session && order.SignatureType != SignatureTypePoly1271 {
+		return fmt.Errorf("polymarket: session order requires POLY_1271")
+	}
+	if order.SignatureType == SignatureTypeEOA && order.Maker == "" && order.Signature == "" {
+		return nil // Unsigned EOA drafts use the client signer.
+	}
+	maker, err := validateNonZeroAddress("maker", order.Maker)
+	if err != nil {
+		return err
+	}
+	var expected common.Address
+	switch order.SignatureType {
+	case SignatureTypeEOA:
+		expected = owner
+	case SignatureTypeProxy:
+		expected = relayer.DeriveProxyWalletAddress(owner)
+	case SignatureTypeGnosisSafe:
+		expected, err = relayer.DeriveSafeAddress(owner, c.auth.ChainID)
+	case SignatureTypePoly1271:
+		if order.Signer != "" && !equalAddress(order.Signer, order.Maker) {
+			return fmt.Errorf("polymarket: POLY_1271 maker and signer must match")
+		}
+		if session {
+			if c.sessionWallet == (common.Address{}) {
+				return fmt.Errorf("polymarket: approval check requires WithSessionWallet for a session signer")
+			}
+			expected = c.sessionWallet
+		} else {
+			expected, err = c.DeriveBeaconDepositWalletAddress()
+			if err == nil && maker != expected {
+				expected, err = c.DeriveUupsDepositWalletAddress()
+			}
+		}
+	default:
+		return fmt.Errorf("polymarket: invalid signature type %d", order.SignatureType)
+	}
+	if err != nil {
+		return err
+	}
+	if maker != expected {
+		return fmt.Errorf("polymarket: order maker does not match the authenticated wallet")
+	}
+	return nil
 }

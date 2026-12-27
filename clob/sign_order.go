@@ -33,6 +33,12 @@ const (
 // SignOrderOption customizes how SignOrder builds the EIP-712 domain and defaults.
 type SignOrderOption func(*signOrderConfig)
 
+type orderDomain struct {
+	chainID  int64
+	exchange common.Address
+	version  string
+}
+
 type signOrderConfig struct {
 	negRisk           bool
 	protocolV2        bool
@@ -50,12 +56,23 @@ func WithSignOrderNegRisk(enabled bool) SignOrderOption {
 
 // WithSignOrderProtocolV2 signs against Polymarket Protocol V2 ExchangeV3 using EIP-712 domain version "3".
 func WithSignOrderProtocolV2(enabled bool) SignOrderOption {
-	return func(c *signOrderConfig) { c.protocolV2 = enabled }
+	return func(c *signOrderConfig) {
+		c.protocolV2 = enabled
+		c.domainVersion = ""
+	}
 }
 
 // WithSignOrderDomainVersion overrides the EIP-712 domain version ("2" for CTF v1, "3" for Protocol V2).
 func WithSignOrderDomainVersion(version string) SignOrderOption {
-	return func(c *signOrderConfig) { c.domainVersion = strings.TrimSpace(version) }
+	return func(c *signOrderConfig) {
+		c.domainVersion = strings.TrimSpace(version)
+		switch c.domainVersion {
+		case orderProtocolVersionV2:
+			c.protocolV2 = true
+		case orderProtocolVersion:
+			c.protocolV2 = false
+		}
+	}
 }
 
 // WithSignOrderSessionSigner wraps a Deposit Wallet POLY_1271 signature in the
@@ -94,7 +111,8 @@ func (c *Client) SignOrder(order *SignedOrder, opts ...SignOrderOption) error {
 	return SignOrder(c.auth.Signer, c.auth.ChainID, order, opts...)
 }
 
-// SignOrder fills missing v2 order defaults and writes the EIP-712 signature into order.
+// SignOrder selects the protocol from the asset ID unless explicitly overridden,
+// fills missing defaults and writes the EIP-712 signature into order.
 func SignOrder(signer *polyauth.Signer, chainID int64, order *SignedOrder, opts ...SignOrderOption) error {
 	if signer == nil {
 		return errors.New("polymarket: signer is required to sign order")
@@ -103,7 +121,7 @@ func SignOrder(signer *polyauth.Signer, chainID int64, order *SignedOrder, opts 
 		return errors.New("polymarket: order is nil")
 	}
 
-	config := signOrderConfig{now: time.Now}
+	config := signOrderConfig{now: time.Now, protocolV2: IsV2PositionID(order.TokenID.String())}
 	for _, opt := range opts {
 		if opt != nil {
 			opt(&config)
@@ -115,7 +133,11 @@ func SignOrder(signer *polyauth.Signer, chainID int64, order *SignedOrder, opts 
 		return err
 	}
 	verifyingContract, domainVersion := resolveOrderSigningDomain(contracts, config)
+	if verifyingContract == (common.Address{}) {
+		return fmt.Errorf("polymarket: exchange is not configured for chain %d", chainID)
+	}
 
+	domain := orderDomain{chainID: chainID, exchange: verifyingContract, version: domainVersion}
 	if order.SignatureType == SignatureTypePoly1271 {
 		depositWallet, err := inferDepositWalletForSigning(order)
 		if err != nil {
@@ -131,6 +153,7 @@ func SignOrder(signer *polyauth.Signer, chainID int64, order *SignedOrder, opts 
 			return err
 		}
 		order.Signature = signature
+		order.signedDomain = domain
 		return nil
 	}
 	if config.sessionSigner {
@@ -146,6 +169,7 @@ func SignOrder(signer *polyauth.Signer, chainID int64, order *SignedOrder, opts 
 		return err
 	}
 	order.Signature = signature
+	order.signedDomain = domain
 	return nil
 }
 

@@ -4,7 +4,18 @@
 
 **P0、P1、P2 已实施，尚未发布。** 第 1–6 节记录 v1.4.0 的迁移前基线与当时的计划，保留用于追溯。以下实施结果优先，已废弃的 API 和字段没有兼容入口。
 
-## 实施结果
+## 复审修复
+
+以下内容更新 `38b24d6` 之后的行为。原始清单和迁移前矩阵保留用于追溯。
+
+- `SignOrder` 和两个订单构建器按资产 ID 自动识别 V2。授权预检校验 maker 和本地签名域。Session Key 使用独立可信配置 `WithSessionWallet(wallet)`。JSON 不携带签名域，跨进程预检仍须提供原始市场参数。订单的四个 `*ForToken` 方法在联网前检查输出指针。
+- `SendHeartbeat` 缺有效 ID 时保留旧输出并返回错误。单笔和批量订单返回 `ErrOrderResultUnknown` 时先查单，批次中有效回执保留原下标。Relayer 提交缺少跟踪凭据时返回 `ErrSubmissionUnknown`。成交分页重复游标报 `ErrTradeCursorRepeated`。
+- `MakingAmount`、`TakingAmount` 使用 [decimal.Decimal](https://pkg.go.dev/github.com/shopspring/decimal)，保留原单位，空字符串按零解析。支持的 tick 下市价 BUY 按[官方金额逻辑](https://github.com/Polymarket/ts-sdk/blob/4e6c363532876956054865efe5648f4b5e4e2f93/packages/client/src/actions/orders/amounts.ts)向下取整，同时校验不能跨越最细报价档。无 tick 的保守取整和 SELL 最低价格保护保留。`WaitForOrderFillSettlement` 仅等待下单时产生的成交。
+- Gamma 历史市场英文月份日期已支持。补齐市场交易资格和结算方式、增强型 NegRisk、体育主标签、嵌套关系和 CLOB 采样市场版本。`OutcomeAssets()` 按版本校验并配对数组。已删除 `gamma.Market.SecondsDelay`，仅提供旧字段的响应没有 `TakerDelayMs`。保留 REST 的 `positionIds` 解码。
+- 默认 session 有效期沿用两套统一 SDK 的 4315 小时，显式值须在未来 180 天内。服务端是否接受所有更短时间未知。取回 nonce 后在签名前再次检查 deadline。
+- 21 组公开样本离线解码通过，价格历史样本为空页。交易、授权和心跳异常均用本地模拟验证。没有向线上发送写入请求。
+
+## 初次实施结果
 
 | 范围 | 改动和使用方式 |
 |---|---|

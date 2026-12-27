@@ -394,10 +394,10 @@ func TestWithSignOrderSaltValidationAndGetOrderNullAndTradesReadonly(t *testing.
 
 	roClient := NewClient(srv.URL, WithReadonlyAPIKey("ro-key", signer.Address().Hex()))
 	trades, err := roClient.GetTrades(context.Background(), nil)
-	if err != nil {
+	if !errors.Is(err, ErrTradeCursorRepeated) {
 		t.Fatalf("GetTrades(readonly): %v", err)
 	}
-	if len(trades) != 2 || tradeCalls != 2 {
+	if trades != nil || tradeCalls != 2 {
 		t.Fatalf("expected cycle guard to stop after 2 calls, got %d calls / %d trades", tradeCalls, len(trades))
 	}
 

@@ -34,7 +34,9 @@ client := gamma.New(gamma.Config{})
 
 ## Protocol V2 & Directional Market IDs
 
-Protocol V2 markets set `Market.Version == "v2"` and populate `PositionIDs` instead of `ClobTokenIDs`. Always use `market.OutcomeAssetIDs()` (which checks `Version` first) to select the correct asset IDs.
+Gamma may send both `positionIds` and `clobTokenIds`. Use `market.OutcomeAssetIDs()` to select by version, or `market.OutcomeAssets()` to pair each label, asset ID and optional price. The latter returns an error for inconsistent array lengths.
+
+`Market.TradingEligible`, `Event.NegRiskAugmented` and `SportsMetadata.PrimaryTagID` are pointers so callers can detect missing fields. Use `Market.TakerDelayMs` for delays. It stays nil when only the retired seconds field is present. Historical `umaEndDate` values such as `November 1, 2022` decode at midnight UTC. Nested chats, collections, templates, categories, creators, best lines and partners have typed fields. `EventMetadata` exposes the source-specific keys as raw JSON values.
 
 Directional range events set `Event.ModuleType == "directional"`, and each member market exposes `InstrumentKind` / `InstrumentIndex` via `market.Instrument()` (`threshold`, `bucket`, or `void`).
 

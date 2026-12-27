@@ -2,6 +2,8 @@ package relayer
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -101,5 +103,23 @@ func TestRelayerDocumentedEndpoints(t *testing.T) {
 	}
 	if keep.Address != "0xkeep" {
 		t.Fatalf("GetNonce wiped out.Address on failure: got %q, want 0xkeep", keep.Address)
+	}
+}
+
+func TestSubmitTransactionRequiresTrackingReceipt(t *testing.T) {
+	for _, raw := range []string{"", "null", "{}", `{"transactionID":"a"}`, `{"transactionID":" ","state":"STATE_NEW"}`} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if raw == "" {
+				w.WriteHeader(204)
+				return
+			}
+			fmt.Fprint(w, raw)
+		}))
+		t.Cleanup(server.Close)
+		c := New(Config{Host: server.URL, Credentials: &Credentials{APIKey: "key", Address: "0x1111111111111111111111111111111111111111"}})
+		out := SubmitTransactionResponse{TransactionID: "old"}
+		if err := c.SubmitTransaction(t.Context(), &SubmitTransactionRequest{}, &out); !errors.Is(err, ErrSubmissionUnknown) || out.TransactionID != "old" {
+			t.Fatalf("%s: %+v %v", raw, out, err)
+		}
 	}
 }

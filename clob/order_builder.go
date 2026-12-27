@@ -35,9 +35,9 @@ type OrderArgsV2 struct {
 }
 
 type MarketOrderArgsV2 struct {
-	Price string
 	// Price is the worst-price limit (required for amount→shares conversion).
 	// BUY: max price you're willing to pay. SELL: min price you'll accept.
+	Price         string
 	TokenID       string
 	Amount        string // BUY: USDC (pUSD) to spend, SELL: shares to sell
 	Side          Side
@@ -67,10 +67,14 @@ type CreateOrderOptions struct {
 	TickSize string
 	// NegRisk selects NegRisk CTF Exchange for CTF v1 markets.
 	NegRisk bool
-	// ProtocolV2 signs against ExchangeV3 with EIP-712 domain version "3".
+	// ProtocolV2 forces ExchangeV3. Structured V2 position IDs select it automatically.
 	ProtocolV2 bool
 	// SessionSigner wraps Deposit Wallet POLY_1271 signatures in the Session Signer ERC-6492 envelope.
 	SessionSigner bool
+}
+
+func (opts *CreateOrderOptions) usesProtocolV2(tokenID string) bool {
+	return (opts != nil && opts.ProtocolV2) || IsV2PositionID(tokenID)
 }
 
 // PostOrderOptions specifies optional submission flags for POST /order.
@@ -159,7 +163,7 @@ func (b *OrderBuilder) BuildOrder(args *OrderArgsV2, opts *CreateOrderOptions, o
 
 	return b.client.SignOrder(out,
 		WithSignOrderNegRisk(createOpts.NegRisk),
-		WithSignOrderProtocolV2(createOpts.ProtocolV2),
+		WithSignOrderProtocolV2(createOpts.usesProtocolV2(args.TokenID)),
 		WithSignOrderSessionSigner(createOpts.SessionSigner || b.sessionSigner),
 	)
 }
@@ -179,11 +183,12 @@ func (b *OrderBuilder) BuildMarketOrder(args *MarketOrderArgsV2, opts *CreateOrd
 	if err != nil {
 		return err
 	}
-	if _, err := parseAndValidateTickSize(priceRat, args.Price, createOpts.TickSize); err != nil {
+	tickRat, err := parseAndValidateTickSize(priceRat, args.Price, createOpts.TickSize)
+	if err != nil {
 		return err
 	}
 
-	makerAmount, takerAmount, err := computeMarketOrderAmountsRat(priceRat, args.Price, args.Amount, args.Side)
+	makerAmount, takerAmount, err := computeMarketOrderAmountsRat(priceRat, args.Price, args.Amount, args.Side, tickRat)
 	if err != nil {
 		return err
 	}
@@ -204,7 +209,7 @@ func (b *OrderBuilder) BuildMarketOrder(args *MarketOrderArgsV2, opts *CreateOrd
 
 	return b.client.SignOrder(out,
 		WithSignOrderNegRisk(createOpts.NegRisk),
-		WithSignOrderProtocolV2(createOpts.ProtocolV2),
+		WithSignOrderProtocolV2(createOpts.usesProtocolV2(args.TokenID)),
 		WithSignOrderSessionSigner(createOpts.SessionSigner || b.sessionSigner),
 	)
 }
@@ -345,6 +350,9 @@ func (b *OrderBuilder) BuildOrderForToken(ctx context.Context, args *OrderArgsV2
 	if args == nil {
 		return fmt.Errorf("polymarket: order args are nil")
 	}
+	if out == nil {
+		return ErrNilOutput
+	}
 	var opts GetMarketOptionsResponse
 	if err := b.GetMarketOptions(ctx, args.TokenID, &opts); err != nil {
 		return err
@@ -363,6 +371,9 @@ func (b *OrderBuilder) BuildMarketOrderForToken(ctx context.Context, args *Marke
 	if args == nil {
 		return fmt.Errorf("polymarket: market order args are nil")
 	}
+	if out == nil {
+		return ErrNilOutput
+	}
 	var opts GetMarketOptionsResponse
 	if err := b.GetMarketOptions(ctx, args.TokenID, &opts); err != nil {
 		return err
@@ -380,6 +391,9 @@ func (b *OrderBuilder) CreateAndPostOrderForToken(ctx context.Context, args *Ord
 	if args == nil {
 		return fmt.Errorf("polymarket: order args are nil")
 	}
+	if out == nil {
+		return ErrNilOutput
+	}
 	var opts GetMarketOptionsResponse
 	if err := b.GetMarketOptions(ctx, args.TokenID, &opts); err != nil {
 		return err
@@ -396,6 +410,9 @@ func (b *OrderBuilder) CreateAndPostOrderForToken(ctx context.Context, args *Ord
 func (b *OrderBuilder) CreateAndPostMarketOrderForToken(ctx context.Context, args *MarketOrderArgsV2, orderType OrderType, postOpts *PostOrderOptions, out *PostOrderResponse) error {
 	if args == nil {
 		return fmt.Errorf("polymarket: market order args are nil")
+	}
+	if out == nil {
+		return ErrNilOutput
 	}
 	var opts GetMarketOptionsResponse
 	if err := b.GetMarketOptions(ctx, args.TokenID, &opts); err != nil {

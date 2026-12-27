@@ -2,11 +2,13 @@ package clob
 
 import (
 	"encoding/json"
+	"errors"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/bububa/polymarket-client/relayer"
+	"github.com/shopspring/decimal"
 )
 
 const (
@@ -320,6 +322,8 @@ type Rewards struct {
 
 // Market is the full CLOB market data structure.
 type Market struct {
+	// Version identifies the market protocol (v1 or v2).
+	Version string `json:"version,omitempty"`
 	// EnableOrderBook indicates order book functionality is available.
 	EnableOrderBook bool `json:"enable_order_book"`
 	// Active is true when the market is accepting trades.
@@ -575,6 +579,9 @@ type SignedOrder struct {
 	Builder string `json:"builder"`
 	// Signature is the EIP-712 signature bytes.
 	Signature string `json:"signature"`
+
+	// The REST payload omits the EIP-712 domain. Keep it for local preflight.
+	signedDomain orderDomain
 }
 
 // PostOrderRequest wraps a SignedOrder for POST /order and POST /orders.
@@ -603,7 +610,7 @@ const (
 
 // PostOrderResponse is returned after order submission.
 type PostOrderResponse struct {
-	// Success is true when the order was accepted.
+	// Success is the venue flag. Check IsAccepted for the placement outcome.
 	Success bool `json:"success"`
 	// ErrorMsg contains the error description on failure.
 	ErrorMsg string `json:"errorMsg"`
@@ -613,12 +620,65 @@ type PostOrderResponse struct {
 	TransactionHashes []string `json:"transactionsHashes"`
 	// Status is the order processing status ("live", "matched", "delayed", "canceled", or "unmatched").
 	Status string `json:"status"`
-	// TakingAmount is the amount filled from the order.
-	TakingAmount Float64 `json:"takingAmount"`
-	// MakingAmount is the remaining order amount.
-	MakingAmount Float64 `json:"makingAmount"`
+	// TakingAmount is the amount provided by the taker, in six-decimal fixed-point units.
+	TakingAmount decimal.Decimal `json:"takingAmount"`
+	// MakingAmount is the amount provided by the maker, in six-decimal fixed-point units.
+	MakingAmount decimal.Decimal `json:"makingAmount"`
 	// TradeIDs lists the resulting trade identifiers (official field name: tradeIDs).
 	TradeIDs []string `json:"tradeIDs"`
+}
+
+// UnmarshalJSON also supports partial records decoded outside the placement API.
+func (r *PostOrderResponse) UnmarshalJSON(data []byte) error {
+	return r.decode(data, false)
+}
+
+// Resting orders can return an empty string for an unset amount. Keep
+// the original units and parse all other values directly as decimals.
+type receiptAmount struct{ decimal.Decimal }
+
+func (a *receiptAmount) UnmarshalJSON(data []byte) error {
+	if string(data) == `""` {
+		a.Decimal = decimal.Zero
+		return nil
+	}
+	if string(data) == "null" {
+		return errors.New("polymarket: null order amount")
+	}
+	return a.Decimal.UnmarshalJSON(data)
+}
+
+func (r *PostOrderResponse) decode(data []byte, requireReceipt bool) error {
+	// A rejection can have empty strings. Missing or null keys are different.
+	type fields PostOrderResponse
+	var wire struct {
+		fields
+		Success      *bool         `json:"success"`
+		OrderID      *string       `json:"orderID"`
+		Status       *string       `json:"status"`
+		MakingAmount receiptAmount `json:"makingAmount"`
+		TakingAmount receiptAmount `json:"takingAmount"`
+	}
+	if err := json.Unmarshal(data, &wire); err != nil {
+		return err
+	}
+	if requireReceipt && (wire.Success == nil || wire.OrderID == nil || wire.Status == nil) {
+		return errors.New("polymarket: missing success, orderID or status")
+	}
+	result := PostOrderResponse(wire.fields)
+	if wire.Success != nil {
+		result.Success = *wire.Success
+	}
+	if wire.OrderID != nil {
+		result.OrderID = *wire.OrderID
+	}
+	if wire.Status != nil {
+		result.Status = *wire.Status
+	}
+	result.MakingAmount = wire.MakingAmount.Decimal
+	result.TakingAmount = wire.TakingAmount.Decimal
+	*r = result
+	return nil
 }
 
 // IsAccepted reports whether the venue accepted the order at placement.

@@ -150,8 +150,9 @@ func (c *Client) BuildAuthorizeSessionSignerRequest(ctx context.Context, args *A
 		validUntilStr = strconv.FormatInt(time.Now().Add(SessionKeyDefaultTTL).Unix(), 10)
 	}
 	validUntil, err := parseUint256Big("validUntil", validUntilStr)
-	if err != nil || !validUntil.IsInt64() || validUntil.Int64() <= time.Now().Unix() {
-		return errors.New("polymarket: validUntil must be a future Unix timestamp")
+	now := time.Now()
+	if err != nil || !validUntil.IsInt64() || validUntil.Int64() <= now.Unix() || validUntil.Int64() > now.Add(180*24*time.Hour).Unix() {
+		return errors.New("polymarket: validUntil must be a future Unix timestamp within 180 days")
 	}
 
 	deadline := strings.TrimSpace(args.Deadline)
@@ -280,6 +281,10 @@ func validateSessionDeadline(value string) error {
 }
 
 func (c *Client) signSessionKeyBatch(depositWallet common.Address, nonce, deadline string, calldata []byte) (string, error) {
+	// A remote nonce lookup may have consumed the remaining deadline margin.
+	if err := validateSessionDeadline(deadline); err != nil {
+		return "", err
+	}
 	calls := []relayer.DepositWalletCall{
 		{
 			Target: depositWallet.Hex(),

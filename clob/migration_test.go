@@ -44,7 +44,7 @@ func TestPostOrderReplacesResponseOnlyOnSuccess(t *testing.T) {
 		case 5:
 			http.Error(w, "denied", 403)
 		case 6:
-			fmt.Fprint(w, `[{"success":true,"orderID":"a","status":"live"},{"success":false,"errorMsg":"rejected"}]`)
+			fmt.Fprint(w, `[{"success":true,"orderID":"a","status":"live"},{"success":false,"errorMsg":"rejected","status":"","orderID":""}]`)
 		}
 	})
 	req := PostOrderRequest{Owner: "k", OrderType: GTC, Order: SignedOrder{TokenID: "42", MakerAmount: "100", TakerAmount: "200", Side: Buy}}

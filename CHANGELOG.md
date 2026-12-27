@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Breaking changes
 
+- `PostOrderResponse.MakingAmount` and `TakingAmount` use `github.com/shopspring/decimal.Decimal` in the original wire units. Use `Equal` and `Cmp` for numeric comparisons.
+- Removed `gamma.Market.SecondsDelay`. Use `TakerDelayMs` when present. Gamma event and series relations and tag templates now use typed slices. `EventMetadata` is a map of raw JSON values.
+- Structured V2 IDs select ExchangeV3 automatically. Session-key approval checks require `WithSessionWallet`. Tick-aware market BUY orders round shares down and reject amounts that can cross the next executable price.
+
 - Removed the 14 legacy market and trade fee fields. Read `ClobMarketInfo.FeeDetails` or `gamma.Market.FeeSchedule`. Builder rates remain separate.
 - Removed `ws.BookEvent.Hash` and `ws.PriceChangeEvent.Hash`. Use `Sequence()` per asset. Removed `relayer.SubmitTransactionResponse.TransactionHash`. Call `WaitTransaction` with `TransactionID` for the broadcast hash.
 - Reward `Sponsored` fields now take `*bool`. The six multi-market min/max price, spread and volume fields take `*clob.Float64`. Use `new(false)` and `new(clob.Float64(0))` for explicit filters.
@@ -20,6 +24,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Gamma `GetMarkets` and `GetEvents` are scheduled for retirement. Use `ListMarketsKeyset` and `ListEventsKeyset`.
 
 ### Added and fixed
+
+- Added `WaitForOrderFillSettlement` and `Market.OutcomeAssets`. Added sampling market protocol versions, Gamma primary tag IDs, trading eligibility, resolution metadata and augmented NegRisk flags.
+- Reject missing heartbeat acknowledgments, incomplete order and relayer receipts, and cyclic trade cursors. Validate all four automatic order helper outputs before fetching market data. Recheck session deadlines after nonce lookup.
+- Decode English calendar dates on historical Gamma markets without changing other time fields.
 
 - Added public Gamma `ListMarketNotifications`, typed Gamma metadata, `CheckOrderApproval`, `WithSessionSigner`, `RefreshOrderBook`, `WaitForComboFill` and `ExecutePlan`.
 - Reused HTTP outputs no longer retain stale fields across successful calls. Read `ErrorAck.Message` for PolyBolt subscription errors, including per-feed `4012` denials.

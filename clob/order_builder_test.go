@@ -318,7 +318,7 @@ func TestCreateAndPostOrder_WithServer(t *testing.T) {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(PostOrderResponse{Success: true, OrderID: "order-123"}) //nolint:errcheck
+		_ = json.NewEncoder(w).Encode(PostOrderResponse{Success: true, Status: OrderPostStatusLive, OrderID: "order-123"}) //nolint:errcheck
 	}))
 	defer srv.Close()
 
@@ -355,7 +355,7 @@ func TestCreateAndPostMarketOrder_FOK(t *testing.T) {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(PostOrderResponse{Success: true, OrderID: "mkt-456"}) //nolint:errcheck
+		_ = json.NewEncoder(w).Encode(PostOrderResponse{Success: true, Status: OrderPostStatusLive, OrderID: "mkt-456"}) //nolint:errcheck
 	}))
 	defer srv.Close()
 

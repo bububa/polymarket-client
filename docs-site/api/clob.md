@@ -48,6 +48,7 @@ Go client for Polymarket CLOB v2 & Protocol V2 API.
 |---|---|
 | `PostOrder` | Place single order (`POST /order`, supports independent `PostOnly` and `DeferExec`; check `resp.IsAccepted()` to detect placement-time `canceled` status) |
 | `PostOrders` | Place batch orders (`POST /orders`, 1..15 orders, per-order JSON flags) |
+| `WaitForOrderFillSettlement` | Wait for placement fills and return distinct confirmed hashes |
 | `CancelOrder` | Cancel by ID (`DELETE /order`) |
 | `CancelOrders` | Cancel multiple (`DELETE /orders`, 1..1000 IDs) |
 | `CancelAll` | Cancel all orders for the current API key (`DELETE /cancel-all`) |
@@ -64,9 +65,18 @@ Go client for Polymarket CLOB v2 & Protocol V2 API.
 | `SendHeartbeat` | Send rotating heartbeat (`POST /v1/heartbeats`) |
 | `GetNotifications` / `DropNotifications` | Fetch or drop notifications (`Notification.DecodePayload()` supports typed `NotificationType` 1..11) |
 
+### Response handling
+
+Check `err` first. `ErrOrderResultUnknown` means the placement receipt is incomplete. Batch errors identify the zero-based index and keep valid receipts at their original positions. Confirm the venue state before resubmitting. A valid rejection returns a receipt with `IsAccepted() == false`.
+
+The maker and taker amounts are `decimal.Decimal` in the original response units. Empty amounts decode to zero. Decimal comparisons use `Equal` or `Cmp`. Use `WaitForOrderFillSettlement(ctx, &resp)` for fills at placement. Later fills on a resting order are outside that call. If all reported fills fail, the error wraps `ErrOrderFillsFailed`. With no trade IDs, the method returns the receipt's hashes without polling.
+
+A successful `SendHeartbeat` requires a nonblank `heartbeat_id`. An invalid acknowledgment leaves the prior output intact. A repeated trade cursor returns `ErrTradeCursorRepeated` and no partial history.
+
 ## Protocol V2, Deposit Wallets & CTF Helpers
 
-- **Protocol V2 Exchange V3 signing**: pass `WithSignOrderProtocolV2(true)` (domain version `"3"`) and optionally `WithSignOrderSessionSigner(true)` (ERC-6492 wrapper) to `SignOrder`, or configure `WithOrderBuilderSessionSigner(true)` / `CreateOrderOptions{ProtocolV2: true}` on `OrderBuilder`.
+- `OrderBuilder` and `SignOrder` detect structured Protocol V2 asset IDs. `WithSignOrderProtocolV2(true)` explicitly selects ExchangeV3 and domain `"3"`. Preflight checks the original domain of a locally signed order. JSON serialization omits that domain, so supply the original market options after transport.
+- For market BUYs with a supported tick, shares round down to the corresponding precision. The builder rejects an implied price that could reach the next executable price at the finest tick. Without a tick, it retains conservative rounding. Use `BuildMarketOrderForToken` to fetch the current tick.
 - **Deposit Wallet derivation & session-signer batches**: `DeriveDepositWalletAddress` defaults to ERC-1967 Beacon derivation (`DeriveBeaconDepositWalletAddress`); use `DeriveUupsDepositWalletAddress` for legacy UUPS wallets or `ResolveDepositWalletAddress` to auto-detect on-chain via factory `beacon()`. Set `SessionSigner: true` on `DepositWalletBatchArgs` / `DepositWalletCTFArgs` for ERC-6492-wrapped `WALLET` batches.
 - **Protocol V2 position ops**: `NormalizeV2ConditionID`, `MaxApprovalAmount()` (returns `MAX_UINT256`, required for pUSD approvals starting Dec 29, 2026), `BuildV2SplitPositionTx`, `BuildV2MergePositionsTx`, `BuildV2RedeemPositionTx`, RPC/Relayer/DepositWallet wrappers, `V2PositionBalance`, `V2GetPayout`.
 - **Protocol V2 NegRisk Router ops**: `NormalizeV2NegRiskEventID`, `ParseV2NegRiskConditionID`, `BuildV2ConvertTx` / `V2Convert*`, `BuildV2HorizontalSplitTx` / `V2HorizontalSplit*`, and `BuildV2HorizontalMergeTx` / `V2HorizontalMerge*` (direct RPC, SAFE/PROXY Relayer, and Deposit Wallet).
@@ -88,6 +98,6 @@ Go client for Polymarket CLOB v2 & Protocol V2 API.
 
 ## Request checks
 
-Set `clob.WithSessionSigner(true)` for a session key. This defaults to POLY_1271 and blocks wallet-wide cancellation and session management. Only the owner may cancel across sessions, using 1–1000 order hashes or `All: true`. A nil `SessionKeys` slice omits the filter. An explicit list requires 1–50 EVM addresses. `DropNotifications` requires nonblank IDs.
+Use `clob.WithSessionWallet(wallet)` with a trusted Deposit Wallet address for session signing and `CheckOrderApproval`. `clob.WithSessionSigner(true)` alone enables signing but provides no wallet binding for approval checks. This defaults to POLY_1271 and blocks wallet-wide cancellation and session management. Only the owner may cancel across sessions, using 1–1000 order hashes or `All: true`. A nil `SessionKeys` slice omits the filter. An explicit list requires 1–50 EVM addresses. `DropNotifications` requires nonblank IDs.
 
 For reward filters, `nil` omits the key. Use `new(false)` for `Sponsored` and `new(clob.Float64(0))` for a zero threshold. Use `GetTotalEarningsForUserForDayWithParams` for per-asset totals. Read market fees from `ClobMarketInfo.FeeDetails`. `GetBuilderFees` reports separate builder rates.

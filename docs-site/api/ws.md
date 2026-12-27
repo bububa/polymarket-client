@@ -43,6 +43,7 @@ _ = client.SubscribeOrderBook(ctx, []string{"asset-id"})
 ### Event Decoding & Subscription Sync
 
 - **`DecodeEvent` / `DecodeEvents`**: standard batch `price_change` payloads decode losslessly into `*ws.PriceChangeBatchEvent` (or expand to per-asset `*ws.PriceChangeEvent` entries via `DecodeEvents`).
+- Price and book subscriptions for one asset share a server subscription. If the initial snapshot arrived before your book consumer started, call `RefreshOrderBook(ctx, assetID)` after `SubscribeOrderBook`.
 - **Rich event metadata & book sequencing**: `BookEvent` and `PriceChangeEvent` expose `Epoch`, `Seq`, and `Sequence() (OrderBookSequence, bool)` (tolerant to malformed `seq` values) to detect missed order book updates across epochs. Call `RefreshOrderBook(ctx, assetID)` on a gap, epoch change or missing sequence after tracking has begun. Ignore intervening changes until the fresh snapshot. After a snapshot without sequence, apply in arrival order until the first numbered change. `BookEvent` also exposes `MinOrderSize`, `TickSize`, `NegRisk`, and `LastTradePrice`; `TradeEvent` exposes `MatchTimeMicro` and `MatchedAt()`; `NewMarketEvent` exposes `FeesEnabled` and `FeeSchedule`; `OrderStatus` includes `OrderStatusDelayed`, `OrderStatusUnmatched`, `OrderStatusInvalid`, and `IsCanceled()`.
 - **User & market sync**: market custom features emit explicit `custom_feature_enabled: false` when toggling off while assets remain subscribed, and user-channel all-markets vs. market-scoped transitions stay in sync without narrowing active all-markets streams.
 
