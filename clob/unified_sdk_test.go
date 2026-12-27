@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/bububa/polymarket-client/relayer"
+	"github.com/ethereum/go-ethereum/common"
 )
 
 // The reference file is signed independently by the official Python SDK.
@@ -39,6 +40,14 @@ func TestUnifiedSDKProtocolV2Signatures(t *testing.T) {
 			t.Errorf("type %d differs from %s", kind, golden["sdk"])
 		}
 		if kind == SignatureTypePoly1271 {
+			dedicated := order
+			dedicated.Signature = ""
+			if err := session.SignDepositWalletOrder(&dedicated, common.HexToAddress(wallet), WithSignOrderProtocolV2(true)); err != nil {
+				t.Fatal(err)
+			}
+			if dedicated.Signature != golden["session_order"] {
+				t.Error("deposit wallet session order differs from SDK")
+			}
 			if err := session.SignOrder(&order, WithSignOrderProtocolV2(true)); err != nil {
 				t.Fatal(err)
 			}

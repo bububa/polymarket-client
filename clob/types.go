@@ -382,6 +382,8 @@ type Market struct {
 
 // SimplifiedMarket is a lightweight market record.
 type SimplifiedMarket struct {
+	// Version identifies the market protocol (v1 or v2).
+	Version string `json:"version,omitempty"`
 	// ConditionID is the CTF condition identifier.
 	ConditionID string `json:"condition_id"`
 	// Tokens lists the conditional outcome tokens.
@@ -614,6 +616,8 @@ type PostOrderResponse struct {
 	Success bool `json:"success"`
 	// ErrorMsg contains the error description on failure.
 	ErrorMsg string `json:"errorMsg"`
+	// HasErrorMsg reports whether the venue supplied a non-null errorMsg.
+	HasErrorMsg bool `json:"-"`
 	// OrderID is the assigned order identifier.
 	OrderID string `json:"orderID"`
 	// TransactionHashes lists on-chain transaction hashes (omitted on async FAK/FOK fills; use TradeIDs).
@@ -624,6 +628,10 @@ type PostOrderResponse struct {
 	TakingAmount decimal.Decimal `json:"takingAmount"`
 	// MakingAmount is the amount provided by the maker, in six-decimal fixed-point units.
 	MakingAmount decimal.Decimal `json:"makingAmount"`
+	// HasMakingAmount and HasTakingAmount distinguish a supplied amount
+	// (including the venue's empty string for zero) from an omitted field.
+	HasMakingAmount bool `json:"-"`
+	HasTakingAmount bool `json:"-"`
 	// TradeIDs lists the resulting trade identifiers (official field name: tradeIDs).
 	TradeIDs []string `json:"tradeIDs"`
 }
@@ -635,9 +643,13 @@ func (r *PostOrderResponse) UnmarshalJSON(data []byte) error {
 
 // Resting orders can return an empty string for an unset amount. Keep
 // the original units and parse all other values directly as decimals.
-type receiptAmount struct{ decimal.Decimal }
+type receiptAmount struct {
+	decimal.Decimal
+	present bool
+}
 
 func (a *receiptAmount) UnmarshalJSON(data []byte) error {
+	a.present = true
 	if string(data) == `""` {
 		a.Decimal = decimal.Zero
 		return nil
@@ -653,6 +665,7 @@ func (r *PostOrderResponse) decode(data []byte, requireReceipt bool) error {
 	type fields PostOrderResponse
 	var wire struct {
 		fields
+		ErrorMsg     *string       `json:"errorMsg"`
 		Success      *bool         `json:"success"`
 		OrderID      *string       `json:"orderID"`
 		Status       *string       `json:"status"`
@@ -666,6 +679,10 @@ func (r *PostOrderResponse) decode(data []byte, requireReceipt bool) error {
 		return errors.New("polymarket: missing success, orderID or status")
 	}
 	result := PostOrderResponse(wire.fields)
+	if wire.ErrorMsg != nil {
+		result.HasErrorMsg = true
+		result.ErrorMsg = *wire.ErrorMsg
+	}
 	if wire.Success != nil {
 		result.Success = *wire.Success
 	}
@@ -675,10 +692,33 @@ func (r *PostOrderResponse) decode(data []byte, requireReceipt bool) error {
 	if wire.Status != nil {
 		result.Status = *wire.Status
 	}
+	result.HasMakingAmount = wire.MakingAmount.present
+	result.HasTakingAmount = wire.TakingAmount.present
 	result.MakingAmount = wire.MakingAmount.Decimal
 	result.TakingAmount = wire.TakingAmount.Decimal
 	*r = result
 	return nil
+}
+
+// MarshalJSON preserves omitted optional receipt fields across a JSON round trip.
+func (r PostOrderResponse) MarshalJSON() ([]byte, error) {
+	type fields PostOrderResponse
+	wire := struct {
+		fields
+		ErrorMsg     *string          `json:"errorMsg,omitempty"`
+		MakingAmount *decimal.Decimal `json:"makingAmount,omitempty"`
+		TakingAmount *decimal.Decimal `json:"takingAmount,omitempty"`
+	}{fields: fields(r)}
+	if r.HasErrorMsg || r.ErrorMsg != "" {
+		wire.ErrorMsg = &r.ErrorMsg
+	}
+	if r.HasMakingAmount || !r.MakingAmount.IsZero() {
+		wire.MakingAmount = &r.MakingAmount
+	}
+	if r.HasTakingAmount || !r.TakingAmount.IsZero() {
+		wire.TakingAmount = &r.TakingAmount
+	}
+	return json.Marshal(wire)
 }
 
 // IsAccepted reports whether the venue accepted the order at placement.

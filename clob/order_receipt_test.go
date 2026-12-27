@@ -139,3 +139,42 @@ func TestPlacementSettlement(t *testing.T) {
 		t.Fatal("accepted nil order")
 	}
 }
+
+func TestReceiptAmountPresence(t *testing.T) {
+	var r PostOrderResponse
+	for _, tc := range []struct {
+		raw            string
+		making, taking bool
+	}{
+		{`{"errorMsg":"","makingAmount":0,"takingAmount":"0"}`, true, true},
+		{`{"takingAmount":""}`, false, true},
+		{`{"makingAmount":"0"}`, true, false},
+		{`{"success":true,"orderID":"ok","status":"matched"}`, false, false},
+	} {
+		if err := json.Unmarshal([]byte(tc.raw), &r); err != nil {
+			t.Fatal(err)
+		}
+		if r.HasMakingAmount != tc.making || r.HasTakingAmount != tc.taking || r.HasErrorMsg != strings.Contains(tc.raw, `"errorMsg"`) {
+			t.Fatalf("presence %s: %+v", tc.raw, r)
+		}
+		encoded, err := json.Marshal(r)
+		if err != nil || strings.Contains(string(encoded), `"errorMsg"`) != r.HasErrorMsg ||
+			strings.Contains(string(encoded), `"makingAmount"`) != tc.making || strings.Contains(string(encoded), `"takingAmount"`) != tc.taking {
+			t.Fatalf("round trip: %s %v", encoded, err)
+		}
+	}
+}
+
+func TestBatchCountMismatchPreservesServerOrder(t *testing.T) {
+	c := migrationClient(t, func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `[{"success":true,"orderID":"returned","status":"live"}]`)
+	})
+	req := PostOrderRequest{Owner: "k", OrderType: GTC, Order: SignedOrder{TokenID: "42", MakerAmount: "100", TakerAmount: "200", Side: Buy}}
+	if err := c.SignOrder(&req.Order); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := c.PostOrders(t.Context(), []PostOrderRequest{req, req})
+	if !errors.Is(err, ErrOrderResultUnknown) || len(rows) != 1 || rows[0].OrderID != "returned" {
+		t.Fatalf("short response: %+v %v", rows, err)
+	}
+}

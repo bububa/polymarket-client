@@ -12,7 +12,7 @@ import (
 var ratOne = big.NewRat(1, 1)
 
 // validatePriceTicks checks that price is an exact multiple of the given tick size.
-// Empty tickSize means "no validation". Non-empty tickSize must be positive.
+// An empty manual tick skips validation. Other values must be supported ticks.
 func validatePriceTicks(price, tickSize string) error {
 	if tickSize == "" || price == "" {
 		return nil
@@ -35,6 +35,9 @@ func parseAndValidateTickSize(p *big.Rat, priceRaw, tickSize string) (*big.Rat, 
 	}
 	if t.Sign() <= 0 {
 		return nil, fmt.Errorf("polymarket: tickSize must be positive, got %q", tickSize)
+	}
+	if _, ok := roundingConfigForTickRat(t); !ok {
+		return nil, fmt.Errorf("polymarket: unsupported tickSize %q", tickSize)
 	}
 	maxPrice := new(big.Rat).Sub(ratOne, t)
 	if p.Cmp(t) < 0 || p.Cmp(maxPrice) > 0 {
@@ -131,6 +134,29 @@ func validateOrderFields(order *SignedOrder) error {
 		return fmt.Errorf("polymarket: invalid signatureType %d", order.SignatureType)
 	}
 	return nil
+}
+
+func (c *Client) checkSessionWallet(wallet common.Address) error {
+	if c.sessionWallet == nil {
+		return nil
+	}
+	if *c.sessionWallet == (common.Address{}) || wallet != *c.sessionWallet {
+		return fmt.Errorf("polymarket: wallet does not match the configured session wallet")
+	}
+	return nil
+}
+
+func (c *Client) validateOrderSubmission(req *PostOrderRequest) error {
+	if err := req.validate(); err != nil {
+		return err
+	}
+	if !c.sessionSigner {
+		return nil
+	}
+	if req.Order.SignatureType != SignatureTypePoly1271 {
+		return fmt.Errorf("polymarket: session order requires POLY_1271")
+	}
+	return c.checkSessionWallet(common.HexToAddress(req.Order.Maker))
 }
 
 func (req *PostOrderRequest) validate() error {

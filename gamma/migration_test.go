@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestPublicMarketNotificationPages(t *testing.T) {
@@ -203,5 +204,64 @@ func TestGammaDateAndSportFields(t *testing.T) {
 	var sport SportsMetadata
 	if err := json.Unmarshal([]byte(`{"tagId":1,"primaryTagId":105925}`), &sport); err != nil || sport.TagID != 1 || sport.PrimaryTagID == nil || *sport.PrimaryTagID != 105925 {
 		t.Fatalf("%+v %v", sport, err)
+	}
+}
+
+func TestEventMarketTimeAndSportsMetadata(t *testing.T) {
+	var page EventKeysetPage
+	raw := `{"events":[{"id":"711714","usId":"game-1","maxMarketCount":3,
+		"teams":[{"resolvedColor":{"light":"#abc","dark":"#123"}}],
+		"markets":[{"id":"3399459","umaEndDate":"2026-11-01 14:01:20.431995+00:00:00",
+		"marketMetadata":{"line_family":"full.total","line_kind":"alternate","line_anchor":0,
+		"opticOddsFixtureId":"f","opticOddsMarketId":"m","opticOddsMarketName":"total",
+		"opticOddsSelection":"home","opticOddsPoints":9.5,"opticOddsSelectionLine":"over","opticOddsTeamId":"t"}},
+		{"id":"2","umaEndDate":"2026-11-01 15:01:50+01:00:30"}]}]}`
+	if err := json.Unmarshal([]byte(raw), &page); err != nil {
+		t.Fatal(err)
+	}
+	event := page.Events[0]
+	if event.USID != "game-1" || event.MaxMarketCount == nil || *event.MaxMarketCount != 3 {
+		t.Fatal("missing event metadata")
+	}
+	color := event.Teams[0].ResolvedColor
+	if color == nil || color.Light != "#abc" || color.Dark != "#123" {
+		t.Fatalf("team colors: %+v", color)
+	}
+	metadata := event.Markets[0].MarketMetadata
+	if metadata == nil || metadata.LineFamily != "full.total" || metadata.LineKind != "alternate" || metadata.LineAnchor == nil || *metadata.LineAnchor != 0 {
+		t.Fatalf("line: %+v", metadata)
+	}
+	if metadata.OpticOddsFixtureID != "f" || metadata.OpticOddsMarketID != "m" || metadata.OpticOddsMarketName != "total" ||
+		metadata.OpticOddsSelection != "home" || metadata.OpticOddsPoints == nil || *metadata.OpticOddsPoints != 9.5 ||
+		metadata.OpticOddsSelectionLine != "over" || metadata.OpticOddsTeamID != "t" {
+		t.Fatalf("odds: %+v", metadata)
+	}
+	for i, nanos := range []int{431995000, 0} {
+		got := event.Markets[i].UMAEndDate
+		if got == nil || !got.Time().Equal(time.Date(2026, 11, 1, 14, 1, 20, nanos, time.UTC)) {
+			t.Fatalf("market %d: %v", i, got)
+		}
+	}
+	var invalid Market
+	if err := json.Unmarshal([]byte(`{"umaEndDate":"bad"}`), &invalid); err == nil {
+		t.Fatal("invalid date accepted")
+	}
+}
+
+func TestOutcomeAssetsMissingPrice(t *testing.T) {
+	for _, prices := range []string{`[null,0]`, `"[null,\"0\"]"`, `"null,0"`} {
+		var market Market
+		raw := fmt.Sprintf(`{"version":"v1","outcomes":["A","B"],"clobTokenIds":["1","2"],"outcomePrices":%s}`, prices)
+		if err := json.Unmarshal([]byte(raw), &market); err != nil {
+			t.Fatal(err)
+		}
+		assets, err := market.OutcomeAssets()
+		if err != nil || len(assets) != 2 || assets[0].Price != nil || assets[1].Price == nil || *assets[1].Price != 0 {
+			t.Fatalf("prices %s: %+v %v", prices, assets, err)
+		}
+		encoded, err := json.Marshal(market.OutcomePrices)
+		if err != nil || string(encoded) != "[null,0]" {
+			t.Fatalf("round trip: %s %v", encoded, err)
+		}
 	}
 }

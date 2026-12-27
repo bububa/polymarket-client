@@ -102,18 +102,32 @@ func WithSignOrderSalt(salt *big.Int) SignOrderOption {
 
 // SignOrder fills missing v2 order defaults and signs order with the client's signer.
 func (c *Client) SignOrder(order *SignedOrder, opts ...SignOrderOption) error {
-	if c.auth.Signer == nil {
-		return errors.New("polymarket: signer is required to sign order")
-	}
+	return c.signOrder(order, nil, opts...)
+}
+
+func (c *Client) signOrder(order *SignedOrder, wallet *common.Address, opts ...SignOrderOption) error {
 	if c.sessionSigner {
+		if wallet != nil {
+			if err := c.checkSessionWallet(*wallet); err != nil {
+				return err
+			}
+		} else if c.sessionWallet != nil {
+			// The POLY_1271 signing path validates both maker and signer
+			// against this wallet before signing.
+			wallet = c.sessionWallet
+		}
 		opts = append(opts, WithSignOrderSessionSigner(true))
 	}
-	return SignOrder(c.auth.Signer, c.auth.ChainID, order, opts...)
+	return signOrder(c.auth.Signer, c.auth.ChainID, order, wallet, opts...)
 }
 
 // SignOrder selects the protocol from the asset ID unless explicitly overridden,
 // fills missing defaults and writes the EIP-712 signature into order.
 func SignOrder(signer *polyauth.Signer, chainID int64, order *SignedOrder, opts ...SignOrderOption) error {
+	return signOrder(signer, chainID, order, nil, opts...)
+}
+
+func signOrder(signer *polyauth.Signer, chainID int64, order *SignedOrder, wallet *common.Address, opts ...SignOrderOption) error {
 	if signer == nil {
 		return errors.New("polymarket: signer is required to sign order")
 	}
@@ -138,10 +152,18 @@ func SignOrder(signer *polyauth.Signer, chainID int64, order *SignedOrder, opts 
 	}
 
 	domain := orderDomain{chainID: chainID, exchange: verifyingContract, version: domainVersion}
-	if order.SignatureType == SignatureTypePoly1271 {
-		depositWallet, err := inferDepositWalletForSigning(order)
-		if err != nil {
-			return err
+	if wallet != nil || order.SignatureType == SignatureTypePoly1271 {
+		var depositWallet common.Address
+		if wallet != nil {
+			depositWallet = *wallet
+		} else {
+			depositWallet, err = inferDepositWalletForSigning(order)
+			if err != nil {
+				return err
+			}
+		}
+		if depositWallet == (common.Address{}) {
+			return errors.New("polymarket: deposit wallet address is required")
 		}
 
 		if err := prepareDepositWalletOrderForSigning(order, depositWallet, config); err != nil {

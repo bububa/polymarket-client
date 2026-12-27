@@ -236,10 +236,15 @@ func computeMarketOrderAmountsRat(p *big.Rat, priceRaw, amount string, side Side
 		}
 		return makerInt.String(), ceilRatToQuantumBI(takerScaled, marketTakerQuantumBI).String(), nil
 	}
-	// seller: makerAmount = shares (floor), takerAmount = shares x price (ceil → protects worst price)
+	// SELL uses the actual shares offered. Round proceeds up only when
+	// required by the tick's amount precision, never below the price floor.
+	quantum := marketTakerQuantumBI
+	if cfg, ok := roundingConfigForTickRat(tick); ok {
+		quantum = cfg.amountQuantum
+	}
 	takerScaled := actualMakerAmount.Mul(actualMakerAmount, p)
 	takerScaled.Mul(takerScaled, orderScaleRat)
-	return makerInt.String(), ceilRatToQuantumBI(takerScaled, marketTakerQuantumBI).String(), nil
+	return makerInt.String(), ceilRatToQuantumBI(takerScaled, quantum).String(), nil
 }
 
 func parseRat(s, name string) (*big.Rat, error) {

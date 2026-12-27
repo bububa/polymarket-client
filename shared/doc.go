@@ -9,6 +9,7 @@
 //   - Int, Int64, Uint64, and Float64 — accept quoted or native JSON numbers
 //   - Time and Date — accept common Polymarket timestamp and date encodings
 //   - StringSlice and Float64Slice — accept arrays and string-encoded arrays
+//   - MarketPrices — preserve individual null prices as nil pointers
 //
 // # Usage
 //

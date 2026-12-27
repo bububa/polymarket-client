@@ -118,6 +118,6 @@ type RelatedMarket struct {
 	EventSlug     *string              `json:"eventSlug,omitempty"`
 	Volume        *pmtypes.String      `json:"volume,omitempty"`
 	Outcomes      pmtypes.StringSlice  `json:"outcomes,omitempty"`
-	OutcomePrices pmtypes.Float64Slice `json:"outcomePrices,omitempty"`
+	OutcomePrices pmtypes.MarketPrices `json:"outcomePrices,omitempty"`
 	StartDate     *pmtypes.Time        `json:"startDate,omitempty"`
 }

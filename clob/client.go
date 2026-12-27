@@ -49,7 +49,7 @@ type Client struct {
 	defaultSignatureType *SignatureType
 	rateLimitHandler     func(*RateLimitInfo)
 	sessionSigner        bool
-	sessionWallet        common.Address
+	sessionWallet        *common.Address
 
 	serverTimeMu     sync.Mutex
 	serverTimeOffset int64
@@ -118,14 +118,19 @@ func WithHTTPClient(h *http.Client) Option {
 // Orders default to POLY_1271. Client signing and WALLET batches use the session
 // wrapper. Owner-only cancellation, authorization and revocation are blocked.
 func WithSessionSigner(enabled bool) Option {
-	return func(c *Client) { c.sessionSigner = enabled }
+	return func(c *Client) {
+		c.sessionSigner = enabled
+		if !enabled {
+			c.sessionWallet = nil
+		}
+	}
 }
 
 // WithSessionWallet binds a session signer to its trusted Deposit Wallet for
-// approval checks and enables session signing. Supply this from account configuration.
+// signing, submission and approval checks. Supply it from account configuration.
 func WithSessionWallet(wallet common.Address) Option {
 	return func(c *Client) {
-		c.sessionWallet = wallet
+		c.sessionWallet = &wallet
 		c.sessionSigner = true
 	}
 }
@@ -544,34 +549,54 @@ func (c *Client) GetLastTradesPricesByQuery(ctx context.Context, tokenIDs []stri
 
 // GetTickSize returns the minimum price increment for a single token.
 func (c *Client) GetTickSize(ctx context.Context, tokenID string, out *TickSizeResponse) error {
-	if out == nil {
-		return ErrNilOutput
-	}
-	return c.do(ctx, http.MethodGet, "/tick-size", url.Values{"token_id": []string{tokenID}}, nil, 0, polyhttp.Fresh(out))
+	return c.getTickSize(ctx, "/tick-size", url.Values{"token_id": []string{tokenID}}, out)
 }
 
 // GetTickSizeByTokenID returns the minimum price increment for a token by its ID.
 func (c *Client) GetTickSizeByTokenID(ctx context.Context, tokenID string, out *TickSizeResponse) error {
-	if out == nil {
-		return ErrNilOutput
-	}
-	return c.do(ctx, http.MethodGet, "/tick-size/"+url.PathEscape(tokenID), nil, nil, 0, polyhttp.Fresh(out))
+	return c.getTickSize(ctx, "/tick-size/"+url.PathEscape(tokenID), nil, out)
 }
 
 // GetNegRisk returns whether a token has negative risk configuration.
 func (c *Client) GetNegRisk(ctx context.Context, tokenID string, out *NegRiskResponse) error {
-	if out == nil {
-		return ErrNilOutput
-	}
-	return c.do(ctx, http.MethodGet, "/neg-risk", url.Values{"token_id": []string{tokenID}}, nil, 0, polyhttp.Fresh(out))
+	return c.getNegRisk(ctx, "/neg-risk", url.Values{"token_id": []string{tokenID}}, out)
 }
 
 // GetNegRiskByTokenID returns whether a token has negative risk configuration using path parameter.
 func (c *Client) GetNegRiskByTokenID(ctx context.Context, tokenID string, out *NegRiskResponse) error {
+	return c.getNegRisk(ctx, "/neg-risk/"+url.PathEscape(tokenID), nil, out)
+}
+
+func (c *Client) getTickSize(ctx context.Context, path string, query url.Values, out *TickSizeResponse) error {
 	if out == nil {
 		return ErrNilOutput
 	}
-	return c.do(ctx, http.MethodGet, "/neg-risk/"+url.PathEscape(tokenID), nil, nil, 0, polyhttp.Fresh(out))
+	var tick TickSizeResponse
+	if err := c.do(ctx, http.MethodGet, path, query, nil, 0, &tick); err != nil {
+		return err
+	}
+	if _, ok := roundingConfigForTickSize(string(tick.MinimumTickSize)); !ok {
+		return fmt.Errorf("polymarket: missing or unsupported minimum_tick_size %q", tick.MinimumTickSize)
+	}
+	*out = tick
+	return nil
+}
+
+func (c *Client) getNegRisk(ctx context.Context, path string, query url.Values, out *NegRiskResponse) error {
+	if out == nil {
+		return ErrNilOutput
+	}
+	var response struct {
+		NegRisk *bool `json:"neg_risk"`
+	}
+	if err := c.do(ctx, http.MethodGet, path, query, nil, 0, &response); err != nil {
+		return err
+	}
+	if response.NegRisk == nil {
+		return errors.New("polymarket: missing neg_risk")
+	}
+	*out = NegRiskResponse{NegRisk: *response.NegRisk}
+	return nil
 }
 
 // GetCurrentRebates returns public maker rebates for a calendar date.
@@ -790,7 +815,7 @@ func (c *Client) PostOrder(ctx context.Context, req *PostOrderRequest, out *Post
 	if out == nil {
 		return ErrNilOutput
 	}
-	if err := req.validate(); err != nil {
+	if err := c.validateOrderSubmission(req); err != nil {
 		return err
 	}
 	var raw []byte
@@ -821,7 +846,9 @@ func decodeOrderReceipt(raw []byte) (PostOrderResponse, error) {
 }
 
 // PostOrders submits multiple orders in a single batch request (1 to 15 orders).
-// On an invalid receipt, valid results retain their indices. Check the error before retrying.
+// With equal counts, invalid receipts leave holes at their response indices.
+// On a count mismatch the slice is in server order only. Reconcile each order
+// before retrying. Do not index the results by request position.
 // Set PostOnly and DeferExec directly on each PostOrderRequest item.
 // Requires L2 auth.
 func (c *Client) PostOrders(ctx context.Context, reqs []PostOrderRequest) ([]PostOrderResponse, error) {
@@ -832,7 +859,7 @@ func (c *Client) PostOrders(ctx context.Context, reqs []PostOrderRequest) ([]Pos
 		return nil, fmt.Errorf("polymarket: POST /orders supports at most %d orders, got %d", MaxBatchOrders, len(reqs))
 	}
 	for i := range reqs {
-		if err := reqs[i].validate(); err != nil {
+		if err := c.validateOrderSubmission(&reqs[i]); err != nil {
 			return nil, fmt.Errorf("order %d: %w", i, err)
 		}
 	}

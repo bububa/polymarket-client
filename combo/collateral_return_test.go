@@ -3,9 +3,12 @@ package combo
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/bububa/polymarket-client/relayer"
@@ -260,5 +263,33 @@ func TestCollateralReturnDirectionalPlanSplitAndSubmit(t *testing.T) {
 		Envelope: relayer.SubmitTransactionRequest{Type: relayer.NonceTypeWallet},
 	}, &submitResp); err == nil {
 		t.Fatal("expected error for invalid directional submit scope")
+	}
+}
+
+func TestPlanSubmissionRequiresTrackableReceipt(t *testing.T) {
+	for _, body := range []string{"", "null", "{}", "{", `{"transactionID":"id"}`, `{"state":"STATE_NEW"}`} {
+		var calls atomic.Int32
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls.Add(1)
+			if body == "" {
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
+			fmt.Fprint(w, body)
+		}))
+		client := NewCollateralReturnClient(CollateralReturnConfig{
+			Host:               server.URL,
+			RelayerCredentials: &relayer.Credentials{APIKey: "key", Address: "0x1111111111111111111111111111111111111111"},
+		})
+		env := relayer.SubmitTransactionRequest{Type: "WALLET"}
+		out := relayer.SubmitTransactionResponse{TransactionID: "prior"}
+		err := client.Submit(t.Context(), &CollateralReturnSubmitRequest{PlanHash: "hash", Envelope: env}, &out)
+		dirErr := client.SubmitDirectional(t.Context(), &DirectionalPlanSubmitRequest{
+			PlanHash: "hash", Scope: CollateralReturnScopeDirectional, Envelope: env,
+		}, &out)
+		server.Close()
+		if !errors.Is(err, relayer.ErrSubmissionUnknown) || !errors.Is(dirErr, relayer.ErrSubmissionUnknown) || out.TransactionID != "prior" || calls.Load() != 2 {
+			t.Fatalf("body %q: %v %v, output %+v calls %d", body, err, dirErr, out, calls.Load())
+		}
 	}
 }

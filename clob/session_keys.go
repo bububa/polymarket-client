@@ -88,12 +88,30 @@ type RelayerSessionKeyClient interface {
 }
 
 // GetSessionSigners lists active, unexpired, non-revoked Session Keys for the caller's Deposit Wallet
-// via GET /v1/user/session-signers. Requires L2 auth.
+// via GET /v1/user/session-signers. Requires the wallet owner and L2 auth.
 func (c *Client) GetSessionSigners(ctx context.Context, out *SessionSignersResponse) error {
 	if out == nil {
 		return ErrNilOutput
 	}
-	return c.do(ctx, http.MethodGet, "/v1/user/session-signers", nil, nil, 2, polyhttp.Fresh(out))
+	if c.sessionSigner || c.Signer() == nil {
+		return errors.New("polymarket: listing session signers requires the deposit wallet owner")
+	}
+	var response SessionSignersResponse
+	if err := c.do(ctx, http.MethodGet, "/v1/user/session-signers", nil, nil, 2, polyhttp.Fresh(&response)); err != nil {
+		return err
+	}
+	wallet, err := validateNonZeroAddress("session signers wallet", response.Wallet)
+	if err != nil {
+		return err
+	}
+	if err := c.checkOwnerWallet(wallet); err != nil {
+		return err
+	}
+	if response.Signers == nil {
+		return errors.New("polymarket: missing session signers")
+	}
+	*out = response
+	return nil
 }
 
 // EncodeAuthorizeSessionSignerCalldata encodes authorizeSessionSigner(address,uint256).

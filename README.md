@@ -160,15 +160,17 @@ err := client.PostOrder(ctx, &clob.PostOrderRequest{
 
 ### Read placement results
 
-Always check the returned error before inspecting a receipt. If `errors.Is(err, clob.ErrOrderResultUnknown)`, reconcile affected orders before retrying. A batch can contain valid receipts at their original indices alongside an error. For a valid receipt use `resp.IsAccepted()` to distinguish an accepted order from a placement rejection.
+Always check the returned error before inspecting a receipt. If `errors.Is(err, clob.ErrOrderResultUnknown)`, reconcile affected orders before retrying. When response and request counts match, valid receipts keep their indices even if another element is invalid. If counts differ, results are in server order only. Reconcile every order before retrying. For a valid receipt use `resp.IsAccepted()` to distinguish an accepted order from a placement rejection.
 
-`MakingAmount` and `TakingAmount` are `decimal.Decimal` values from the maker and taker sides. They preserve the wire units. Empty strings decode as zero. For six-decimal fixed-point values, `resp.MakingAmount.Shift(-6)` converts to display units. Read `OpenOrder.SizeMatched` for cumulative fills.
+`MakingAmount` and `TakingAmount` are `decimal.Decimal` values from the maker and taker sides. They preserve the wire units. Check `HasMakingAmount` and `HasTakingAmount` before using the amounts. A missing key leaves its flag false. An explicit empty string counts as present and decodes as zero. `HasErrorMsg` also distinguishes a missing message from an empty string. For six-decimal fixed-point values, `resp.MakingAmount.Shift(-6)` converts to display units. Read `OpenOrder.SizeMatched` for cumulative fills.
 
 `hashes, err := client.WaitForOrderFillSettlement(ctx, &resp)` waits only for trade IDs in the placement receipt. It skips failed fills, returns `clob.ErrOrderFillsFailed` when all fail and defaults to a 30-second timeout if the context has no deadline. A timeout leaves the placement unchanged.
 
 ### Check approvals before posting
 
-Structured Protocol V2 IDs automatically select ExchangeV3 and domain `"3"` for both order builders and `SignOrder`. Set `NegRisk` for V1 negative-risk markets. For a session key, configure `clob.WithSessionWallet(wallet)` with the trusted deposit wallet address from your account configuration. This enables session signing and lets the approval check verify the maker. Owner checks use the signer's EOA, proxy, Safe or derived Beacon/UUPS wallet.
+Structured Protocol V2 IDs automatically select ExchangeV3 and domain `"3"` for both order builders, `SignOrder` and `SignDepositWalletOrder`. Set `NegRisk` for V1 negative-risk markets. For a session key, configure `clob.WithSessionWallet(wallet)` with the trusted deposit wallet address from your account configuration. This enables session signing and binds the wallet for order signing, single and batch submission, wallet batch signing and approval checks. Use an owner client for `GetSessionSigners`. Owner checks use the signer's EOA, proxy, Safe or derived Beacon/UUPS wallet.
+
+Market SELL orders round shares down to two decimal places and use the tick's proceeds precision to protect the price floor. At tick `0.0025`, selling `1.01` shares at `0.3725` requests exactly `0.376225`. A manually omitted tick keeps four-decimal upward rounding. Automatic helpers require valid tick and applicable NegRisk responses.
 
 Use the same market options for signing and checking. `CheckOrderApproval` reads the authenticated account's cached allowances. It never increases an allowance, sends a transaction or checks available funds. The BUY check applies the maximum pUSD allowance rule announced for December 29, 2026. SELL checks the position operator for the selected exchange.
 

@@ -7,7 +7,6 @@ import (
 	"math/big"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/ethereum/go-ethereum/accounts/abi"
 	"github.com/ethereum/go-ethereum/common"
@@ -53,10 +52,7 @@ var (
 //   - order.Signer = depositWallet
 //   - order.Signature = ERC-7739 wrapped signature
 func (c *Client) SignDepositWalletOrder(order *SignedOrder, depositWallet common.Address, opts ...SignOrderOption) error {
-	if c.auth.Signer == nil {
-		return errors.New("polymarket: signer is required to sign deposit wallet order")
-	}
-	return SignDepositWalletOrder(c.auth.Signer, c.auth.ChainID, order, depositWallet, opts...)
+	return c.signOrder(order, &depositWallet, opts...)
 }
 
 // SignDepositWalletOrder signs a CLOB v2 POLY_1271 order with an owner/session signer.
@@ -67,40 +63,7 @@ func SignDepositWalletOrder(
 	depositWallet common.Address,
 	opts ...SignOrderOption,
 ) error {
-	if signer == nil {
-		return errors.New("polymarket: signer is required to sign deposit wallet order")
-	}
-	if order == nil {
-		return errors.New("polymarket: order is nil")
-	}
-	if depositWallet == (common.Address{}) {
-		return errors.New("polymarket: deposit wallet address is required")
-	}
-
-	config := signOrderConfig{now: time.Now}
-	for _, opt := range opts {
-		if opt != nil {
-			opt(&config)
-		}
-	}
-
-	contracts, err := contractsReadOnly(chainID)
-	if err != nil {
-		return err
-	}
-
-	verifyingContract, domainVersion := resolveOrderSigningDomain(contracts, config)
-
-	if err := prepareDepositWalletOrderForSigning(order, depositWallet, config); err != nil {
-		return err
-	}
-
-	signature, err := buildDepositWalletOrderSignature(signer, chainID, verifyingContract, domainVersion, depositWallet, order, config.sessionSigner)
-	if err != nil {
-		return err
-	}
-	order.Signature = signature
-	return nil
+	return signOrder(signer, chainID, order, &depositWallet, opts...)
 }
 
 func prepareDepositWalletOrderForSigning(order *SignedOrder, depositWallet common.Address, config signOrderConfig) error {

@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Breaking changes
 
+- Gamma `Market.OutcomePrices` and `RelatedMarket.OutcomePrices` now use `shared.MarketPrices` with nullable elements. Check each price for `nil` before dereferencing.
+- Session wallets bind order signing, placement and WALLET batches. `GetSessionSigners` requires an owner and verifies the response wallet. Unsupported nonempty ticks and incomplete automatic market settings now return errors.
+
 - `PostOrderResponse.MakingAmount` and `TakingAmount` use `github.com/shopspring/decimal.Decimal` in the original wire units. Use `Equal` and `Cmp` for numeric comparisons.
 - Removed `gamma.Market.SecondsDelay`. Use `TakerDelayMs` when present. Gamma event and series relations and tag templates now use typed slices. `EventMetadata` is a map of raw JSON values.
 - Structured V2 IDs select ExchangeV3 automatically. Session-key approval checks require `WithSessionWallet`. Tick-aware market BUY orders round shares down and reject amounts that can cross the next executable price.
@@ -24,6 +27,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Gamma `GetMarkets` and `GetEvents` are scheduled for retirement. Use `ListMarketsKeyset` and `ListEventsKeyset`.
 
 ### Added and fixed
+
+- `SignDepositWalletOrder` shares protocol detection, domain recording and client session signing with `SignOrder`. Market SELL orders use the tick's amount precision and round proceeds up when needed to preserve the minimum price.
+- Order receipts expose `HasMakingAmount`, `HasTakingAmount` and `HasErrorMsg`. Combo plan submissions validate relayer tracking receipts.
+- Decode Gamma time offsets with seconds, sports line metadata, resolved team colors, event US IDs and market counts. Simplified CLOB markets expose `Version`.
 
 - Added `WaitForOrderFillSettlement` and `Market.OutcomeAssets`. Added sampling market protocol versions, Gamma primary tag IDs, trading eligibility, resolution metadata and augmented NegRisk flags.
 - Reject missing heartbeat acknowledgments, incomplete order and relayer receipts, and cyclic trade cursors. Validate all four automatic order helper outputs before fetching market data. Recheck session deadlines after nonce lookup.

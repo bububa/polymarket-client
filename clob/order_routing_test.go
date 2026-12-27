@@ -161,3 +161,123 @@ func TestSamplingMarketProtocol(t *testing.T) {
 		t.Fatalf("%+v %v", market, err)
 	}
 }
+
+func TestDepositWalletSigningDomainAndOverride(t *testing.T) {
+	client := migrationClient(t, func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("unexpected approval request %s", r.URL)
+	})
+	wallet, err := client.DeriveBeaconDepositWalletAddress()
+	if err != nil {
+		t.Fatal(err)
+	}
+	order := SignedOrder{
+		TokenID:     "704410849170262960263533414877609054073867554691850800328556757188419256320",
+		MakerAmount: "1000000", TakerAmount: "2000000", SignatureType: SignatureTypePoly1271,
+		Side: Buy, Salt: 42, Timestamp: "1760000000000",
+	}
+	if err := client.SignDepositWalletOrder(&order, wallet); err != nil {
+		t.Fatal(err)
+	}
+	want := order
+	if err := client.SignOrder(&want, WithSignOrderProtocolV2(true)); err != nil {
+		t.Fatal(err)
+	}
+	if order.Signature != want.Signature || order.signedDomain != want.signedDomain || order.signedDomain.version != "3" {
+		t.Fatal("dedicated signer did not select and record the V2 domain")
+	}
+	if err := SignDepositWalletOrder(client.Signer(), PolygonChainID, &order, wallet, WithSignOrderProtocolV2(false)); err != nil {
+		t.Fatal(err)
+	}
+	if order.Signature == want.Signature || order.signedDomain.version != "2" {
+		t.Fatal("explicit domain override ignored")
+	}
+	if err := client.CheckOrderApproval(t.Context(), &order, nil); err == nil {
+		t.Fatal("approval ignored signed domain")
+	}
+}
+
+func TestSessionWalletBinding(t *testing.T) {
+	wallet := common.HexToAddress("0x1111111111111111111111111111111111111111")
+	other := common.HexToAddress("0x2222222222222222222222222222222222222222")
+	client := migrationClient(t, func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("unexpected request %s", r.URL)
+	}, WithSessionWallet(wallet))
+	args := OrderArgsV2{TokenID: "42", Side: Buy, Maker: other.Hex(), Size: "10", Price: "0.42"}
+	builder := NewOrderBuilder(client)
+	if err := builder.CreateAndPostOrder(t.Context(), &args, nil, GTC, nil, &PostOrderResponse{}); err == nil {
+		t.Fatal("signed an order for a different wallet")
+	}
+	zero := NewClient("", WithSigner(testKey()), WithSessionWallet(common.Address{}))
+	if err := NewOrderBuilder(zero).BuildOrder(&args, nil, &SignedOrder{}); err == nil {
+		t.Fatal("zero wallet silently disabled binding")
+	}
+	args.Maker = wallet.Hex()
+	var order SignedOrder
+	if err := builder.BuildOrder(&args, nil, &order); err != nil {
+		t.Fatal(err)
+	}
+	if err := client.SignDepositWalletOrder(&order, other); err == nil {
+		t.Fatal("signed for a different explicit wallet")
+	}
+	valid := PostOrderRequest{Order: order, Owner: "k", OrderType: GTC}
+	invalid := valid
+	invalid.Order.Maker, invalid.Order.Signer = other.Hex(), other.Hex()
+	if err := client.PostOrder(t.Context(), &invalid, &PostOrderResponse{}); err == nil {
+		t.Fatal("submitted order with wrong wallet")
+	}
+	if _, err := client.PostOrders(t.Context(), []PostOrderRequest{valid, invalid}); err == nil {
+		t.Fatal("submitted batch with wrong wallet")
+	}
+	batch := DepositWalletBatchArgs{DepositWallet: other.Hex(), Deadline: "1800000000", Nonce: "1",
+		Calls: []relayer.DepositWalletCall{{Target: wallet.Hex(), Value: "0", Data: "0x1234"}}}
+	if err := client.DepositWalletBatchRelayerRequest(t.Context(), &batch, &relayer.SubmitTransactionRequest{}); err == nil {
+		t.Fatal("signed a batch for a different wallet")
+	}
+	if err := client.GetSessionSigners(t.Context(), &SessionSignersResponse{}); err == nil {
+		t.Fatal("listed session keys without owner")
+	}
+}
+
+func TestAutomaticMarketOptionsRequireValidResponses(t *testing.T) {
+	const tick = `{"minimum_tick_size":0.01}`
+	const token = "47385423021081296128569123355176603528496648456646854409631907642753988214723"
+	for _, tc := range []struct{ tick, neg string }{
+		{"", "{}"}, {"{}", "{}"}, {`{"minimum_tick_size":0.03}`, "{}"},
+		{tick, ""}, {tick, "{}"}, {tick, `{"neg_risk":null}`},
+	} {
+		client := migrationClient(t, func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/tick-size/" + token:
+				fmt.Fprint(w, tc.tick)
+			case "/neg-risk":
+				fmt.Fprint(w, tc.neg)
+			default:
+				t.Errorf("unexpected order request %s", r.URL)
+			}
+		})
+		args := OrderArgsV2{TokenID: token, Price: "0.42", Size: "10", Side: Buy}
+		if err := NewOrderBuilder(client).CreateAndPostOrderForToken(t.Context(), &args, GTC, nil, &PostOrderResponse{}); err == nil {
+			t.Fatalf("accepted incomplete metadata %+v", tc)
+		}
+	}
+	client := migrationClient(t, func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"neg_risk":false,"minimum_tick_size":"0.01"}`)
+	})
+	var options GetMarketOptionsResponse
+	if err := NewOrderBuilder(client).GetMarketOptions(t.Context(), token, &options); err != nil || options.TickSize != "0.01" || options.NegRisk {
+		t.Fatalf("valid false flag: %+v %v", options, err)
+	}
+	if err := validatePriceTicks("0.42", "0.03"); err == nil {
+		t.Fatal("accepted an unsupported tick")
+	}
+}
+
+func TestSimplifiedMarketVersion(t *testing.T) {
+	var page Page[SimplifiedMarket]
+	if err := json.Unmarshal([]byte(`{"data":[{"version":"v1"},{"version":"v2"}]}`), &page); err != nil {
+		t.Fatal(err)
+	}
+	if len(page.Data) != 2 || page.Data[0].Version != "v1" || page.Data[1].Version != "v2" {
+		t.Fatal("simplified market version was lost")
+	}
+}

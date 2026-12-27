@@ -73,8 +73,23 @@ type MarketInstrument struct {
 	Index int                  `json:"index"`
 }
 
+// MarketMetadata describes a sports line and its external odds identifiers.
+type MarketMetadata struct {
+	LineFamily             string           `json:"line_family,omitempty"`
+	LineKind               string           `json:"line_kind,omitempty"`
+	LineAnchor             *pmtypes.Float64 `json:"line_anchor,omitempty"`
+	OpticOddsFixtureID     string           `json:"opticOddsFixtureId,omitempty"`
+	OpticOddsMarketID      string           `json:"opticOddsMarketId,omitempty"`
+	OpticOddsMarketName    string           `json:"opticOddsMarketName,omitempty"`
+	OpticOddsSelection     string           `json:"opticOddsSelection,omitempty"`
+	OpticOddsPoints        *pmtypes.Float64 `json:"opticOddsPoints,omitempty"`
+	OpticOddsSelectionLine string           `json:"opticOddsSelectionLine,omitempty"`
+	OpticOddsTeamID        string           `json:"opticOddsTeamId,omitempty"`
+}
+
 // Market describes a Gamma market.
 type Market struct {
+	MarketMetadata               *MarketMetadata      `json:"marketMetadata,omitempty"`
 	ID                           pmtypes.Int          `json:"id"`
 	Question                     string               `json:"question"`
 	ConditionID                  string               `json:"conditionId"`
@@ -131,7 +146,7 @@ type Market struct {
 	OneMonthPriceChange          pmtypes.Float64      `json:"oneMonthPriceChange"`
 	OneYearPriceChange           pmtypes.Float64      `json:"oneYearPriceChange"`
 	Outcomes                     pmtypes.StringSlice  `json:"outcomes"`
-	OutcomePrices                pmtypes.Float64Slice `json:"outcomePrices"`
+	OutcomePrices                pmtypes.MarketPrices `json:"outcomePrices"`
 	ClobTokenIDs                 pmtypes.StringSlice  `json:"clobTokenIds"`
 	Version                      string               `json:"version"`
 	PositionIDs                  pmtypes.StringSlice  `json:"positionIds"`
@@ -313,8 +328,8 @@ func (m *Market) OutcomeAssets() ([]OutcomeAsset, error) {
 			return nil, fmt.Errorf("gamma: missing asset ID for outcome %d", i)
 		}
 		assets[i] = OutcomeAsset{Label: m.Outcomes[i], AssetID: id}
-		if len(m.OutcomePrices) != 0 {
-			assets[i].Price = new(m.OutcomePrices[i])
+		if len(m.OutcomePrices) != 0 && m.OutcomePrices[i] != nil {
+			assets[i].Price = new(*m.OutcomePrices[i])
 		}
 	}
 	return assets, nil
@@ -322,6 +337,8 @@ func (m *Market) OutcomeAssets() ([]OutcomeAsset, error) {
 
 // Event describes a Gamma event.
 type Event struct {
+	USID                   string             `json:"usId,omitempty"`
+	MaxMarketCount         *pmtypes.Int       `json:"maxMarketCount,omitempty"`
 	ID                     pmtypes.Int        `json:"id"`
 	Ticker                 string             `json:"ticker"`
 	Slug                   string             `json:"slug"`
@@ -579,22 +596,29 @@ type SportsMetadata struct {
 	UpdatedAt    *pmtypes.Time `json:"updatedAt,omitempty"`
 }
 
+// ResolvedColor contains the team colors for light and dark themes.
+type ResolvedColor struct {
+	Light string `json:"light"`
+	Dark  string `json:"dark"`
+}
+
 // Team describes a sports team returned by GET /teams.
 type Team struct {
-	ID           pmtypes.Int  `json:"id"`
-	ProviderID   *pmtypes.Int `json:"providerId,omitempty"`
-	Name         string       `json:"name"`
-	League       string       `json:"league"`
-	Record       string       `json:"record"`
-	Sport        string       `json:"sport"`
-	Logo         string       `json:"logo"`
-	Abbreviation string       `json:"abbreviation"`
-	Alias        string       `json:"alias"`
-	Image        string       `json:"image"`
-	Color        string       `json:"color,omitempty"`
-	Ordering     string       `json:"ordering,omitempty"`
-	CreatedAt    pmtypes.Time `json:"createdAt"`
-	UpdatedAt    pmtypes.Time `json:"updatedAt"`
+	ResolvedColor *ResolvedColor `json:"resolvedColor,omitempty"`
+	ID            pmtypes.Int    `json:"id"`
+	ProviderID    *pmtypes.Int   `json:"providerId,omitempty"`
+	Name          string         `json:"name"`
+	League        string         `json:"league"`
+	Record        string         `json:"record"`
+	Sport         string         `json:"sport"`
+	Logo          string         `json:"logo"`
+	Abbreviation  string         `json:"abbreviation"`
+	Alias         string         `json:"alias"`
+	Image         string         `json:"image"`
+	Color         string         `json:"color,omitempty"`
+	Ordering      string         `json:"ordering,omitempty"`
+	CreatedAt     pmtypes.Time   `json:"createdAt"`
+	UpdatedAt     pmtypes.Time   `json:"updatedAt"`
 }
 
 // CommentPosition describes a user's position attached to a CommentProfile.
@@ -821,12 +845,16 @@ func (m *Market) UnmarshalJSON(data []byte) error {
 	if raw := wire.UMAEndDate; len(raw) != 0 && !bytes.Equal(raw, []byte("null")) {
 		var date pmtypes.Time
 		if err := json.Unmarshal(raw, &date); err != nil {
-			// Historical Gamma markets can contain calendar dates like "November 1, 2022".
+			// Gamma also sends offsets with seconds and historical calendar dates.
 			var value string
 			if json.Unmarshal(raw, &value) != nil {
 				return fmt.Errorf("gamma: umaEndDate: %w", err)
 			}
-			parsed, parseErr := time.Parse("January 2, 2006", strings.TrimSpace(value))
+			value = strings.TrimSpace(value)
+			parsed, parseErr := time.Parse("2006-01-02 15:04:05Z07:00:00", value)
+			if parseErr != nil {
+				parsed, parseErr = time.Parse("January 2, 2006", value)
+			}
 			if parseErr != nil {
 				return fmt.Errorf("gamma: umaEndDate: %w", err)
 			}

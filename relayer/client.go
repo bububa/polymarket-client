@@ -101,6 +101,15 @@ func (c *Client) SubmitTransaction(ctx context.Context, req *SubmitTransactionRe
 	if err := c.do(ctx, http.MethodPost, "/submit", nil, req, &raw); err != nil {
 		return err
 	}
+	return out.DecodeReceipt(raw)
+}
+
+// DecodeReceipt validates a successful HTTP response from a relayer submission.
+// An unusable receipt leaves out unchanged. Reconcile before retrying.
+func (out *SubmitTransactionResponse) DecodeReceipt(raw []byte) error {
+	if out == nil {
+		return ErrNilOutput
+	}
 	var receipt SubmitTransactionResponse
 	if err := json.Unmarshal(raw, &receipt); err != nil {
 		return fmt.Errorf("%w: %w", ErrSubmissionUnknown, err)

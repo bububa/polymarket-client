@@ -36,6 +36,10 @@ client := gamma.New(gamma.Config{})
 
 Gamma may send both `positionIds` and `clobTokenIds`. Use `market.OutcomeAssetIDs()` to select by version, or `market.OutcomeAssets()` to pair each label, asset ID and optional price. The latter returns an error for inconsistent array lengths.
 
+`Market.OutcomePrices` and `RelatedMarket.OutcomePrices` use `shared.MarketPrices`. Check each pointer before dereferencing. An individual `null` becomes `nil` and a quoted or numeric zero stays a known price. `OutcomeAssets()` preserves this distinction.
+
+`Event.USID`, `Event.MaxMarketCount`, `Team.ResolvedColor` and `Market.MarketMetadata` expose sports identifiers, light and dark team colors, line attributes and external odds identifiers. `Market.UMAEndDate` accepts offsets with seconds and historical English dates.
+
 `Market.TradingEligible`, `Event.NegRiskAugmented` and `SportsMetadata.PrimaryTagID` are pointers so callers can detect missing fields. Use `Market.TakerDelayMs` for delays. It stays nil when only the retired seconds field is present. Historical `umaEndDate` values such as `November 1, 2022` decode at midnight UTC. Nested chats, collections, templates, categories, creators, best lines and partners have typed fields. `EventMetadata` exposes the source-specific keys as raw JSON values.
 
 Directional range events set `Event.ModuleType == "directional"`, and each member market exposes `InstrumentKind` / `InstrumentIndex` via `market.Instrument()` (`threshold`, `bucket`, or `void`).

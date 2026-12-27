@@ -122,17 +122,13 @@ func (c *Client) checkApprovalMaker(order *SignedOrder, session bool) error {
 		if order.Signer != "" && !equalAddress(order.Signer, order.Maker) {
 			return fmt.Errorf("polymarket: POLY_1271 maker and signer must match")
 		}
-		if session {
-			if c.sessionWallet == (common.Address{}) {
-				return fmt.Errorf("polymarket: approval check requires WithSessionWallet for a session signer")
-			}
-			expected = c.sessionWallet
-		} else {
-			expected, err = c.DeriveBeaconDepositWalletAddress()
-			if err == nil && maker != expected {
-				expected, err = c.DeriveUupsDepositWalletAddress()
-			}
+		if !session {
+			return c.checkOwnerWallet(maker)
 		}
+		if c.sessionWallet == nil {
+			return fmt.Errorf("polymarket: approval check requires WithSessionWallet for a session signer")
+		}
+		return c.checkSessionWallet(maker)
 	default:
 		return fmt.Errorf("polymarket: invalid signature type %d", order.SignatureType)
 	}
@@ -141,6 +137,21 @@ func (c *Client) checkApprovalMaker(order *SignedOrder, session bool) error {
 	}
 	if maker != expected {
 		return fmt.Errorf("polymarket: order maker does not match the authenticated wallet")
+	}
+	return nil
+}
+
+func (c *Client) checkOwnerWallet(wallet common.Address) error {
+	beacon, err := c.DeriveBeaconDepositWalletAddress()
+	if err != nil || wallet == beacon {
+		return err
+	}
+	legacy, err := c.DeriveUupsDepositWalletAddress()
+	if err != nil {
+		return err
+	}
+	if wallet != legacy {
+		return fmt.Errorf("polymarket: deposit wallet does not match the authenticated wallet")
 	}
 	return nil
 }

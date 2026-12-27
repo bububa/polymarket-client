@@ -48,7 +48,7 @@ Go clients for Polymarket Combinatorial RFQ (multi-leg parlays), Builder Gateway
 | `PlanDirectionalSplit` | Optional | Plan directional split (`POST /v1/positions/plan`, `operation: "split"`, `MaxSpend` `0.000001..1000000000` with `<= 6` decimals) |
 | `SubmitDirectional` | Relayer or Builder | Submit signed directional plan bundle (`POST /v1/positions/plan/submit`, `scope: "directional" \| "directional_split"`) |
 
-Review the returned calls and projected amounts before signing. Supply exactly one of `Plan` and `Directional`. The client checks the account, chain, Router destinations and calldata syntax. It signs the calls in their original order. Directional splits require the owner. A timeout after submission may leave the result unknown. Check transaction status before retrying.
+Review the returned calls and projected amounts before signing. Supply exactly one of `Plan` and `Directional`. The client checks the account, chain, Router destinations and calldata syntax. It signs the calls in their original order. Directional splits require the owner. `Submit`, `SubmitDirectional` and `ExecutePlan` return an error matching `relayer.ErrSubmissionUnknown` for a successful HTTP response without a usable `transactionID` and `state`. The prior output is preserved. A timeout after submission may also leave the result unknown. Check transaction status before retrying.
 
 ```go
 var result relayer.SubmitTransactionResponse

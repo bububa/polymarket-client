@@ -64,7 +64,11 @@ func (c *Client) DepositWalletBatchRelayerRequest(
 	if !common.IsHexAddress(depositWallet) {
 		return fmt.Errorf("polymarket: deposit wallet must be a valid hex address")
 	}
-	depositWallet = common.HexToAddress(depositWallet).Hex()
+	wallet := common.HexToAddress(depositWallet)
+	if err := c.checkSessionWallet(wallet); err != nil {
+		return err
+	}
+	depositWallet = wallet.Hex()
 
 	deadline := strings.TrimSpace(args.Deadline)
 	if _, err := parseUint256Big("deadline", deadline); err != nil {

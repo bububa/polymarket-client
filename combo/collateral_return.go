@@ -271,7 +271,15 @@ func (c *CollateralReturnClient) Submit(ctx context.Context, req *CollateralRetu
 	}
 	wireReq := *req
 	wireReq.PlanHash = planHash
-	return c.http.PostJSON(ctx, "/v1/collateral-return/submit", &wireReq, polyhttp.AuthL2, polyhttp.Fresh(out))
+	return c.submitPlan(ctx, "/v1/collateral-return/submit", &wireReq, out)
+}
+
+func (c *CollateralReturnClient) submitPlan(ctx context.Context, path string, req any, out *relayer.SubmitTransactionResponse) error {
+	var raw []byte
+	if err := c.http.PostJSON(ctx, path, req, polyhttp.AuthL2, &raw); err != nil {
+		return err
+	}
+	return out.DecodeReceipt(raw)
 }
 
 // PlanDirectional requests a directional collateral-return plan for wallet via POST /v1/positions/plan.
@@ -369,7 +377,7 @@ func (c *CollateralReturnClient) SubmitDirectional(ctx context.Context, req *Dir
 	}
 	wireReq := *req
 	wireReq.PlanHash = planHash
-	return c.http.PostJSON(ctx, "/v1/positions/plan/submit", &wireReq, polyhttp.AuthL2, polyhttp.Fresh(out))
+	return c.submitPlan(ctx, "/v1/positions/plan/submit", &wireReq, out)
 }
 
 const maxDirectionalSpendMicros int64 = 1_000_000_000 * 1_000_000

@@ -103,50 +103,59 @@ func (s StringSlice) MarshalJSON() ([]byte, error) { return json.Marshal([]strin
 type Float64Slice []Float64
 
 func (s *Float64Slice) UnmarshalJSON(data []byte) error {
+	return decodeFloat64Slice(data, (*[]Float64)(s))
+}
+
+// MarketPrices preserves missing observations inside price arrays.
+type MarketPrices []*Float64
+
+func (s *MarketPrices) UnmarshalJSON(data []byte) error {
+	return decodeFloat64Slice(data, (*[]*Float64)(s))
+}
+
+func decodeFloat64Slice[T Float64 | *Float64](data []byte, out *[]T) error {
 	data = bytes.TrimSpace(data)
-	if len(data) == 0 || bytes.Equal(data, []byte("null")) || bytes.Equal(data, []byte(`""`)) {
-		*s = nil
+	if len(data) == 0 || bytes.Equal(data, []byte("null")) {
+		*out = nil
 		return nil
 	}
-	if data[0] == '[' {
-		var values []Float64
-		if err := json.Unmarshal(data, &values); err != nil {
+	if data[0] != '[' {
+		var raw string
+		if err := json.Unmarshal(data, &raw); err != nil {
 			return err
 		}
-		*s = values
-		return nil
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			*out = nil
+			return nil
+		}
+		if !strings.HasPrefix(raw, "[") {
+			var values []T
+			for part := range strings.SplitSeq(raw, ",") {
+				part = strings.TrimSpace(part)
+				if part == "" {
+					continue
+				}
+				// Quoting also admits decimal strings such as .5 and +1.
+				if part != "null" && part[0] != '"' {
+					part = strconv.Quote(part)
+				}
+				var item T
+				if err := json.Unmarshal([]byte(part), &item); err != nil {
+					return err
+				}
+				values = append(values, item)
+			}
+			*out = values
+			return nil
+		}
+		data = []byte(raw)
 	}
-	var values []Float64
-	var raw string
-	if err := json.Unmarshal(data, &raw); err != nil {
+	var values []T
+	if err := json.Unmarshal(data, &values); err != nil {
 		return err
 	}
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
-		*s = nil
-		return nil
-	}
-	if strings.HasPrefix(raw, "[") {
-		if err := json.Unmarshal([]byte(raw), &values); err != nil {
-			return err
-		}
-		*s = values
-		return nil
-	}
-	parts := strings.Split(raw, ",")
-	values = values[:0]
-	for _, part := range parts {
-		part = strings.TrimSpace(part)
-		if part == "" {
-			continue
-		}
-		var value Float64
-		if err := value.UnmarshalJSON([]byte(part)); err != nil {
-			return err
-		}
-		values = append(values, value)
-	}
-	*s = values
+	*out = values
 	return nil
 }
 

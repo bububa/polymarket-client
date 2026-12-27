@@ -3,6 +3,7 @@ package clob
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -16,7 +17,11 @@ func TestSessionKeyAuthorizeRevokeAndList(t *testing.T) {
 	t.Parallel()
 
 	signer := testKey()
-	depositWallet := "0x1111111111111111111111111111111111111111"
+	wallet, err := DeriveBeaconDepositWalletAddress(signer.Address(), PolygonChainID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	depositWallet := wallet.Hex()
 	sessionAddr := "0x2222222222222222222222222222222222222222"
 
 	relSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -125,5 +130,34 @@ func TestSessionKeyWindowAndSigningDeadline(t *testing.T) {
 	deadline := strconv.FormatInt(time.Now().Add(5*time.Second).Unix(), 10)
 	if _, err := c.signSessionKeyBatch(testKey().Address(), "1", deadline, []byte{1}); err == nil {
 		t.Fatal("signed with insufficient deadline after nonce lookup")
+	}
+}
+
+func TestSessionSignerListChecksOwnerWallet(t *testing.T) {
+	wallet, err := DeriveUupsDepositWalletAddress(testKey().Address(), PolygonChainID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		body  string
+		valid bool
+	}{
+		{fmt.Sprintf(`{"wallet":%q,"signers":[]}`, wallet.Hex()), true},
+		{fmt.Sprintf(`{"wallet":%q}`, wallet.Hex()), false},
+		{`{"wallet":"0x1111111111111111111111111111111111111111","signers":[]}`, false},
+		{`{"signers":[]}`, false},
+	} {
+		client := migrationClient(t, func(w http.ResponseWriter, r *http.Request) {
+			fmt.Fprint(w, tc.body)
+		})
+		out := SessionSignersResponse{Wallet: "prior"}
+		err := client.GetSessionSigners(t.Context(), &out)
+		if tc.valid {
+			if err != nil || out.Wallet != wallet.Hex() || out.Signers == nil {
+				t.Fatalf("UUPS response: %+v %v", out, err)
+			}
+		} else if err == nil || out.Wallet != "prior" {
+			t.Fatalf("invalid response %s: %+v %v", tc.body, out, err)
+		}
 	}
 }
