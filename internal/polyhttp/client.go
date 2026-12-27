@@ -8,9 +8,11 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -44,12 +46,12 @@ type Client struct {
 	MaxResponseBytes int64
 }
 
-var errIncompleteSuccess = errors.New("incomplete successful HTTP response")
+var errMissingResponse = errors.New("incomplete HTTP response after request write")
 
-// SubmissionError marks an unreadable 2xx receipt without hiding the read
-// error or reclassifying local validation errors and HTTP rejections.
+// SubmissionError marks a lost response or unreadable 2xx receipt without
+// hiding the transport error or reclassifying local errors and HTTP rejections.
 func SubmissionError(err, unknown error) error {
-	if errors.Is(err, errIncompleteSuccess) {
+	if errors.Is(err, errMissingResponse) {
 		return fmt.Errorf("%w: %w", unknown, err)
 	}
 	return err
@@ -175,8 +177,20 @@ func (c *Client) DoJSONWithHeaders(ctx context.Context, method, path string, que
 	if httpClient == nil {
 		httpClient = NewDefaultHTTPClient()
 	}
+	// A server can consume a submission and close before sending headers.
+	// Trace writes so that a dial failure is still clearly pre-submission.
+	var wroteRequest atomic.Bool
+	if method == http.MethodPost {
+		trace := &httptrace.ClientTrace{
+			WroteRequest: func(httptrace.WroteRequestInfo) { wroteRequest.Store(true) },
+		}
+		req = req.WithContext(httptrace.WithClientTrace(req.Context(), trace))
+	}
 	resp, err := httpClient.Do(req)
 	if err != nil {
+		if wroteRequest.Load() {
+			return fmt.Errorf("%w: perform request: %w", errMissingResponse, err)
+		}
 		return fmt.Errorf("perform request: %w", err)
 	}
 	defer resp.Body.Close()
@@ -186,7 +200,7 @@ func (c *Client) DoJSONWithHeaders(ctx context.Context, method, path string, que
 	payload, err := ReadResponseBody(resp.Body, c.MaxResponseBytes)
 	if err != nil {
 		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-			return fmt.Errorf("%w: read response: %w", errIncompleteSuccess, err)
+			return fmt.Errorf("%w: read response: %w", errMissingResponse, err)
 		}
 		return fmt.Errorf("read response: %w", err)
 	}

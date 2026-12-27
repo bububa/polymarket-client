@@ -687,11 +687,15 @@ func (c *Client) GetOrder(ctx context.Context, out *OpenOrder) error {
 	if bytes.Equal(trimmed, []byte("null")) {
 		return ErrOrderNotFound
 	}
-	var order OpenOrder
-	if err := json.Unmarshal(trimmed, &order); err != nil {
+	var row orderRow
+	if err := json.Unmarshal(trimmed, &row); err != nil {
 		return err
 	}
-	if order.ID != out.ID || strings.TrimSpace(order.Status) == "" {
+	order, err := row.order(false)
+	if err != nil {
+		return err
+	}
+	if order.ID != out.ID {
 		return fmt.Errorf("polymarket: invalid order response for %q", out.ID)
 	}
 	*out = order
@@ -726,13 +730,16 @@ func (c *Client) GetOpenOrdersPage(ctx context.Context, params *OpenOrderParams,
 	if raw.Orders == nil {
 		return errors.New("polymarket: missing open orders response")
 	}
-	for i, order := range raw.Orders {
-		if strings.TrimSpace(order.ID) == "" {
-			return fmt.Errorf("polymarket: missing ID for open order %d", i)
+	orders := make([]OpenOrder, len(raw.Orders))
+	for i, row := range raw.Orders {
+		order, err := row.order(false)
+		if err != nil {
+			return fmt.Errorf("open order %d: %w", i, err)
 		}
+		orders[i] = order
 	}
 	*out = Page[OpenOrder]{
-		Data:       raw.Orders,
+		Data:       orders,
 		Limit:      raw.Limit,
 		Count:      raw.Count,
 		NextCursor: raw.NextCursor,
@@ -777,7 +784,33 @@ func (c *Client) GetWalletOpenOrders(ctx context.Context, params *WalletOpenOrde
 	if c.auth.Credentials == nil && c.readonlyAPIKey != "" {
 		authLevel = authLevelReadonly
 	}
-	return c.do(ctx, http.MethodGet, "/data/wallet-open-orders", q, nil, authLevel, polyhttp.Fresh(out))
+	var page struct {
+		Data       []orderRow `json:"data"`
+		NextCursor *string    `json:"next_cursor"`
+	}
+	if err := c.do(ctx, http.MethodGet, "/data/wallet-open-orders", q, nil, authLevel, &page); err != nil {
+		return err
+	}
+	if page.Data == nil || page.NextCursor == nil {
+		return errors.New("polymarket: incomplete wallet orders page")
+	}
+	orders := make([]WalletOpenOrder, len(page.Data))
+	for i, row := range page.Data {
+		order, err := row.order(true)
+		if err != nil {
+			return fmt.Errorf("wallet order %d: %w", i, err)
+		}
+		orders[i] = WalletOpenOrder{
+			ID: order.ID, Status: order.Status, Owner: order.Owner,
+			SignerAddress: row.SignerAddress, MakerAddress: order.MakerAddress,
+			Market: order.Market, AssetID: order.AssetID, Side: order.Side,
+			OriginalSize: order.OriginalSize, SizeMatched: order.SizeMatched, Price: order.Price,
+			Outcome: order.Outcome, CreatedAt: order.CreatedAt, Expiration: order.Expiration,
+			OrderType: order.OrderType,
+		}
+	}
+	*out = WalletOpenOrdersPage{Data: orders, NextCursor: *page.NextCursor}
+	return nil
 }
 
 const (
@@ -867,8 +900,8 @@ func decodeOrderReceipt(raw []byte) (PostOrderResponse, error) {
 	if err := result.decode(raw); err != nil {
 		return PostOrderResponse{}, fmt.Errorf("%w: %w", ErrOrderResultUnknown, err)
 	}
-	if result.Success && strings.TrimSpace(result.ErrorMsg) == "" && !result.IsAccepted() {
-		switch strings.ToLower(strings.TrimSpace(result.Status)) {
+	if result.Success && result.ErrorMsg == "" && !result.IsAccepted() {
+		switch result.Status {
 		case OrderPostStatusCanceled, OrderPostStatusUnmatched:
 		default:
 			return PostOrderResponse{}, fmt.Errorf("%w: invalid acceptance status or orderID", ErrOrderResultUnknown)

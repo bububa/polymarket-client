@@ -42,7 +42,10 @@ client := data.New(data.Config{Host: "https://data-api.polymarket.com"})
 
 ## Query filters
 
-Pass one condition per slice element, with a `0x` prefix and 62 or 64 hex digits. Split existing CSV strings before assigning them to `Conditions`. The client joins the values for transmission. Supply a 0x-prefixed, 20-byte wallet address for `User`.
+Pass one condition per slice element, with a `0x` prefix and 62 or 64 hex digits. Split existing CSV strings before assigning them to `Conditions`. The client joins the values for transmission. Supply a 20-byte wallet address for `User` with a lowercase `0x` prefix. The hexadecimal digits may use either case. Normalize a leading `0X` before calling the client.
+
+- [User volume](https://docs.polymarket.com/api-reference/wallet/get-a-users-trading-volume) uses inclusive epoch seconds. A zero `Start` or `End` omits that bound. Negative bounds and reversed windows are rejected locally.
+- [User PnL](https://docs.polymarket.com/api-reference/wallet/get-a-users-pnl-series) accepts `max`, `all`, `1m`, `1w`, `1d`, `12h` and `6h` for `Interval`. Valid `Fidelity` values are `1d`, `18h`, `12h`, `3h` and `1h`. Leave either empty for server defaults. The HTTP API accepts `all` even though the TypeScript 0.24.0 enum omits it.
 
 | Routes | Condition handling before deduplication |
 |---|---|

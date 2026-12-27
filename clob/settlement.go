@@ -20,6 +20,11 @@ func (c *Client) WaitForOrderFillSettlement(ctx context.Context, order *PostOrde
 		return nil, errors.New("polymarket: an accepted order is required")
 	}
 	if len(order.TradeIDs) == 0 {
+		for _, hash := range order.TransactionHashes {
+			if err := validateSettlementHash(hash); err != nil {
+				return nil, err
+			}
+		}
 		return slices.Clone(order.TransactionHashes), nil
 	}
 	if _, ok := ctx.Deadline(); !ok {
@@ -56,8 +61,8 @@ func (c *Client) WaitForOrderFillSettlement(ctx context.Context, order *PostOrde
 				}
 				switch trade.Status {
 				case "CONFIRMED":
-					if strings.TrimSpace(trade.TransactionHash) == "" {
-						return nil, fmt.Errorf("polymarket: confirmed trade %s has no transaction hash", trade.ID)
+					if err := validateSettlementHash(trade.TransactionHash); err != nil {
+						return nil, fmt.Errorf("confirmed trade %s: %w", trade.ID, err)
 					}
 					settled[trade.ID] = trade.TransactionHash
 				case "FAILED":
@@ -87,4 +92,11 @@ func (c *Client) WaitForOrderFillSettlement(ctx context.Context, order *PostOrde
 		return nil, fmt.Errorf("%w: %s", ErrOrderFillsFailed, order.OrderID)
 	}
 	return hashes, nil
+}
+
+func validateSettlementHash(hash string) error {
+	if !strings.HasPrefix(hash, "0x") {
+		return errors.New("polymarket: missing or invalid transaction hash")
+	}
+	return ValidateBytes32Hex("transaction hash", hash)
 }

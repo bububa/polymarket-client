@@ -36,7 +36,7 @@ func (r *PostOrderResponse) ErrorCode() OrderResponseErrorCode {
 
 	// Both official SDKs prioritize unmatched over the message, but prefer
 	// a specific message over the generic canceled status.
-	status := strings.ToLower(strings.TrimSpace(r.Status))
+	status := r.Status
 	if status == OrderPostStatusUnmatched {
 		return OrderErrorUnmatched
 	}

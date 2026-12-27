@@ -69,6 +69,8 @@ func TestCLOBAdditionalMarketDataEndpoints(t *testing.T) {
 	}
 }
 
+const openOrderJSON = `{"id":"order-1","status":"LIVE","owner":"key","maker_address":"0xmaker","market":"0xabc","asset_id":"123","side":"BUY","price":"0.42","original_size":"10","size_matched":"0","outcome":"Yes","order_type":"GTC","created_at":1780315200}`
+
 func TestGetOpenOrdersAcceptsPagedAndArrayResponses(t *testing.T) {
 	tests := []struct {
 		name string
@@ -76,15 +78,15 @@ func TestGetOpenOrdersAcceptsPagedAndArrayResponses(t *testing.T) {
 	}{
 		{
 			name: "data page",
-			body: `{"data":[{"id":"order-1","market":"0xabc","asset_id":"123","price":"0.42"}],"next_cursor":"LTE="}`,
+			body: `{"data":[` + openOrderJSON + `],"next_cursor":"LTE="}`,
 		},
 		{
 			name: "orders page",
-			body: `{"orders":[{"id":"order-1","market":"0xabc","asset_id":"123","price":"0.42"}],"next_cursor":"LTE="}`,
+			body: `{"orders":[` + openOrderJSON + `],"next_cursor":"LTE="}`,
 		},
 		{
 			name: "array",
-			body: `[{"id":"order-1","market":"0xabc","asset_id":"123","price":"0.42"}]`,
+			body: `[` + openOrderJSON + `]`,
 		},
 	}
 
@@ -140,7 +142,7 @@ func TestGetOpenOrdersPageDecodesPaginationMetadata(t *testing.T) {
 
 		_, _ = w.Write([]byte(`{
 			"data": [
-				{"id":"order-1","market":"0xabc","asset_id":"123","price":"0.42"}
+				` + openOrderJSON + `
 			],
 			"limit": 100,
 			"count": 1,
@@ -199,7 +201,7 @@ func TestGetOpenOrdersPageDecodesPaginationMetadataFromWrappedShapes(t *testing.
 		{
 			name: "data wrapper",
 			body: `{
-				"data": [{"id":"order-1","market":"0xabc","asset_id":"123","price":"0.42"}],
+				"data": [` + openOrderJSON + `],
 				"limit": 100,
 				"count": 1,
 				"next_cursor": "data-cursor"
@@ -208,7 +210,7 @@ func TestGetOpenOrdersPageDecodesPaginationMetadataFromWrappedShapes(t *testing.
 		{
 			name: "orders wrapper",
 			body: `{
-				"orders": [{"id":"order-1","market":"0xabc","asset_id":"123","price":"0.42"}],
+				"orders": [` + openOrderJSON + `],
 				"limit": 50,
 				"count": 1,
 				"next_cursor": "orders-cursor"

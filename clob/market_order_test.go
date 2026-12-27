@@ -113,7 +113,7 @@ func TestBuilderOrderCredentialsAreScoped(t *testing.T) {
 			t.Error("invalid builder headers")
 		}
 		if r.URL.Path == "/data/order/a" {
-			fmt.Fprint(w, `{"id":"a","status":"LIVE"}`)
+			fmt.Fprint(w, strings.Replace(openOrderJSON, "order-1", "a", 1))
 			return
 		}
 		if r.URL.Path != "/data/orders" || r.URL.Query().Get("market") != "market" {
@@ -206,5 +206,48 @@ func TestBookProtocolAndMissingPrice(t *testing.T) {
 	args.AutoPrice = false
 	if err := offline.BuildMarketOrderForToken(t.Context(), &args, &out); err == nil {
 		t.Fatal("accepted missing price")
+	}
+}
+
+func TestAutoPriceUsesExecutableAmount(t *testing.T) {
+	for _, tc := range []struct {
+		name                            string
+		side                            Side
+		amount, budget, fee, asks, bids string
+		maker, taker                    String
+	}{
+		{"sell skips worse bid", Sell, "10.009", "", "", "[]",
+			`[{"price":"0.10","size":"25"},{"price":"0.60","size":"10"}]`, "10000000", "6000000"},
+		{"sell fits single bid", Sell, "10.009", "", "", "[]",
+			`[{"price":"0.60","size":"10"}]`, "10000000", "6000000"},
+		{"buy capped by budget", Buy, "100", "10", "0",
+			`[{"price":"0.90","size":"200"},{"price":"0.50","size":"20"}]`, "[]", "10000000", "20000000"},
+		{"buy fits after fees", Buy, "100", "10", "0.10",
+			`[{"price":"0.50","size":"19.04"}]`, "[]", "9520000", "19040000"},
+		{"buy recalculates at second ask", Buy, "100", "10", "0.10",
+			`[{"price":"0.50","size":"18"},{"price":"0.80","size":"1"}]`, "[]", "9800000", "12250000"},
+		{"buy truncates to cents", Buy, "10.009", "", "",
+			`[{"price":"0.50","size":"20"}]`, "[]", "10000000", "20000000"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := migrationClient(t, func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/book":
+					fmt.Fprintf(w, `{"asset_id":"42","market":"m","tick_size":"0.01","neg_risk":false,"asks":%s,"bids":%s}`, tc.asks, tc.bids)
+				case "/clob-markets/m":
+					fmt.Fprintf(w, `{"c":"m","t":[{"t":"42"}],"fd":{"r":%s,"e":1}}`, tc.fee)
+				default:
+					t.Error("unexpected request", r.URL)
+				}
+			})
+			args := MarketOrderArgsV2{TokenID: "42", Side: tc.side, Amount: tc.amount, MaxSpend: tc.budget, AutoPrice: true}
+			for _, kind := range []OrderType{FOK, FAK} {
+				var order SignedOrder
+				err := NewOrderBuilder(client).BuildMarketOrderForTokenWithType(t.Context(), &args, kind, &order)
+				if err != nil || order.MakerAmount != tc.maker || order.TakerAmount != tc.taker || args.Price != "" || args.Amount != tc.amount {
+					t.Fatalf("%s maker=%s taker=%s args=%+v err=%v", kind, order.MakerAmount, order.TakerAmount, args, err)
+				}
+			}
+		})
 	}
 }

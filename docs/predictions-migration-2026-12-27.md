@@ -2,7 +2,13 @@
 
 2026-12-27 · Go `develop` / `00799be0a8e518dc4d0ee1b9fdc56ead45179169`（v1.4.0 合并点）
 
-**P0、P1、P2 已实施，尚未发布。** 第 1–6 节记录 v1.4.0 的迁移前基线与当时的计划，保留用于追溯。以下实施结果优先，已废弃的 API 和字段没有兼容入口。
+**P0、P1、P2 已实施，尚未发布。** 第 1 节统计迁移后覆盖率，第 2–6 节保留迁移时的对照与计划。以下实施结果优先，已废弃的 API 和字段没有兼容入口。
+
+## 复审修复（基于 `db96316`）
+
+- P0 · 首次报价和签名时均按提交的腿推导组合条件、YES 与 NO 资产。市价单自动估价按两位小数的实际挂单量选档，BUY 逐档计算含费预算对应的本金。显式限价优先，保留买入最高价和卖出最低价。
+- P1 · 下单回执拒绝纯空白金额。请求写出后丢失响应或 2xx 正文中断时，先核对结果再重试。查单逐行检查核心字段和金额是否存在，钱包订单允许省略 owner，expiration 可选。结算返回前校验交易哈希。成交量查询拒绝负数和倒置时间范围。
+- P2 · `ErrorMsg` 保留 `string`，原样判断错误文本，状态按小写精确匹配。JSON 始终导出 `errorMsg`，省略 nil 列表并保留显式空数组。Data 地址前缀固定为 `0x`，PnL 参数按[查询规则](../docs-site/api/data.md#query-filters)校验，支持 HTTP 的 `all`。
 
 ## 复审补充（基于 `2c31dad`）
 
@@ -22,7 +28,7 @@
 
 - `SignOrder`、`SignDepositWalletOrder` 和两个订单构建器按资产 ID 自动识别 V2。授权预检校验 maker 和本地签名域。`WithSessionWallet(wallet)` 绑定订单签名、提交、授权预检和钱包批量签名。`GetSessionSigners` 仅限所有者，并校验 Beacon 或 UUPS 地址。JSON 不携带签名域，跨进程预检仍须提供原始市场参数。订单的四个 `*ForToken` 方法在联网前检查输出指针。
 - `SendHeartbeat` 缺有效 ID 时保留旧输出并返回错误。单笔和批量订单返回 `ErrOrderResultUnknown` 时先查单，批次等长时有效回执保留原下标。数量不符时结果仅按响应顺序排列，须逐笔核对。Relayer 和 Combo 计划提交缺少交易 ID 或状态时返回 `ErrSubmissionUnknown`。成交分页重复游标报 `ErrTradeCursorRepeated`。
-- `MakingAmount`、`TakingAmount` 使用 [decimal.Decimal](https://pkg.go.dev/github.com/shopspring/decimal)，保留原单位，空字符串按零解析。金额使用 `*clob.Decimal`，对应共享类型 `*shared.Decimal`，读取前判空。`ErrorMsg` 使用普通 `string`，缺失、null 和空字符串统一读为空串，重新编码时省略。沿用 OpenAPI 的三项必填规则，官方 SDK 还要求上述三个键。支持的 tick 下市价 BUY 按[官方金额逻辑](https://github.com/Polymarket/ts-sdk/blob/4e6c363532876956054865efe5648f4b5e4e2f93/packages/client/src/actions/orders/amounts.ts)向下取整，显式指定最高价时校验不能跨越最细报价档。SELL 按实际份额和 tick 对应精度向上取整，能精确表达时不抬高底价。手动省略 tick 时保留四位小数向上取整。自动查询必须返回有效 tick，V1 还必须明确提供 neg_risk。`WaitForOrderFillSettlement` 仅等待下单时产生的成交。
+- `MakingAmount`、`TakingAmount` 使用 [decimal.Decimal](https://pkg.go.dev/github.com/shopspring/decimal)，保留原单位，空字符串按零解析。金额使用 `*clob.Decimal`，对应共享类型 `*shared.Decimal`，读取前判空。`ErrorMsg` 使用普通 `string`，缺失、null 和空字符串统一读为空串，重新编码时保留 `errorMsg`。沿用 OpenAPI 的三项必填规则，官方 SDK 还要求上述三个键。支持的 tick 下市价 BUY 按[官方金额逻辑](https://github.com/Polymarket/ts-sdk/blob/4e6c363532876956054865efe5648f4b5e4e2f93/packages/client/src/actions/orders/amounts.ts)向下取整，显式指定最高价时校验不能跨越最细报价档。SELL 按实际份额和 tick 对应精度向上取整，能精确表达时不抬高底价。手动省略 tick 时保留四位小数向上取整。自动查询必须返回有效 tick，V1 还必须明确提供 neg_risk。`WaitForOrderFillSettlement` 仅等待下单时产生的成交。
 - Gamma 市场支持英文月份日期和带秒的时区偏移。`Market` 和 `RelatedMarket` 的 `OutcomePrices` 改为 `shared.MarketPrices`，读取前检查元素是否为 nil。补齐简化市场 version、球队 resolvedColor、事件 usId 和 maxMarketCount、市场 marketMetadata。补齐市场交易资格和结算方式、增强型 NegRisk、体育主标签、嵌套关系和 CLOB 采样市场版本。`OutcomeAssets()` 按版本校验并配对数组。已删除 `gamma.Market.SecondsDelay`，仅提供旧字段的响应没有 `TakerDelayMs`。保留 REST 的 `positionIds` 解码。
 - 默认 session 有效期沿用两套统一 SDK 的 4315 小时，显式值须在未来 180 天内。服务端是否接受所有更短时间未知。取回 nonce 后在签名前再次检查 deadline。
 - 第一轮 21 组公开样本离线解码通过，价格历史样本为空页。第二轮 16 组响应全部通过，包含 10 条价格历史和嵌套 2,500 条市场的事件页。交易、授权和心跳异常均用本地模拟验证。没有向线上发送写入请求。
@@ -66,12 +72,12 @@
 | 服务 | 规范操作数 | Go 有入口 | 正式页面缺失 | 仅见规范，待核 | 已移除或旧版 |
 |---|---:|---:|---:|---:|---:|
 | CLOB | 67 | 63 | 0 | 1 | 3 |
-| Gamma | 46 | 31 | 1 | 14 | 0 |
+| Gamma | 46 | 32 | 0 | 14 | 0 |
 | Data v2 | 22 | 22 | 0 | 0 | 0 |
 | Bridge | 5 | 5 | 0 | 0 | 0 |
 | Relayer | 7 | 7 | 0 | 0 | 0 |
 | Combos RFQ | 4 | 4 | 0 | 0 | 0 |
-| **合计** | **151** | **132** | **1** | **15** | **3** |
+| **合计** | **151** | **133** | **0** | **15** | **3** |
 
 计数只覆盖附表列出的六份 HTTP 规范。一个操作按服务、方法、路径计一次，Go 有入口仅代表路由覆盖。独立页面、规范外 SDK 路由和 WS 另列。范围限全球 Predictions，独立的 [Institutional RFQ](https://docs.polymarket.com/api-reference/rfq-trades/overview)、Perps 和 US 不计缺口。静态查验请求构造、返回结构、特殊解码和部分调用链，重点冲突用两套 SDK 复核。未对全部嵌套枚举、错误码、合约及签名做逐字节认证。正文与代码冲突时保留当前 Go 行为作为基线，以下明确写出切换条件。
 

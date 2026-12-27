@@ -21,12 +21,6 @@ type MarketBuyFees struct {
 // in both numerator and denominator to avoid rounding the effective fee per
 // share. Only truncate at the maker's cent quantum.
 func (fees *MarketBuyFees) budgetedAmount(args *MarketOrderArgsV2) (string, error) {
-	if fees == nil {
-		return "", errors.New("polymarket: maxSpend requires buy fee details")
-	}
-	if fees.Rate.IsNegative() || fees.Exponent.IsNegative() || fees.BuilderTakerRate.IsNegative() {
-		return "", errors.New("polymarket: negative market fee parameter")
-	}
 	amount, err := positiveDecimal("amount", args.Amount)
 	if err != nil {
 		return "", err
@@ -39,21 +33,37 @@ func (fees *MarketBuyFees) budgetedAmount(args *MarketOrderArgsV2) (string, erro
 	if err != nil {
 		return "", err
 	}
+	principal, err := fees.principal(amount, budget, price)
+	if err != nil {
+		return "", err
+	}
+	return principal.String(), nil
+}
+
+// Use the same fee calculation for each candidate ask and the final order.
+func (fees *MarketBuyFees) principal(amount, budget, price decimal.Decimal) (decimal.Decimal, error) {
+	if fees == nil {
+		return decimal.Zero, errors.New("polymarket: maxSpend requires buy fee details")
+	}
+	if fees.Rate.IsNegative() || fees.Exponent.IsNegative() || fees.BuilderTakerRate.IsNegative() {
+		return decimal.Zero, errors.New("polymarket: negative market fee parameter")
+	}
 	one := decimal.NewFromInt(1)
 	curve := one
 	if !fees.Exponent.IsZero() && !fees.Rate.IsZero() {
+		var err error
 		curve, err = price.Mul(one.Sub(price)).PowWithPrecision(fees.Exponent, 32)
 		if err != nil {
-			return "", fmt.Errorf("polymarket: fee curve: %w", err)
+			return decimal.Zero, fmt.Errorf("polymarket: fee curve: %w", err)
 		}
 	}
 	cost := price.Mul(one.Add(fees.BuilderTakerRate)).Add(fees.Rate.Mul(curve))
 	principal, _ := budget.Mul(price).QuoRem(cost, 2)
 	principal = decimal.Min(amount.Truncate(2), principal)
 	if !principal.IsPositive() {
-		return "", errors.New("polymarket: budgeted BUY amount rounds to zero")
+		return decimal.Zero, errors.New("polymarket: budgeted BUY amount rounds to zero")
 	}
-	return principal.String(), nil
+	return principal, nil
 }
 
 func positiveDecimal(name, raw string) (decimal.Decimal, error) {
@@ -72,39 +82,43 @@ func (b *OrderBuilder) resolveMarketOrder(ctx context.Context, args MarketOrderA
 	if args.Side != Buy && args.Side != Sell || args.TokenID == "" {
 		return args, opts, errors.New("polymarket: market order requires a token and BUY or SELL")
 	}
+	var budget decimal.Decimal
 	if args.MaxSpend != "" {
 		if args.Side != Buy {
 			return args, opts, errors.New("polymarket: maxSpend is only valid for market BUY")
 		}
-		if _, err := positiveDecimal("maxSpend", args.MaxSpend); err != nil {
+		var err error
+		budget, err = positiveDecimal("maxSpend", args.MaxSpend)
+		if err != nil {
 			return args, opts, err
 		}
 		if err := ValidateBytes32Hex("builder", args.BuilderCode); err != nil {
 			return args, opts, err
 		}
 	}
-	var condition string
+	var book marketDepth
+	var amount decimal.Decimal
 	if args.Price == "" {
 		if !args.AutoPrice {
 			return args, opts, errors.New("polymarket: price must not be empty unless AutoPrice is enabled")
 		}
 		args.priceEstimated = true
-		amount, err := positiveDecimal("amount", args.Amount)
+		var err error
+		amount, err = positiveDecimal("amount", args.Amount)
 		if err != nil {
 			return args, opts, err
 		}
-		var book marketDepth
+		// Both shares offered and collateral spent use a 0.01 maker quantum.
+		amount = amount.Truncate(2)
+		if amount.IsZero() {
+			return args, opts, errors.New("polymarket: market amount rounds to zero")
+		}
 		if err := b.client.getBook(ctx, String(args.TokenID), &book); err != nil {
 			return args, opts, err
 		}
 		if book.AssetID != String(args.TokenID) || book.TickSize == "" || book.NegRisk == nil {
 			return args, opts, errors.New("polymarket: incomplete or mismatched order book")
 		}
-		args.Price, err = book.price(args.Side, amount, orderType)
-		if err != nil {
-			return args, opts, err
-		}
-		condition = book.Market
 		opts.TickSize = string(book.TickSize)
 		opts.ProtocolV2 = IsV2PositionID(args.TokenID)
 		expectedVersion := "v1"
@@ -123,11 +137,18 @@ func (b *OrderBuilder) resolveMarketOrder(ctx context.Context, args MarketOrderA
 		opts.TickSize, opts.NegRisk, opts.ProtocolV2 = market.TickSize, market.NegRisk, market.ProtocolV2
 	}
 	if args.MaxSpend != "" {
-		fees, err := b.client.marketBuyFees(ctx, args.TokenID, condition, args.BuilderCode)
+		fees, err := b.client.marketBuyFees(ctx, args.TokenID, book.Market, args.BuilderCode)
 		if err != nil {
 			return args, opts, err
 		}
 		opts.BuyFees = &fees
+	}
+	if args.priceEstimated {
+		price, err := book.price(args.Side, amount, orderType, budget, opts.BuyFees)
+		if err != nil {
+			return args, opts, err
+		}
+		args.Price = price
 	}
 	return args, opts, nil
 }
@@ -149,7 +170,7 @@ type marketDepth struct {
 	Bids     []depthLevel `json:"bids"`
 }
 
-func (book *marketDepth) price(side Side, amount decimal.Decimal, orderType OrderType) (string, error) {
+func (book *marketDepth) price(side Side, amount decimal.Decimal, orderType OrderType, budget decimal.Decimal, fees *MarketBuyFees) (string, error) {
 	levels := book.Asks
 	if side == Sell {
 		levels = book.Bids
@@ -170,7 +191,15 @@ func (book *marketDepth) price(side Side, amount decimal.Decimal, orderType Orde
 			quantity = quantity.Mul(level.Price)
 		}
 		available = available.Add(quantity)
-		if available.GreaterThanOrEqual(amount) {
+		required := amount
+		if fees != nil {
+			var err error
+			required, err = fees.principal(amount, budget, level.Price)
+			if err != nil {
+				return "", err
+			}
+		}
+		if available.GreaterThanOrEqual(required) {
 			return level.Price.String(), nil
 		}
 	}

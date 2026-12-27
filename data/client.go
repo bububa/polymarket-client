@@ -492,6 +492,16 @@ func (c *Client) GetUserPnL(ctx context.Context, params *UserPnlParams, out *Use
 	if err := validateUser(user); err != nil {
 		return err
 	}
+	switch params.Interval {
+	case "", "max", "all", "1m", "1w", "1d", "12h", "6h":
+	default:
+		return fmt.Errorf("data: invalid user pnl interval %q", params.Interval)
+	}
+	switch params.Fidelity {
+	case "", "1d", "18h", "12h", "3h", "1h":
+	default:
+		return fmt.Errorf("data: invalid user pnl fidelity %q", params.Fidelity)
+	}
 	var env Envelope[UserPnlSeries]
 	if err := c.http.GetJSON(ctx, "/v2/user-pnl", params.valuesWith(user), polyhttp.AuthNone, &env); err != nil {
 		return err
@@ -531,6 +541,9 @@ func (c *Client) GetUserVolume(ctx context.Context, params *UserVolumeParams, ou
 		return ErrNilOutput
 	}
 	if err := validateUser(user); err != nil {
+		return err
+	}
+	if err := validateRange(params.Start, params.End); err != nil {
 		return err
 	}
 	var env Envelope[UserVolume]

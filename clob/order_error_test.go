@@ -33,7 +33,10 @@ func TestOrderErrorCode(t *testing.T) {
 		{"live", "", false, "unknown"},
 		{"live", "new venue reason", true, "unknown"},
 		{"", "invalid nonce suffix", false, "unknown"},
-		{" UNMATCHED ", "", false, "unmatched"},
+		{" UNMATCHED ", "", false, "unknown"},
+		{"live", " ", true, "unknown"},
+		{"LIVE", "", true, "unknown"},
+		{" live ", "", true, "unknown"},
 	} {
 		order := PostOrderResponse{OrderID: "id", Status: tc.status, Success: tc.success, ErrorMsg: tc.message}
 		if got := order.ErrorCode(); got != tc.want || order.IsAccepted() != (tc.want == OrderErrorNone) {

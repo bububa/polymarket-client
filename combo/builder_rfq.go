@@ -332,6 +332,25 @@ func (r *BuilderRFQCreateResponse) validateEcho(sent *BuilderRFQCreateRequest) e
 	if echo.Direction != sent.Direction || echo.Side != sent.Side || !slices.Equal(echo.LegPositionIDs, sent.LegPositionIDs) || echo.RequestedSize != sent.RequestedSize {
 		return errors.New("combo: RFQ direction, side, legs or size do not match submitted request")
 	}
+	// The first quote is untrusted too. Derive both outcomes from the
+	// submitted legs before binding the quote or signing its YES token.
+	legs := make([]string, len(sent.LegPositionIDs))
+	for i, id := range sent.LegPositionIDs {
+		legs[i] = string(id)
+	}
+	expected, err := clob.DeriveComboPositionContext(legs)
+	if err != nil {
+		return fmt.Errorf("combo: cannot verify RFQ legs: %w", err)
+	}
+	condition, err := NormalizeConditionID(string(echo.ConditionID))
+	if err != nil {
+		return err
+	}
+	if string(condition) != fmt.Sprintf("0x%x", expected.ConditionID[:]) ||
+		string(echo.YesPositionID) != expected.PositionIDs[0] ||
+		string(echo.NoPositionID) != expected.PositionIDs[1] {
+		return errors.New("combo: RFQ condition or outcome IDs do not match submitted legs")
+	}
 	return nil
 }
 
@@ -356,9 +375,6 @@ func (r *BuilderRFQCreateResponse) validateReady() error {
 			return errors.New("combo: expected distinct sorted RFQ legs")
 		}
 		previous = leg
-	}
-	if _, err := NormalizeConditionID(string(req.ConditionID)); err != nil {
-		return err
 	}
 	if err := validateBytes32Field("builder_code", r.BuilderCode); err != nil {
 		return err

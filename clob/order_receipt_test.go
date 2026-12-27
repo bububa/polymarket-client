@@ -46,6 +46,9 @@ func TestPlacementReceiptValidation(t *testing.T) {
 	for _, raw := range []string{`{}`, `{"error":"unknown"}`, `{"success":true,"orderID":null,"status":"live"}`,
 		`{"orderID":"a","status":"matched"}`, `{"success":true,"orderID":"a"}`, `{"success":true,"status":"live","orderID":""}`,
 		`{"success":true,"orderID":"a","status":"matched","takingAmount":null}`,
+		`{"success":true,"orderID":"a","status":"matched","makingAmount":" "}`,
+		`{"success":true,"orderID":"a","status":"matched","takingAmount":"\u0020\t"}`,
+		`{"success":true,"orderID":"a","status":"LIVE"}`,
 		`{"success":true,"orderID":"a","status":"matched","makingAmount":"bad"}`} {
 		if _, err := decodeOrderReceipt([]byte(raw)); !errors.Is(err, ErrOrderResultUnknown) {
 			t.Fatalf("accepted %s: %v", raw, err)
@@ -60,7 +63,7 @@ func TestPlacementReceiptValidation(t *testing.T) {
 			fmt.Fprint(w, `{}`)
 			return
 		}
-		fmt.Fprint(w, `[{"orderID":"a","success":true,"status":"live","makingAmount":"9007199254740993"},null,{"orderID":"c","success":true,"status":"matched","takingAmount":"0.000001"}]`)
+		fmt.Fprint(w, `[{"orderID":"a","success":true,"status":"live","makingAmount":"9007199254740993"},{"success":true,"orderID":"b","status":"matched","makingAmount":" "},null,{"orderID":"c","success":true,"status":"matched","takingAmount":"0.000001"}]`)
 	})
 	req := PostOrderRequest{Owner: "k", OrderType: GTC, Order: SignedOrder{TokenID: "42", MakerAmount: "100", TakerAmount: "200", Side: Buy}}
 	if err := c.SignOrder(&req.Order); err != nil {
@@ -70,8 +73,8 @@ func TestPlacementReceiptValidation(t *testing.T) {
 	if err := c.PostOrder(t.Context(), &req, &old); !errors.Is(err, ErrOrderResultUnknown) || old.OrderID != "old" {
 		t.Fatalf("%+v %v", old, err)
 	}
-	rows, err := c.PostOrders(t.Context(), []PostOrderRequest{req, req, req})
-	if !errors.Is(err, ErrOrderResultUnknown) || !strings.Contains(err.Error(), "order 1") || len(rows) != 3 || !rows[0].IsAccepted() || !rows[2].IsAccepted() || rows[0].MakingAmount.String() != "9007199254740993" || rows[2].TakingAmount.String() != "0.000001" {
+	rows, err := c.PostOrders(t.Context(), []PostOrderRequest{req, req, req, req})
+	if !errors.Is(err, ErrOrderResultUnknown) || !strings.Contains(err.Error(), "order 1") || !strings.Contains(err.Error(), "order 2") || len(rows) != 4 || !rows[0].IsAccepted() || !rows[3].IsAccepted() || rows[0].MakingAmount.String() != "9007199254740993" || rows[3].TakingAmount.String() != "0.000001" {
 		t.Fatalf("%v %v", rows, err)
 	}
 }
@@ -93,6 +96,8 @@ func TestHeartbeatRequiresNewID(t *testing.T) {
 }
 
 func TestPlacementSettlement(t *testing.T) {
+	first := "0x" + strings.Repeat("a", 64)
+	second := "0x" + strings.Repeat("b", 64)
 	var calls atomic.Int32
 	c := migrationClient(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != "GET" || r.URL.Path != "/data/trades" {
@@ -104,11 +109,13 @@ func TestPlacementSettlement(t *testing.T) {
 				fmt.Fprint(w, `{"data":[{"id":"a","status":"MINED","transaction_hash":"replaced"},{"id":"other","status":"CONFIRMED","transaction_hash":"other"}]}`)
 				return
 			}
-			fmt.Fprint(w, `{"data":[{"id":"a","status":"CONFIRMED","transaction_hash":"first"}]}`)
+			fmt.Fprint(w, `{"data":[{"id":"a","status":"CONFIRMED","transaction_hash":"`+first+`"}]}`)
 		case "b":
 			fmt.Fprint(w, `{"data":[{"id":"b","status":"FAILED","transaction_hash":"failed"}]}`)
 		case "c":
-			fmt.Fprint(w, `{"data":[{"id":"c","status":"CONFIRMED","transaction_hash":"second"},{"id":"d","status":"CONFIRMED","transaction_hash":"first"}]}`)
+			fmt.Fprint(w, `{"data":[{"id":"c","status":"CONFIRMED","transaction_hash":"`+second+`"},{"id":"d","status":"CONFIRMED","transaction_hash":"`+first+`"}]}`)
+		case "malformed":
+			fmt.Fprint(w, `{"data":[{"id":"malformed","status":"CONFIRMED","transaction_hash":"bad"}]}`)
 		case "missing":
 			fmt.Fprint(w, `{"data":[{"id":"missing","status":"CONFIRMED"}]}`)
 		case "pending":
@@ -119,7 +126,7 @@ func TestPlacementSettlement(t *testing.T) {
 	})
 	r := PostOrderResponse{Success: true, OrderID: "order", Status: "matched", TradeIDs: []string{"a", "a", "b", "c", "d"}, TransactionHashes: []string{"early"}}
 	hashes, err := c.WaitForOrderFillSettlement(t.Context(), &r)
-	if err != nil || !slices.Equal(hashes, []string{"first", "second"}) || calls.Load() != 2 {
+	if err != nil || !slices.Equal(hashes, []string{first, second}) || calls.Load() != 2 {
 		t.Fatalf("%v %v", hashes, err)
 	}
 	r.TradeIDs = []string{"b"}
@@ -130,7 +137,18 @@ func TestPlacementSettlement(t *testing.T) {
 	if _, err = c.WaitForOrderFillSettlement(t.Context(), &r); err == nil {
 		t.Fatal("accepted missing hash")
 	}
+	r.TradeIDs = []string{"malformed"}
+	if _, err := c.WaitForOrderFillSettlement(t.Context(), &r); err == nil {
+		t.Fatal("accepted invalid confirmed hash")
+	}
 	r.TradeIDs = nil
+	for _, invalid := range []string{"", "early", "0x" + strings.Repeat("g", 64)} {
+		r.TransactionHashes = []string{first, invalid}
+		if _, err := c.WaitForOrderFillSettlement(t.Context(), &r); err == nil {
+			t.Fatal("accepted invalid receipt hash", invalid)
+		}
+	}
+	r.TransactionHashes = []string{first}
 	if hashes, err = c.WaitForOrderFillSettlement(t.Context(), &r); err != nil || !slices.Equal(hashes, r.TransactionHashes) {
 		t.Fatalf("%v %v", hashes, err)
 	}
@@ -158,7 +176,7 @@ func TestOrderErrorMessage(t *testing.T) {
 			t.Fatalf("%s: %+v %v", raw, receipt, err)
 		}
 		encoded, err := json.Marshal(receipt)
-		if err != nil || strings.Contains(string(encoded), `"errorMsg"`) != (tc.text != "") {
+		if err != nil || !strings.Contains(string(encoded), `"errorMsg":`) {
 			t.Fatal(string(encoded), err)
 		}
 		var restored PostOrderResponse
@@ -186,7 +204,7 @@ func TestOrderDecimalPresence(t *testing.T) {
 			t.Fatalf("presence %s: %+v", tc.raw, r)
 		}
 		encoded, err := json.Marshal(r)
-		if err != nil || strings.Contains(string(encoded), `"errorMsg"`) ||
+		if err != nil || !strings.Contains(string(encoded), `"errorMsg":""`) ||
 			strings.Contains(string(encoded), `"makingAmount"`) != tc.making || strings.Contains(string(encoded), `"takingAmount"`) != tc.taking {
 			t.Fatalf("round trip: %s %v", encoded, err)
 		}
@@ -248,7 +266,7 @@ func TestBatchReceiptOptionalFields(t *testing.T) {
 }
 
 func TestOrderQueriesRejectIncompleteResponses(t *testing.T) {
-	for _, body := range []string{`{"id":"other","status":"LIVE"}`, `{"id":"a"}`, `{}`, `null`, `{"data":null}`, `{"orders":[{}]}`, ""} {
+	for _, body := range []string{`{"id":"other","status":"LIVE"}`, `{"id":"a"}`, `{"id":"a","status":"LIVE"}`, `{"data":[{"id":"a"}]}`, `{}`, `null`, `{"data":null}`, `{"orders":[{}]}`, ""} {
 		c := migrationClient(t, func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, body) })
 		order := OpenOrder{ID: "a", Status: "old"}
 		if err := c.GetOrder(t.Context(), &order); err == nil || order.ID != "a" || order.Status != "old" {
@@ -277,5 +295,95 @@ func TestOrderSubmissionTruncatedSuccess(t *testing.T) {
 		if !errors.Is(err, ErrOrderResultUnknown) || !errors.Is(err, io.ErrUnexpectedEOF) || out.OrderID != "old" {
 			t.Fatal(err, out)
 		}
+	}
+}
+
+func TestPlacementResponseLostBeforeHeaders(t *testing.T) {
+	var received atomic.Int32
+	c := migrationClient(t, func(w http.ResponseWriter, r *http.Request) {
+		payload, err := io.ReadAll(r.Body)
+		if err != nil || !json.Valid(payload) {
+			t.Errorf("incomplete request: %v", err)
+			return
+		}
+		received.Add(1)
+		conn, _, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		conn.Close()
+	})
+	req := PostOrderRequest{Owner: "k", OrderType: GTC, Order: SignedOrder{TokenID: "42", MakerAmount: "100", TakerAmount: "200", Side: Buy}}
+	if err := c.SignOrder(&req.Order); err != nil {
+		t.Fatal(err)
+	}
+	out := PostOrderResponse{OrderID: "old"}
+	single := c.PostOrder(t.Context(), &req, &out)
+	_, batch := c.PostOrders(t.Context(), []PostOrderRequest{req})
+	for _, err := range []error{single, batch} {
+		if !errors.Is(err, ErrOrderResultUnknown) || !errors.Is(err, io.EOF) || out.OrderID != "old" || received.Load() != 2 {
+			t.Fatal(err, out, received.Load())
+		}
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := c.PostOrder(ctx, &req, &out); !errors.Is(err, context.Canceled) || errors.Is(err, ErrOrderResultUnknown) {
+		t.Fatal("misclassified pre-write cancellation", err)
+	}
+}
+
+func TestReceiptExportAndWhitespace(t *testing.T) {
+	for _, arrays := range []string{"", `,"transactionsHashes":[],"tradeIDs":[]`} {
+		raw := `{"success":true,"orderID":"X","status":"matched","errorMsg":"","makingAmount":"1","takingAmount":"2"` + arrays + "}"
+		receipt, err := decodeOrderReceipt([]byte(raw))
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, err := receipt.MarshalReceiptJSON()
+		if err != nil || !strings.Contains(string(b), `"errorMsg":""`) || strings.Contains(string(b), "null") ||
+			strings.Contains(string(b), `"tradeIDs":[]`) != (arrays != "") || strings.Contains(string(b), `"transactionsHashes":[]`) != (arrays != "") {
+			t.Fatalf("export %s %v", b, err)
+		}
+	}
+	receipt, err := decodeOrderReceipt([]byte(`{"success":true,"orderID":"X","status":"live","errorMsg":" "}`))
+	if err != nil || receipt.IsAccepted() || receipt.ErrorCode() != OrderErrorUnknown || receipt.ErrorMsg != " " {
+		t.Fatal(receipt, err)
+	}
+}
+
+func TestRequiredOrderFields(t *testing.T) {
+	for _, key := range []string{"price", "size_matched", "original_size", "owner", "status", "id", "market", "maker_address", "asset_id", "outcome", "side", "order_type", "created_at", "signer_address"} {
+		t.Run(key, func(t *testing.T) {
+			var fields map[string]json.RawMessage
+			if err := json.Unmarshal([]byte(openOrderJSON), &fields); err != nil {
+				t.Fatal(err)
+			}
+			fields["signer_address"] = json.RawMessage(`"0xsigner"`)
+			fields[key] = json.RawMessage("null")
+			body, err := json.Marshal(fields)
+			if err != nil {
+				t.Fatal(err)
+			}
+			c := migrationClient(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/data/order/order-1" {
+					w.Write(body)
+					return
+				}
+				fmt.Fprintf(w, `{"data":[%s],"next_cursor":""}`, body)
+			})
+			old := OpenOrder{ID: "order-1", Status: "old"}
+			if err := c.GetOrder(t.Context(), &old); (err == nil) != (key == "signer_address") || err != nil && old.Status != "old" {
+				t.Fatal(old, err)
+			}
+			if _, err := c.GetOpenOrders(t.Context(), nil); (err == nil) != (key == "signer_address") {
+				t.Fatal(err)
+			}
+			page := WalletOpenOrdersPage{NextCursor: "old"}
+			err = c.GetWalletOpenOrders(t.Context(), nil, &page)
+			if (err == nil) != (key == "owner") || err != nil && page.NextCursor != "old" {
+				t.Fatal(page, err)
+			}
+		})
 	}
 }

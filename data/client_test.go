@@ -376,3 +376,48 @@ func TestWave6PositionMetadataAndDirectionalActivity(t *testing.T) {
 		t.Fatalf("unexpected directional Activity: %+v", act)
 	}
 }
+
+func TestUserVolumeBoundsAndPnLFilters(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		query := r.URL.Query()
+		if query.Get("user") != testUser {
+			t.Error(r.URL)
+		}
+		switch r.URL.Path {
+		case "/v2/user-volume":
+			if query.Has("start") || query.Get("end") != "12" {
+				t.Error(r.URL)
+			}
+		case "/v2/user-pnl":
+			if query.Get("interval") != "all" || query.Get("fidelity") != "18h" {
+				t.Error(r.URL)
+			}
+		default:
+			t.Error(r.URL)
+		}
+		w.Write([]byte(`{"data":{}}`))
+	}))
+	defer srv.Close()
+	c := New(Config{Host: srv.URL})
+	var vol UserVolume
+	for _, p := range []UserVolumeParams{
+		{User: testUser, End: -1}, {User: testUser, Start: -1}, {User: testUser, Start: 9, End: 8},
+		{User: "0X" + testUser[2:]},
+	} {
+		if err := c.GetUserVolume(t.Context(), &p, &vol); err == nil {
+			t.Error("accepted", p)
+		}
+	}
+	if err := c.GetUserVolume(t.Context(), &UserVolumeParams{User: testUser, End: 12}, &vol); err != nil {
+		t.Fatal(err)
+	}
+	var pnl UserPnlSeries
+	for _, p := range []UserPnlParams{{User: testUser, Interval: "bad"}, {User: testUser, Fidelity: "2h"}} {
+		if err := c.GetUserPnL(t.Context(), &p, &pnl); err == nil {
+			t.Error("accepted", p)
+		}
+	}
+	if err := c.GetUserPnL(t.Context(), &UserPnlParams{User: testUser, Interval: "all", Fidelity: "18h"}, &pnl); err != nil {
+		t.Fatal(err)
+	}
+}

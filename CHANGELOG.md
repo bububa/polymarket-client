@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Breaking changes
 
+- Builder RFQ quotes must match the condition and both outcome IDs derived from the requested legs. Automatic market pricing uses executable size and the fee-adjusted BUY budget at each ask.
+- Require complete order query results and valid settlement hashes. Match placement statuses exactly, preserve empty `errorMsg` on export and reject whitespace-only placement amounts. A lost response after writing a submission now signals an unknown result.
+- Reject negative or reversed user-volume windows and unsupported user PnL intervals or fidelities before network I/O.
+
 - Gamma `Market.OutcomePrices` and `RelatedMarket.OutcomePrices` now use `shared.MarketPrices` with nullable elements. Check each price for `nil` before dereferencing.
 - Session wallets bind order signing, placement and WALLET batches. `GetSessionSigners` requires an owner and verifies the response wallet. Unsupported nonempty ticks and incomplete automatic market settings now return errors.
 

@@ -17,6 +17,16 @@ import (
 	pmtypes "github.com/bububa/polymarket-client/shared"
 )
 
+// Public Data v2 Combo positions. Keep the outcomes independent of the Go derivation.
+const (
+	rfqLegA      = "619171127907588819639212140891854326897872068315802167834968661942662594561"
+	rfqLegB      = "1345299788385536955608092442136282791693273252172143320543613707670161195264"
+	rfqCondition = "0x037dc0e9a34d3dad6e80599a031632a02f0000000000000000000000000000"
+	rfqYes       = "1579125863010933057236184607271271168233956684903727183102256917949741793280"
+	rfqNo        = "1579125863010933057236184607271271168233956684903727183102256917949741793281"
+	rfqLegsJSON  = `["` + rfqLegA + `","` + rfqLegB + `"]`
+)
+
 func TestBuilderRFQClientCreateSignAcceptAndStatus(t *testing.T) {
 	signer, err := polyauth.ParsePrivateKey("0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80")
 	if err != nil {
@@ -44,8 +54,8 @@ func TestBuilderRFQClientCreateSignAcceptAndStatus(t *testing.T) {
 			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 				t.Fatalf("decode create req: %v", err)
 			}
-			if len(req.LegPositionIDs) != 2 || req.LegPositionIDs[0] != "101" || req.LegPositionIDs[1] != "202" || req.Direction != DirectionBuy {
-				t.Fatalf("unexpected create req (expected BigInt-sorted legs [101 202]): %+v", req)
+			if len(req.LegPositionIDs) != 2 || req.LegPositionIDs[0] != rfqLegA || req.LegPositionIDs[1] != rfqLegB || req.Direction != DirectionBuy {
+				t.Fatalf("unexpected create req (expected BigInt-sorted legs): %+v", req)
 			}
 			_, _ = w.Write([]byte(`{
 				"rfq_id":"rfq-100",
@@ -54,11 +64,11 @@ func TestBuilderRFQClientCreateSignAcceptAndStatus(t *testing.T) {
 				"builder_code":"` + builderCode + `",
 				"request":{
 					"rfq_id":"rfq-100",
-					"leg_position_ids":["101","202"],
-					"condition_id":"0x032def24bfb0c5c57fb236fac08b94236a0000000000000000000000000000",
+					"leg_position_ids":` + rfqLegsJSON + `,
+					"condition_id":"` + rfqCondition + `",
 					"created_at":1760000000000,
-                    "yes_position_id":"9001",
-					"no_position_id":"9002",
+					"yes_position_id":"` + rfqYes + `",
+					"no_position_id":"` + rfqNo + `",
 					"direction":"BUY",
 					"side":"YES",
 					"requested_size":{"unit":"notional","value_e6":"10000000"}
@@ -76,7 +86,7 @@ func TestBuilderRFQClientCreateSignAcceptAndStatus(t *testing.T) {
 			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 				t.Fatalf("decode accept req: %v", err)
 			}
-			if req.QuoteID != "quote-7" || req.SignedOrder.Builder != builderCode || req.SignedOrder.TokenID != "9001" {
+			if req.QuoteID != "quote-7" || req.SignedOrder.Builder != builderCode || req.SignedOrder.TokenID != rfqYes {
 				t.Fatalf("unexpected accept req: %+v", req)
 			}
 			_, _ = w.Write([]byte(`{"rfq_id":"rfq-100","status":"EXECUTING","taker_order_hash":"0xorderhash"}`))
@@ -104,7 +114,7 @@ func TestBuilderRFQClientCreateSignAcceptAndStatus(t *testing.T) {
 	var createResp BuilderRFQCreateResponse
 	err = client.CreateRequest(context.Background(), &BuilderRFQCreateRequest{
 		// Pass unsorted legs to verify canonical BigInt ascending sorting on wire.
-		LegPositionIDs: []pmtypes.String{"202", "101"},
+		LegPositionIDs: []pmtypes.String{rfqLegB, rfqLegA},
 		Direction:      DirectionBuy,
 		Side:           SideYes,
 		RequestedSize:  RequestedSize{Unit: RequestedSizeNotional, ValueE6: "10000000"},
@@ -199,7 +209,7 @@ func TestBuilderRFQClientCreateSignAcceptAndStatus(t *testing.T) {
 		t.Fatal("expected duplicate leg_position_id error")
 	}
 	if err := client.CreateRequest(context.Background(), &BuilderRFQCreateRequest{
-		LegPositionIDs: []pmtypes.String{"202", "101"},
+		LegPositionIDs: []pmtypes.String{rfqLegB, rfqLegA},
 		Direction:      DirectionBuy,
 		RequestedSize:  RequestedSize{Unit: RequestedSizeShares, ValueE6: "1000000"},
 	}, &createResp); err == nil {
@@ -247,15 +257,18 @@ func TestBuilderRFQClientCreateSignAcceptAndStatus(t *testing.T) {
 
 func TestRFQEchoAndSubmissionResults(t *testing.T) {
 	addr := "0x" + strings.Repeat("1", 40)
-	req := BuilderRFQCreateRequest{Direction: DirectionBuy, LegPositionIDs: []pmtypes.String{"2", "01"}, RequestedSize: RequestedSize{ValueE6: "0010"}}
+	req := BuilderRFQCreateRequest{Direction: DirectionBuy, LegPositionIDs: []pmtypes.String{rfqLegB, "0" + rfqLegA}, RequestedSize: RequestedSize{ValueE6: "0010"}}
 	ready := `{"rfq_id":"id","status":"AWAITING_REQUESTER_ACCEPTANCE","expires_at":1999999999999,"builder_code":"` + ZeroBytes32 + `",
-        "request":{"rfq_id":"id","leg_position_ids":["1","2"],"condition_id":"0x03` + strings.Repeat("0", 60) + `","yes_position_id":"11","no_position_id":"12","direction":"BUY","side":"YES","requested_size":{"unit":"notional","value_e6":"10"}},
+        "request":{"rfq_id":"id","leg_position_ids":` + rfqLegsJSON + `,"condition_id":"` + rfqCondition + `","yes_position_id":"` + rfqYes + `","no_position_id":"` + rfqNo + `","direction":"BUY","side":"YES","requested_size":{"unit":"notional","value_e6":"10"}},
         "quote":{"quote_id":"q","maker_amount_e6":"10","taker_amount_e6":"20","blended_price_e6":"500000","total_required_e6":"10","net_receive_e6":"5"}}`
 	for _, body := range []string{ready, `{"rfq_id":"id","status":"EXPIRED"}`,
 		strings.Replace(ready, "AWAITING_REQUESTER_ACCEPTANCE", "FAILED", 1),
 		strings.Replace(ready, `"total_required_e6":"10"`, `"total_required_e6":"11"`, 1),
 		strings.Replace(ready, `"maker_amount_e6":"10"`, `"maker_amount_e6":"11"`, 1),
-		strings.Replace(ready, `["1","2"]`, `["3","4"]`, 1),
+		strings.Replace(ready, rfqLegsJSON, `["3","4"]`, 1),
+		strings.NewReplacer(rfqYes, rfqNo, rfqNo, rfqYes).Replace(ready),
+		strings.Replace(ready, rfqNo, rfqYes, 1),
+		strings.Replace(ready, rfqCondition, "0x03"+strings.Repeat("0", 60), 1),
 		strings.Replace(ready, `"10"`, `"11"`, 1),
 		strings.NewReplacer("BUY", "SELL", "notional", "shares").Replace(ready),
 		"", `{"rfq_id":"other","status":"FILLED"}`, `{"rfq_id":"id","status":"bogus"}`} {

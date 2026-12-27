@@ -140,26 +140,69 @@ type apiKeysResponse struct {
 	APIKeys []string `json:"apiKeys"`
 }
 
+// Keep required numeric fields distinct from a valid zero during HTTP decoding.
+// json.Number accepts quoted decimals and bare numbers.
+type orderRow struct {
+	OpenOrder
+	SignerAddress string      `json:"signer_address"`
+	OriginalSize  json.Number `json:"original_size"`
+	SizeMatched   json.Number `json:"size_matched"`
+	Price         json.Number `json:"price"`
+}
+
+func (row orderRow) order(wallet bool) (OpenOrder, error) {
+	order := row.OpenOrder
+	if strings.TrimSpace(order.ID) == "" || strings.TrimSpace(order.Status) == "" ||
+		strings.TrimSpace(order.MakerAddress) == "" || strings.TrimSpace(order.Market) == "" ||
+		strings.TrimSpace(string(order.AssetID)) == "" || strings.TrimSpace(string(order.Side)) == "" ||
+		strings.TrimSpace(string(order.OrderType)) == "" || strings.TrimSpace(order.Outcome) == "" ||
+		order.CreatedAt.IsZero() {
+		return OpenOrder{}, errors.New("polymarket: incomplete order response")
+	}
+	if wallet && strings.TrimSpace(row.SignerAddress) == "" {
+		return OpenOrder{}, errors.New("polymarket: wallet order missing signer_address")
+	}
+	if !wallet && strings.TrimSpace(order.Owner) == "" {
+		return OpenOrder{}, errors.New("polymarket: order missing owner")
+	}
+	original, err := row.OriginalSize.Float64()
+	if err != nil {
+		return OpenOrder{}, errors.New("polymarket: missing or invalid original_size")
+	}
+	matched, err := row.SizeMatched.Float64()
+	if err != nil {
+		return OpenOrder{}, errors.New("polymarket: missing or invalid size_matched")
+	}
+	price, err := row.Price.Float64()
+	if err != nil {
+		return OpenOrder{}, errors.New("polymarket: missing or invalid price")
+	}
+	order.OriginalSize = Float64(original)
+	order.SizeMatched = Float64(matched)
+	order.Price = Float64(price)
+	return order, nil
+}
+
 type openOrdersResponse struct {
-	Orders     []OpenOrder
+	Orders     []orderRow
 	Limit      Int
 	Count      Int
 	NextCursor string
 }
 
 func (r *openOrdersResponse) UnmarshalJSON(data []byte) error {
-	var raw []OpenOrder
+	var raw []orderRow
 	if err := json.Unmarshal(data, &raw); err == nil {
 		r.Orders = raw
 		return nil
 	}
 
 	var wrapped struct {
-		Data       []OpenOrder `json:"data"`
-		Orders     []OpenOrder `json:"orders"`
-		Limit      Int         `json:"limit"`
-		Count      Int         `json:"count"`
-		NextCursor string      `json:"next_cursor"`
+		Data       []orderRow `json:"data"`
+		Orders     []orderRow `json:"orders"`
+		Limit      Int        `json:"limit"`
+		Count      Int        `json:"count"`
+		NextCursor string     `json:"next_cursor"`
 	}
 	if err := json.Unmarshal(data, &wrapped); err != nil {
 		return err
@@ -615,11 +658,11 @@ type PostOrderResponse struct {
 	// Success is the venue flag. Check IsAccepted for the placement outcome.
 	Success bool `json:"success"`
 	// ErrorMsg holds the original venue message. Missing and null messages are empty.
-	ErrorMsg string `json:"errorMsg,omitempty"`
+	ErrorMsg string `json:"errorMsg"`
 	// OrderID is the assigned order identifier.
 	OrderID string `json:"orderID"`
 	// TransactionHashes lists on-chain transaction hashes (omitted on async FAK/FOK fills; use TradeIDs).
-	TransactionHashes []string `json:"transactionsHashes"`
+	TransactionHashes []string `json:"transactionsHashes,omitzero"`
 	// Status is the order processing status ("live", "matched", "delayed", "canceled", or "unmatched").
 	Status string `json:"status"`
 	// TakingAmount is the amount provided by the taker, in six-decimal fixed-point units.
@@ -627,7 +670,7 @@ type PostOrderResponse struct {
 	// MakingAmount is the amount provided by the maker, in six-decimal fixed-point units.
 	MakingAmount *Decimal `json:"makingAmount,omitempty"`
 	// TradeIDs lists the resulting trade identifiers (official field name: tradeIDs).
-	TradeIDs []string `json:"tradeIDs"`
+	TradeIDs []string `json:"tradeIDs,omitzero"`
 }
 
 // The placement API rejects explicit null amounts while permitting absent ones.
@@ -638,6 +681,16 @@ type placementAmount struct{ value *Decimal }
 func (a *placementAmount) UnmarshalJSON(data []byte) error {
 	if string(data) == "null" {
 		return errors.New("polymarket: null order amount")
+	}
+	// Only the exact empty string represents an unset amount on the wire.
+	if len(data) > 2 && data[0] == '"' {
+		var text string
+		if err := json.Unmarshal(data, &text); err != nil {
+			return err
+		}
+		if strings.TrimSpace(text) == "" {
+			return errors.New("polymarket: blank order amount")
+		}
 	}
 	a.value = new(Decimal)
 	return a.value.UnmarshalJSON(data)
@@ -679,10 +732,10 @@ func (r PostOrderResponse) MarshalReceiptJSON() ([]byte, error) { return json.Ma
 // Orders canceled at placement without filling (e.g. self-trade prevention with
 // status "canceled") return false even if Success is true.
 func (r *PostOrderResponse) IsAccepted() bool {
-	if r == nil || !r.Success || strings.TrimSpace(r.ErrorMsg) != "" || strings.TrimSpace(r.OrderID) == "" {
+	if r == nil || !r.Success || r.ErrorMsg != "" || strings.TrimSpace(r.OrderID) == "" {
 		return false
 	}
-	switch strings.ToLower(strings.TrimSpace(r.Status)) {
+	switch r.Status {
 	case OrderPostStatusLive, OrderPostStatusMatched, OrderPostStatusDelayed:
 		return true
 	default:
