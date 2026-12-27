@@ -75,6 +75,7 @@ const (
 const (
 	StatusChainlinkKeyRequired = 4010
 	StatusProviderRequired     = 4011
+	StatusChainlinkNotEntitled = 4012
 )
 
 // Documented PolyBolt error ack codes.
@@ -90,6 +91,7 @@ const (
 	ErrorCodeAuthInvalid          = "auth_invalid"
 	ErrorCodeAuthAttempts         = "auth_attempts"
 	ErrorCodeChainlinkKeyRequired = "chainlink_key_required"
+	ErrorCodeChainlinkNotEntitled = "chainlink_not_entitled"
 	ErrorCodeProviderRequired     = "provider_required"
 )
 
@@ -330,6 +332,7 @@ func subscriptionKey(sub *Subscription) string {
 
 // Ack represents a PolyBolt server acknowledgement frame (authed, subscribed, unsubscribed, pong, challenge, error).
 type Ack struct {
+	Message  string   `json:"message,omitempty"`
 	Op       string   `json:"op"`
 	Channel  Channel  `json:"channel,omitempty"`
 	RID      string   `json:"rid,omitempty"`
@@ -340,8 +343,9 @@ type Ack struct {
 }
 
 // ErrorAck represents a server error acknowledgement frame.
-// Codes 4010 (chainlink_key_required) and 4011 (provider_required) leave the connection open.
+// Codes 4010, 4011 and 4012 leave the connection open.
 type ErrorAck struct {
+	Message string  `json:"message,omitempty"`
 	Code    string  `json:"code"`
 	Status  int     `json:"status,omitempty"`
 	Channel Channel `json:"channel,omitempty"`
@@ -360,6 +364,9 @@ func (e *ErrorAck) Error() string {
 	}
 	if e.Channel != "" {
 		fmt.Fprintf(&b, " on channel %s", e.Channel)
+	}
+	if e.Message != "" {
+		fmt.Fprintf(&b, ": %s", e.Message)
 	}
 	return b.String()
 }
@@ -559,8 +566,121 @@ type EsportsSeriesDoc struct {
 	LegacyScore        string              `json:"legacy_score"`
 	Period             string              `json:"period"`
 	Teams              []EsportsSeriesTeam `json:"teams"`
-	Games              json.RawMessage     `json:"games"`
-	RecentPlays        json.RawMessage     `json:"recent_plays"`
+	Games              []EsportsGame       `json:"games"`
+	RecentPlays        []EsportsPlay       `json:"recent_plays"`
+}
+
+type EsportsClock struct {
+	Seconds    int  `json:"seconds"`
+	Ticking    bool `json:"ticking"`
+	CountsDown bool `json:"counts_down"`
+}
+
+type EsportsGame struct {
+	Number       int                  `json:"number"`
+	Map          string               `json:"map"`
+	Started      bool                 `json:"started"`
+	Finished     bool                 `json:"finished"`
+	Paused       bool                 `json:"paused"`
+	WinnerTeamID string               `json:"winner_team_id"`
+	Clock        *EsportsClock        `json:"clock,omitempty"`
+	Teams        []EsportsGameTeam    `json:"teams"`
+	Draft        []EsportsDraftAction `json:"draft"`
+	Structures   []EsportsStructure   `json:"structures"`
+	Timers       []EsportsTimer       `json:"timers"`
+	Rounds       []EsportsRound       `json:"rounds"`
+}
+
+type EsportsGameTeam struct {
+	TeamID         string             `json:"team_id"`
+	Side           string             `json:"side"`
+	Kills          *int               `json:"kills,omitempty"`
+	Deaths         *int               `json:"deaths,omitempty"`
+	Gold           *int               `json:"gold,omitempty"`
+	GoldLead       *int               `json:"gold_lead,omitempty"`
+	Objectives     []EsportsObjective `json:"objectives"`
+	BaronPowerPlay *int               `json:"baron_power_play,omitempty"`
+	RoundsWon      *int               `json:"rounds_won,omitempty"`
+	Money          *int               `json:"money,omitempty"`
+	Players        []EsportsPlayer    `json:"players"`
+	Drakes         []string           `json:"drakes"`
+	FirstKill      *bool              `json:"first_kill,omitempty"`
+}
+
+type EsportsPlayer struct {
+	ID          string        `json:"id"`
+	Name        string        `json:"name"`
+	Character   string        `json:"character,omitempty"`
+	Kills       *int          `json:"kills,omitempty"`
+	Deaths      *int          `json:"deaths,omitempty"`
+	Assists     *int          `json:"assists,omitempty"`
+	Alive       *bool         `json:"alive,omitempty"`
+	Gold        *int          `json:"gold,omitempty"`
+	Respawn     *EsportsClock `json:"respawn,omitempty"`
+	Buffs       []EsportsBuff `json:"buffs"`
+	Health      *int          `json:"health,omitempty"`
+	Armor       *int          `json:"armor,omitempty"`
+	Money       *int          `json:"money,omitempty"`
+	Loadout     []string      `json:"loadout"`
+	CharacterID string        `json:"character_id,omitempty"`
+}
+
+type EsportsObjective struct {
+	Kind    string `json:"kind"`
+	Variant string `json:"variant"`
+	Count   int    `json:"count"`
+	First   *bool  `json:"first,omitempty"`
+}
+
+type EsportsStructure struct {
+	ID          string        `json:"id"`
+	Kind        string        `json:"kind"`
+	OwnerTeamID string        `json:"owner_team_id"`
+	Destroyed   bool          `json:"destroyed"`
+	Respawn     *EsportsClock `json:"respawn,omitempty"`
+}
+
+type EsportsTimer struct {
+	Kind    string        `json:"kind"`
+	Variant string        `json:"variant"`
+	Clock   *EsportsClock `json:"clock,omitempty"`
+}
+
+type EsportsBuff struct {
+	Kind  string        `json:"kind"`
+	Clock *EsportsClock `json:"clock,omitempty"`
+}
+
+type EsportsDraftAction struct {
+	Sequence      int    `json:"sequence"`
+	Action        string `json:"action"`
+	TeamID        string `json:"team_id"`
+	DraftableType string `json:"draftable_type"`
+	Draftable     string `json:"draftable"`
+	DraftableID   string `json:"draftable_id,omitempty"`
+}
+
+type EsportsRound struct {
+	Number       int    `json:"number"`
+	Started      bool   `json:"started"`
+	Finished     bool   `json:"finished"`
+	WinnerTeamID string `json:"winner_team_id"`
+	WinType      string `json:"win_type"`
+}
+
+type EsportsPlay struct {
+	ID           string `json:"id"`
+	Game         int    `json:"game"`
+	Round        *int   `json:"round,omitempty"`
+	ClockSeconds *int   `json:"clock_seconds,omitempty"`
+	Type         string `json:"type"`
+	Kind         string `json:"kind"`
+	Variant      string `json:"variant"`
+	TeamID       string `json:"team_id"`
+	PlayerName   string `json:"player_name"`
+	Target       string `json:"target"`
+	OccurredAtMs *int64 `json:"occurred_at_ms,omitempty"`
+	Multikill    *int   `json:"multikill,omitempty"`
 }
 
 // DecodeCryptoPoint decodes a live price.crypto payload into out.

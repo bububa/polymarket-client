@@ -2,6 +2,7 @@ package polyhttp
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -129,4 +130,28 @@ func TestClientMaxResponseBytesAndNoConnectionKeepAlive(t *testing.T) {
 	if err := c.GetJSON(context.Background(), "/test", nil, AuthNone, &out); err == nil {
 		t.Fatal("expected error when response body exceeds MaxResponseBytes")
 	}
+}
+
+func BenchmarkResponseReplacement(b *testing.B) {
+	type response struct {
+		OrderID  string   `json:"orderID"`
+		TradeIDs []string `json:"tradeIDs"`
+	}
+	payload := []byte(`{"orderID":"order","tradeIDs":["trade"]}`)
+	b.Run("in-place", func(b *testing.B) {
+		var out response
+		for b.Loop() {
+			if err := json.Unmarshal(payload, &out); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
+	b.Run("fresh", func(b *testing.B) {
+		var out response
+		for b.Loop() {
+			if err := Fresh(&out)(payload); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
 }

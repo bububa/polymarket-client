@@ -592,6 +592,31 @@ func (c *Client) UnsubscribeTrades(ctx context.Context, markets []string) error 
 	return c.UnsubscribeUserEvents(ctx, markets)
 }
 
+// RefreshOrderBook requests a fresh snapshot for an active order book without
+// changing any helper's subscription count. Ignore changes until the book arrives.
+// If the second write fails the caller can retry with a fresh context.
+func (c *Client) RefreshOrderBook(ctx context.Context, assetID string) error {
+	assetID = strings.TrimSpace(assetID)
+	c.marketOpMu.Lock()
+	defer c.marketOpMu.Unlock()
+	c.marketMu.Lock()
+	active := c.marketSubs.featureCount(assetID, marketFeatureOrderBook) > 0
+	var custom *bool
+	if c.marketSubs.customActive() {
+		custom = boolPtr(true)
+	}
+	c.marketMu.Unlock()
+	if !active {
+		return errors.New("polymarket: order book is not subscribed")
+	}
+	conn := c.conn.Load()
+	ids := []string{assetID}
+	if err := c.sendMarketSubscriptionOn(ctx, conn, ids, "unsubscribe", nil, nil); err != nil {
+		return err
+	}
+	return c.sendMarketSubscriptionOn(ctx, conn, ids, "subscribe", nil, custom)
+}
+
 func (c *Client) subscribeMarketAssets(ctx context.Context, feature marketSubscriptionFeature, assetIDs []string) error {
 	ids := canonicalStrings(assetIDs)
 	if len(ids) == 0 {

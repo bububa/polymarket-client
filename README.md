@@ -8,12 +8,14 @@
 
 ![banner](./docs/assets/banner.png)
 
+[Predictions migration notes](./docs/predictions-migration-2026-12-27.md) cover the breaking changes from v1.4.0. Fee schedules now come from `gamma.Market.FeeSchedule` or `clob.ClobMarketInfo.FeeDetails`. Track stream continuity with `Sequence()` and poll Relayer transactions by `TransactionID`.
+
 ## Features
 
-- **Complete CLOB v2 & Protocol V2 coverage** — market data, Exchange V3 domain `"3"` signing, V2 positions, order management, wallet-wide order queries/cancels, session keys, rewards, builder APIs
+- **CLOB v2 & Protocol V2** — market data, Exchange V3 domain `"3"` signing, V2 positions, order management, wallet-wide order queries/cancels, session keys, rewards, builder APIs
 - **WebSocket & PolyBolt support** — `clob/ws` (live order book, beta v2 endpoints, `level`, 24h proactive lifetime rotation, stale detection) and `clob/ws/polybolt` (authenticated crypto/equity/TWAP prices, `market_status`, close-code-aware reconnect)
 - **Three-tier auth + readonly keys** — public (no auth), L1 (EIP-712 signatures), L2 (API key + passphrase + HMAC), plus readonly API key support
-- **All Polymarket APIs** — CLOB, Data API v2 (all 22 `/v2/*` endpoints), Gamma, Combos RFQ, Relayer, Bridge
+- **Predictions APIs** — CLOB, Data API v2 (all 22 `/v2/*` endpoints), Gamma, Combos RFQ, Relayer, Bridge
 - **Deposit wallet & Session Keys** — `POLY_1271` & ERC-6492 session-signer order signing, `GET /balance-allowance/update` (`CONDITIONAL-V2`), `WALLET-CREATE`, `WALLET` batch requests, session-signer authorization/revocation, CTF & Protocol V2 helpers
 - **CTF transaction helpers** — direct RPC, SAFE/PROXY relayer, and deposit-wallet WALLET execution paths
 - **Zero live dependencies in tests** — most tests use `httptest.NewServer` and generated golden vectors; no live Polymarket calls are required
@@ -145,6 +147,27 @@ err := b.CreateAndPostOrder(ctx, args, opts, clob.GTC, nil, &resp)
 > open-order capacity. The caller is responsible for ensuring sufficient
 > funds before posting.
 
+### Check approvals before posting
+
+Use the same market options for signing and checking. `CheckOrderApproval` reads the authenticated account's cached allowances. It never increases an allowance, sends a transaction or checks available funds. The BUY check applies the maximum pUSD allowance rule announced for December 29, 2026. SELL checks the position operator for the selected exchange.
+
+```go
+var order clob.SignedOrder
+if err := b.BuildOrder(args, opts, &order); err != nil {
+    return err
+}
+if err := client.CheckOrderApproval(ctx, &order, opts); err != nil {
+    var approval *clob.OrderApprovalError
+    if errors.As(err, &approval) {
+        log.Printf("check %s approval for %s (reported amount %q)",
+            approval.AssetType, approval.Spender.Hex(), approval.Amount)
+    }
+    return err
+}
+```
+
+After an independent approval or revocation, call `UpdateBalanceAllowance` and handle errors before checking again. An empty successful refresh carries no balance information.
+
 ### Using Other APIs
 
 ```go
@@ -159,7 +182,8 @@ _ = dataClient.GetPositions(ctx, &data.PositionParams{User: "0x...", Limit: 50},
 import "github.com/bububa/polymarket-client/gamma"
 
 gammaClient := gamma.New(gamma.Config{})
-markets, _ := gammaClient.GetMarkets(ctx, &gamma.MarketFilterParams{/* ... */})
+var announcements gamma.MarketNotificationsPage
+_ = gammaClient.ListMarketNotifications(ctx, &gamma.MarketNotificationParams{Limit: 20}, &announcements)
 var eventPage gamma.EventKeysetPage
 _ = gammaClient.ListEventsKeyset(ctx, &gamma.EventKeysetParams{Limit: 100}, &eventPage)
 var marketPage gamma.MarketKeysetPage
@@ -524,6 +548,7 @@ err = client.UpdateBalanceAllowance(ctx, &clob.BalanceAllowanceParams{
 | `IsOrderScoring`         | `/order-scoring`             | Check if order is scoring                                     |
 | `AreOrdersScoring` / `AreOrdersScoringByQuery` | `/orders-scoring` (POST/GET) | Batch scoring check                           |
 | `GetBalanceAllowance`    | `/balance-allowance`         | Token balance + allowance (`COLLATERAL`/`CONDITIONAL`/`CONDITIONAL-V2`) |
+| `CheckOrderApproval` | `GET /balance-allowance` | Read-only check for a signed order and its exchange |
 | `UpdateBalanceAllowance` | `GET /balance-allowance/update` | Refresh token allowance (`signature_type=0..3` always sent) |
 | `GetNotifications`       | `/notifications`             | User notifications (`signature_type` supported)               |
 | `DropNotifications`      | `/notifications`             | Mark notifications read                                       |
@@ -669,7 +694,7 @@ rest := combo.NewClient("",
 | ------------------- | ---- | ------------------------------ |
 | `GetBuilderTrades`  | None | Builder referral trade history |
 | `GetBuilderFees`    | None | Builder fee summary by code    |
-| `GetCurrentRebates` | None | Current maker rebate rates     |
+| `GetCurrentRebates` | None | Maker rebates for a date and nonzero maker address     |
 
 ### CTF On-Chain Helpers
 
@@ -921,6 +946,8 @@ go mod tidy
 ```
 
 ### Test Files
+
+The unified Python SDK fixtures in `testdata/golden/polymarket-client` cover all four Exchange V3 signature types, a session order, and owner/session WALLET batches. Regenerate them in a separate Python 3.12 environment with `polymarket-client==0.24.0` and `eth-account==0.13.7` using `python scripts/generate_golden_vectors/generate_unified_sdk.py`. Normal tests read the local JSON.
 
 Golden vectors under `testdata/golden/py-clob-client-v2` compare selected CLOB v2 order signing paths against Polymarket's Python SDK, including deposit-wallet `POLY_1271` order signatures.
 

@@ -236,7 +236,7 @@ func (c *BuilderRFQClient) CreateRequest(ctx context.Context, req *BuilderRFQCre
 	if _, err := parseUint256Field("requested_size.value_e6", wireReq.RequestedSize.ValueE6, true); err != nil {
 		return err
 	}
-	return c.http.PostJSON(ctx, "/v1/builder/rfq/requests", &wireReq, polyhttp.AuthL2, out)
+	return c.http.PostJSON(ctx, "/v1/builder/rfq/requests", &wireReq, polyhttp.AuthL2, polyhttp.Fresh(out))
 }
 
 // GetStatus polls a builder RFQ status via GET /v1/builder/rfq/requests/{rfqId}.
@@ -248,7 +248,7 @@ func (c *BuilderRFQClient) GetStatus(ctx context.Context, rfqID RFQID, out *Buil
 	if id == "" {
 		return errors.New("combo: rfq_id is required")
 	}
-	return c.http.GetJSON(ctx, "/v1/builder/rfq/requests/"+url.PathEscape(id), nil, polyhttp.AuthL2, out)
+	return c.http.GetJSON(ctx, "/v1/builder/rfq/requests/"+url.PathEscape(id), nil, polyhttp.AuthL2, polyhttp.Fresh(out))
 }
 
 // AcceptQuote accepts a builder RFQ quote via POST /v1/builder/rfq/requests/{rfqId}/accept.
@@ -269,7 +269,7 @@ func (c *BuilderRFQClient) AcceptQuote(ctx context.Context, rfqID RFQID, req *Bu
 	if strings.TrimSpace(req.SignedOrder.Signature) == "" {
 		return errors.New("combo: signed_order.signature is required")
 	}
-	return c.http.PostJSON(ctx, "/v1/builder/rfq/requests/"+url.PathEscape(id)+"/accept", req, polyhttp.AuthL2, out)
+	return c.http.PostJSON(ctx, "/v1/builder/rfq/requests/"+url.PathEscape(id)+"/accept", req, polyhttp.AuthL2, polyhttp.Fresh(out))
 }
 
 // SignTakerOrder constructs and signs the Exchange V3 taker order needed to accept
@@ -405,4 +405,53 @@ func (c *BuilderRFQClient) writeHeaders(_ context.Context, dst http.Header, meth
 	dst.Set("POLY_TIMESTAMP", tsStr)
 	dst.Set("POLY_SIGNATURE", l2Sig)
 	return nil
+}
+
+// WaitForComboFill polls an already accepted RFQ without resubmitting it.
+// A zero interval selects one second. Use a context deadline to override the
+// default 30-second timeout. Inspect out.Status for the terminal business result.
+// On timeout, out retains the last successful read, if any.
+func (c *BuilderRFQClient) WaitForComboFill(ctx context.Context, id RFQID, interval time.Duration, out *BuilderRFQStatusResponse) error {
+	if out == nil {
+		return ErrNilOutput
+	}
+	if interval < 0 {
+		return errors.New("combo: negative polling interval")
+	}
+	if interval == 0 {
+		interval = time.Second
+	}
+	if _, ok := ctx.Deadline(); !ok {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 30*time.Second)
+		defer cancel()
+	}
+	id = RFQID(strings.TrimSpace(string(id)))
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		var result BuilderRFQStatusResponse
+		if err := c.GetStatus(ctx, id, &result); err != nil {
+			return err
+		}
+		if result.RFQID != id || result.Status == "" {
+			return errors.New("combo: missing status or mismatched RFQ ID")
+		}
+		*out = result
+		switch result.Status {
+		case string(RFQStatusFilled), string(ExecutionConfirmed):
+			if strings.TrimSpace(result.TxHash) == "" {
+				return fmt.Errorf("combo: RFQ %s reached %s without tx_hash", id, result.Status)
+			}
+			return nil
+		case string(RFQStatusFailed), string(RFQStatusExpired), string(RFQStatusCanceled), string(RFQStatusRejected):
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(interval):
+		}
+	}
 }

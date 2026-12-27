@@ -95,7 +95,7 @@ func (c *Client) SubmitTransaction(ctx context.Context, req *SubmitTransactionRe
 	if out == nil {
 		return ErrNilOutput
 	}
-	return c.do(ctx, http.MethodPost, "/submit", nil, req, out)
+	return c.do(ctx, http.MethodPost, "/submit", nil, req, polyhttp.Fresh(out))
 }
 
 // GetTransaction writes a relayer transaction by out.TransactionID into out.
@@ -124,7 +124,7 @@ func (c *Client) GetTransaction(ctx context.Context, out *Transaction) error {
 		*out = rows[0]
 		return nil
 	}
-	if err := json.Unmarshal(payload, out); err != nil {
+	if err := polyhttp.Seeded(out, Transaction{TransactionID: txID})(payload); err != nil {
 		return fmt.Errorf("relayer: decode transaction: %w", err)
 	}
 	return nil
@@ -234,7 +234,7 @@ func (c *Client) IsDeployed(ctx context.Context, out *SafeDeployedResponse, wall
 			return fmt.Errorf("relayer: unsupported deployed wallet type %q (must be SAFE or WALLET)", walletType[0])
 		}
 	}
-	return c.do(ctx, http.MethodGet, "/deployed", q, nil, out)
+	return c.do(ctx, http.MethodGet, "/deployed", q, nil, polyhttp.Seeded(out, SafeDeployedResponse{Address: addr}))
 }
 
 // IsSafeDeployed writes whether out.Address is deployed into out.

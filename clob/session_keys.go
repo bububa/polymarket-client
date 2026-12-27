@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/bububa/polymarket-client/internal/polyauth"
+	"github.com/bububa/polymarket-client/internal/polyhttp"
 	"github.com/bububa/polymarket-client/relayer"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
@@ -24,8 +25,8 @@ const (
 	SessionKeyScopeCombosRFQ SessionKeyScope = "COMBOSRFQ"
 	SessionKeyScopeAll       SessionKeyScope = "ALL"
 
-	// SessionKeyDefaultTTL matches the official Polymarket 180-day session key validity window
-	// (4,315 hours as documented in docs.polymarket.com/trading/session-keys).
+	// SessionKeyDefaultTTL follows the unified TypeScript SDK (4,315 hours).
+	// The session key guide describes a nominal 180-day validity window.
 	SessionKeyDefaultTTL = 4315 * time.Hour
 )
 
@@ -90,9 +91,9 @@ type RelayerSessionKeyClient interface {
 // via GET /v1/user/session-signers. Requires L2 auth.
 func (c *Client) GetSessionSigners(ctx context.Context, out *SessionSignersResponse) error {
 	if out == nil {
-		return errors.New("polymarket: session signers output is nil")
+		return ErrNilOutput
 	}
-	return c.do(ctx, http.MethodGet, "/v1/user/session-signers", nil, nil, 2, out)
+	return c.do(ctx, http.MethodGet, "/v1/user/session-signers", nil, nil, 2, polyhttp.Fresh(out))
 }
 
 // EncodeAuthorizeSessionSignerCalldata encodes authorizeSessionSigner(address,uint256).
@@ -118,12 +119,12 @@ func EncodeRevokeSessionSignerCalldata(sessionSigner common.Address) ([]byte, er
 // EIP-712 Batch typed data with the owner signer, and writes the relayer payload into out.
 func (c *Client) BuildAuthorizeSessionSignerRequest(ctx context.Context, args *AuthorizeSessionSignerArgs, out *relayer.AuthorizeSessionSignerRequest) error {
 	if out == nil {
-		return errors.New("polymarket: authorize session signer output is nil")
+		return ErrNilOutput
 	}
 	if args == nil {
 		return errors.New("polymarket: authorize session signer args is nil")
 	}
-	if c.auth.Signer == nil {
+	if c.auth.Signer == nil || c.sessionSigner {
 		return errors.New("polymarket: owner signer is required")
 	}
 	if c.auth.ChainID <= 0 {
@@ -149,12 +150,12 @@ func (c *Client) BuildAuthorizeSessionSignerRequest(ctx context.Context, args *A
 		validUntilStr = strconv.FormatInt(time.Now().Add(SessionKeyDefaultTTL).Unix(), 10)
 	}
 	validUntil, err := parseUint256Big("validUntil", validUntilStr)
-	if err != nil || validUntil.Sign() <= 0 {
-		return errors.New("polymarket: validUntil must be a positive Unix timestamp")
+	if err != nil || !validUntil.IsInt64() || validUntil.Int64() <= time.Now().Unix() {
+		return errors.New("polymarket: validUntil must be a future Unix timestamp")
 	}
 
 	deadline := strings.TrimSpace(args.Deadline)
-	if _, err := parseUint256Big("deadline", deadline); err != nil {
+	if err := validateSessionDeadline(deadline); err != nil {
 		return err
 	}
 
@@ -188,12 +189,12 @@ func (c *Client) BuildAuthorizeSessionSignerRequest(ctx context.Context, args *A
 // EIP-712 Batch typed data with the owner signer, and writes the relayer payload into out.
 func (c *Client) BuildRevokeSessionSignerRequest(ctx context.Context, args *RevokeSessionSignerArgs, out *relayer.RevokeSessionSignerRequest) error {
 	if out == nil {
-		return errors.New("polymarket: revoke session signer output is nil")
+		return ErrNilOutput
 	}
 	if args == nil {
 		return errors.New("polymarket: revoke session signer args is nil")
 	}
-	if c.auth.Signer == nil {
+	if c.auth.Signer == nil || c.sessionSigner {
 		return errors.New("polymarket: owner signer is required")
 	}
 	if c.auth.ChainID <= 0 {
@@ -210,7 +211,7 @@ func (c *Client) BuildRevokeSessionSignerRequest(ctx context.Context, args *Revo
 	}
 
 	deadline := strings.TrimSpace(args.Deadline)
-	if _, err := parseUint256Big("deadline", deadline); err != nil {
+	if err := validateSessionDeadline(deadline); err != nil {
 		return err
 	}
 
@@ -240,6 +241,9 @@ func (c *Client) BuildRevokeSessionSignerRequest(ctx context.Context, args *Revo
 
 // AuthorizeSessionSigner builds, signs, and submits a Session Key authorization through the configured relayer.
 func (c *Client) AuthorizeSessionSigner(ctx context.Context, idempotencyKey string, args *AuthorizeSessionSignerArgs, out *relayer.SessionSignerOperationResponse) error {
+	if out == nil {
+		return ErrNilOutput
+	}
 	rc, ok := c.relayerClient.(RelayerSessionKeyClient)
 	if !ok || rc == nil {
 		return errors.New("polymarket: relayer client with session-signer support is required")
@@ -253,6 +257,9 @@ func (c *Client) AuthorizeSessionSigner(ctx context.Context, idempotencyKey stri
 
 // RevokeSessionSigner builds, signs, and submits a Session Key revocation through the configured relayer.
 func (c *Client) RevokeSessionSigner(ctx context.Context, idempotencyKey string, args *RevokeSessionSignerArgs, out *relayer.SessionSignerOperationResponse) error {
+	if out == nil {
+		return ErrNilOutput
+	}
 	rc, ok := c.relayerClient.(RelayerSessionKeyClient)
 	if !ok || rc == nil {
 		return errors.New("polymarket: relayer client with session-signer support is required")
@@ -262,6 +269,14 @@ func (c *Client) RevokeSessionSigner(ctx context.Context, idempotencyKey string,
 		return err
 	}
 	return rc.RevokeSessionSigner(ctx, idempotencyKey, &req, out)
+}
+
+func validateSessionDeadline(value string) error {
+	seconds, err := strconv.ParseInt(value, 10, 64)
+	if err != nil || seconds < time.Now().Unix()+10 {
+		return errors.New("polymarket: session deadline must be at least 10 seconds in the future")
+	}
+	return nil
 }
 
 func (c *Client) signSessionKeyBatch(depositWallet common.Address, nonce, deadline string, calldata []byte) (string, error) {

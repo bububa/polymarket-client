@@ -20,7 +20,7 @@ client := relayer.New(relayer.Config{
 
 | Method | Description |
 |---|---|
-| `SubmitTransaction` | Submit signed `SAFE`/`SAFE-CREATE`/`PROXY`/`WALLET`/`WALLET-CREATE` transaction (`POST /submit` — returns `TransactionID`, `State`, and optional `TransactionHash`; set `SafeSubmitTransactionArgs.SafeMultisend = relayer.SafeMultisendCallOnlyPolygon` for multi-call Directional Safe batches; use `WaitTransaction` to poll until mined/confirmed) |
+| `SubmitTransaction` | Submit signed `SAFE`/`SAFE-CREATE`/`PROXY`/`WALLET`/`WALLET-CREATE` transaction (`POST /submit` — returns `TransactionID` and `State`; set `SafeSubmitTransactionArgs.SafeMultisend = relayer.SafeMultisendCallOnlyPolygon` for multi-call Directional Safe batches; use `WaitTransaction` to poll until mined/confirmed) |
 | `DeploySafe` / `SafeCreateSubmitTransactionRequest` | Build and submit EIP-712 `CreateProxy` (`SAFE-CREATE`) Safe deployment transactions |
 | `GetTransaction` / `WaitTransaction` | Get transaction by ID (`GET /transaction?id=...`; exposes `ProxyAddress`, returns `ErrTransactionNotFound` on `[]`) or poll until a terminal state |
 | `GetRecentTransactions` | List recent transactions (`GET /transactions`) |

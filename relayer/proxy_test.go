@@ -146,6 +146,10 @@ func TestDeriveProxyWalletAddressOfficialVector(t *testing.T) {
 	calls := 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls++
+		if r.URL.Query().Get("id") == "tx-invalid" {
+			_, _ = w.Write([]byte(`{"transactionID":"tx-invalid","state":"STATE_INVALID"}`))
+			return
+		}
 		if r.URL.Query().Get("id") == "tx-fail" {
 			_, _ = w.Write([]byte(`{"transactionID":"tx-fail","state":"STATE_FAILED"}`))
 			return
@@ -162,6 +166,9 @@ func TestDeriveProxyWalletAddressOfficialVector(t *testing.T) {
 	var tx Transaction
 	if err := rc.WaitTransaction(context.Background(), "tx-ok", 5*time.Millisecond, &tx); err != nil || tx.State != StateConfirmed || tx.TransactionHash != "0xconfirmed" || calls < 2 {
 		t.Fatalf("WaitTransaction(ok) = %+v, calls=%d, err=%v", tx, calls, err)
+	}
+	if err := rc.WaitTransaction(t.Context(), "tx-invalid", time.Millisecond, &tx); err == nil || tx.State != StateInvalid || tx.TransactionHash != "" {
+		t.Fatalf("invalid transaction: %+v %v", tx, err)
 	}
 	var failTx Transaction
 	if err := rc.WaitTransaction(context.Background(), "tx-fail", 5*time.Millisecond, &failTx); err == nil || failTx.State != StateFailed {

@@ -86,8 +86,8 @@ func (p *CurrentRewardsParams) toQuery() url.Values {
 		return nil
 	}
 	q := url.Values{}
-	if p.Sponsored {
-		q.Set("sponsored", "true")
+	if p.Sponsored != nil {
+		q.Set("sponsored", strconv.FormatBool(*p.Sponsored))
 	}
 	if p.NextCursor != "" {
 		q.Set("next_cursor", p.NextCursor)
@@ -100,8 +100,8 @@ func (p *RewardsMarketParams) toQuery() url.Values {
 		return nil
 	}
 	q := url.Values{}
-	if p.Sponsored {
-		q.Set("sponsored", "true")
+	if p.Sponsored != nil {
+		q.Set("sponsored", strconv.FormatBool(*p.Sponsored))
 	}
 	if p.NextCursor != "" {
 		q.Set("next_cursor", p.NextCursor)
@@ -138,23 +138,23 @@ func (p *RewardsMarketsMultiParams) toQuery() url.Values {
 	if p.PageSize != 0 {
 		q.Set("page_size", strconv.Itoa(p.PageSize))
 	}
-	if p.MinVolume24h != 0 {
-		q.Set("min_volume_24hr", strconv.FormatFloat(float64(p.MinVolume24h), 'g', -1, 64))
+	if p.MinVolume24h != nil {
+		q.Set("min_volume_24hr", strconv.FormatFloat(float64(*p.MinVolume24h), 'g', -1, 64))
 	}
-	if p.MaxVolume24h != 0 {
-		q.Set("max_volume_24hr", strconv.FormatFloat(float64(p.MaxVolume24h), 'g', -1, 64))
+	if p.MaxVolume24h != nil {
+		q.Set("max_volume_24hr", strconv.FormatFloat(float64(*p.MaxVolume24h), 'g', -1, 64))
 	}
-	if p.MinSpread != 0 {
-		q.Set("min_spread", strconv.FormatFloat(float64(p.MinSpread), 'g', -1, 64))
+	if p.MinSpread != nil {
+		q.Set("min_spread", strconv.FormatFloat(float64(*p.MinSpread), 'g', -1, 64))
 	}
-	if p.MaxSpread != 0 {
-		q.Set("max_spread", strconv.FormatFloat(float64(p.MaxSpread), 'g', -1, 64))
+	if p.MaxSpread != nil {
+		q.Set("max_spread", strconv.FormatFloat(float64(*p.MaxSpread), 'g', -1, 64))
 	}
-	if p.MinPrice != 0 {
-		q.Set("min_price", strconv.FormatFloat(float64(p.MinPrice), 'g', -1, 64))
+	if p.MinPrice != nil {
+		q.Set("min_price", strconv.FormatFloat(float64(*p.MinPrice), 'g', -1, 64))
 	}
-	if p.MaxPrice != 0 {
-		q.Set("max_price", strconv.FormatFloat(float64(p.MaxPrice), 'g', -1, 64))
+	if p.MaxPrice != nil {
+		q.Set("max_price", strconv.FormatFloat(float64(*p.MaxPrice), 'g', -1, 64))
 	}
 	if p.NextCursor != "" {
 		q.Set("next_cursor", p.NextCursor)
@@ -174,8 +174,8 @@ func (p *UserRewardsParams) toQuery() url.Values {
 	if p.MakerAddress != "" {
 		q.Set("maker_address", p.MakerAddress)
 	}
-	if p.Sponsored {
-		q.Set("sponsored", "true")
+	if p.Sponsored != nil {
+		q.Set("sponsored", strconv.FormatBool(*p.Sponsored))
 	}
 	if p.NextCursor != "" {
 		q.Set("next_cursor", p.NextCursor)
@@ -191,8 +191,8 @@ func (p *EarningsParams) toQuery() url.Values {
 	if p.Date != "" {
 		q.Set("date", p.Date)
 	}
-	if p.Sponsored {
-		q.Set("sponsored", "true")
+	if p.Sponsored != nil {
+		q.Set("sponsored", strconv.FormatBool(*p.Sponsored))
 	}
 	if p.Q != "" {
 		q.Set("q", p.Q)
@@ -343,7 +343,7 @@ type OrderMarketCancelParams struct {
 // CurrentRewardsParams filters GET /rewards/markets/current requests.
 type CurrentRewardsParams struct {
 	// Sponsored selects sponsored reward configurations.
-	Sponsored bool `url:"sponsored,omitempty"`
+	Sponsored *bool `url:"sponsored,omitempty"`
 	// NextCursor is the pagination cursor.
 	NextCursor string `url:"next_cursor,omitempty"`
 }
@@ -351,7 +351,7 @@ type CurrentRewardsParams struct {
 // RewardsMarketParams filters GET /rewards/markets/{condition_id} requests.
 type RewardsMarketParams struct {
 	// Sponsored folds sponsored daily rates into each config's rate_per_day.
-	Sponsored bool `url:"sponsored,omitempty"`
+	Sponsored *bool `url:"sponsored,omitempty"`
 	// NextCursor is the pagination cursor.
 	NextCursor string `url:"next_cursor,omitempty"`
 }
@@ -375,17 +375,17 @@ type RewardsMarketsMultiParams struct {
 	// PageSize sets the maximum number of results returned on this page.
 	PageSize int `url:"page_size,omitempty"`
 	// MinVolume24h filters by minimum 24h volume.
-	MinVolume24h Float64 `url:"min_volume_24hr,omitempty"`
+	MinVolume24h *Float64 `url:"min_volume_24hr,omitempty"`
 	// MaxVolume24h filters by maximum 24h volume.
-	MaxVolume24h Float64 `url:"max_volume_24hr,omitempty"`
+	MaxVolume24h *Float64 `url:"max_volume_24hr,omitempty"`
 	// MinSpread filters by minimum current spread.
-	MinSpread Float64 `url:"min_spread,omitempty"`
+	MinSpread *Float64 `url:"min_spread,omitempty"`
 	// MaxSpread filters by maximum current spread.
-	MaxSpread Float64 `url:"max_spread,omitempty"`
+	MaxSpread *Float64 `url:"max_spread,omitempty"`
 	// MinPrice filters by minimum outcome token price.
-	MinPrice Float64 `url:"min_price,omitempty"`
+	MinPrice *Float64 `url:"min_price,omitempty"`
 	// MaxPrice filters by maximum outcome token price.
-	MaxPrice Float64 `url:"max_price,omitempty"`
+	MaxPrice *Float64 `url:"max_price,omitempty"`
 	// NextCursor is the pagination cursor.
 	NextCursor string `url:"next_cursor,omitempty"`
 }
@@ -399,7 +399,7 @@ type UserRewardsParams struct {
 	// MakerAddress filters rewards by the maker/funder wallet address.
 	MakerAddress string `url:"maker_address,omitempty"`
 	// Sponsored selects sponsored reward earnings where supported.
-	Sponsored bool `url:"sponsored,omitempty"`
+	Sponsored *bool `url:"sponsored,omitempty"`
 	// NextCursor is the pagination cursor.
 	NextCursor string `url:"next_cursor,omitempty"`
 }
@@ -409,7 +409,7 @@ type EarningsParams struct {
 	// Date filters by reward date.
 	Date string `url:"date,omitempty"`
 	// Sponsored selects sponsored reward earnings.
-	Sponsored bool `url:"sponsored,omitempty"`
+	Sponsored *bool `url:"sponsored,omitempty"`
 	// Q searches market questions/descriptions.
 	Q string `url:"q,omitempty"`
 	// TagSlugs filters by tag slug. Multiple values are ORed by the API.

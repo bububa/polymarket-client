@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math/big"
 	"strings"
+	"time"
 
 	"github.com/ethereum/go-ethereum/common"
 )
@@ -109,4 +110,68 @@ func validateUint256String(name string, value String, required bool, positive bo
 	}
 
 	return nil
+}
+
+func validateOrderFields(order *SignedOrder) error {
+	if err := validateUint256String("tokenId", order.TokenID, true, false); err != nil {
+		return err
+	}
+	if err := validateUint256String("makerAmount", order.MakerAmount, true, true); err != nil {
+		return err
+	}
+	if err := validateUint256String("takerAmount", order.TakerAmount, true, true); err != nil {
+		return err
+	}
+	if order.Side != Buy && order.Side != Sell {
+		return fmt.Errorf("polymarket: invalid side %q", order.Side)
+	}
+	switch order.SignatureType {
+	case SignatureTypeEOA, SignatureTypeProxy, SignatureTypeGnosisSafe, SignatureTypePoly1271:
+	default:
+		return fmt.Errorf("polymarket: invalid signatureType %d", order.SignatureType)
+	}
+	return nil
+}
+
+func (req *PostOrderRequest) validate() error {
+	if strings.TrimSpace(req.Owner) == "" {
+		return fmt.Errorf("polymarket: order owner is required")
+	}
+	switch req.OrderType {
+	case GTC, GTD, FOK, FAK:
+	default:
+		return fmt.Errorf("polymarket: invalid order type %q", req.OrderType)
+	}
+	if err := validatePostOnly(req.OrderType, req.PostOnly); err != nil {
+		return err
+	}
+	order := &req.Order
+	if err := validateOrderFields(order); err != nil {
+		return err
+	}
+	if err := ValidateHexAddress("maker", order.Maker, false); err != nil {
+		return err
+	}
+	if err := ValidateHexAddress("signer", order.Signer, false); err != nil {
+		return err
+	}
+	if order.SignatureType == SignatureTypePoly1271 && !equalAddress(order.Maker, order.Signer) {
+		return fmt.Errorf("polymarket: POLY_1271 maker and signer must match")
+	}
+	if strings.TrimSpace(order.Signature) == "" || order.Metadata == "" || order.Builder == "" {
+		return fmt.Errorf("polymarket: signed order requires signature, metadata and builder")
+	}
+	if err := ValidateBytes32Hex("metadata", order.Metadata); err != nil {
+		return err
+	}
+	if err := ValidateBytes32Hex("builder", order.Builder); err != nil {
+		return err
+	}
+	if err := validateUint256String("timestamp", order.Timestamp, true, true); err != nil {
+		return err
+	}
+	if order.Salt < 0 || int64(order.Salt) > MaxSafeOrderSalt {
+		return fmt.Errorf("polymarket: invalid order salt")
+	}
+	return validateExpiration(req.OrderType, order, time.Now)
 }

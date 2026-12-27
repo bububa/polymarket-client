@@ -71,3 +71,27 @@ err = client.GetLeaderboard(ctx, &data.LeaderboardParams{
     SortBy:     "VOL",
 }, &leaders)
 ```
+
+## Replaying filters
+
+Keep the original filters and copy `pagination.next_cursor` to `cursor`. Set `Start: 1` for full activity history. The only activity sort key is `TIMESTAMP`. The snapshot summary appears on the first page only.
+
+```go
+params := data.ActivityParams{User: wallet, Start: 1, Limit: 100}
+var page data.Page[data.Activity]
+for {
+    if err := client.GetActivity(ctx, &params, &page); err != nil {
+        return err
+    }
+    for _, row := range page.Data {
+        fmt.Println(row.Type)
+    }
+    next := page.Pagination.NextCursor
+    if !page.Pagination.HasMore || next == nil || *next == "" {
+        break
+    }
+    params.Cursor = *next
+}
+```
+
+Price history accepts one first-page mode. Use an explicit window of at most 15 days, an interval, or `AsOf` alone. Minimum bucket sizes are 600 seconds for `max`, `all` and `1m`, 300 for `1w`, and 60 otherwise. The upper bound is 86400 seconds.

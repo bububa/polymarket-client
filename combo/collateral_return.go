@@ -250,7 +250,7 @@ func (c *CollateralReturnClient) Plan(ctx context.Context, wallet string, out *C
 	}
 	return c.http.PostJSON(ctx, "/v1/collateral-return/plan", &CollateralReturnPlanRequest{
 		Wallet: common.HexToAddress(wallet).Hex(),
-	}, polyhttp.AuthNone, out)
+	}, polyhttp.AuthNone, polyhttp.Fresh(out))
 }
 
 // Submit submits a signed relayer envelope for a planned collateral return via POST /v1/collateral-return/submit.
@@ -271,7 +271,7 @@ func (c *CollateralReturnClient) Submit(ctx context.Context, req *CollateralRetu
 	}
 	wireReq := *req
 	wireReq.PlanHash = planHash
-	return c.http.PostJSON(ctx, "/v1/collateral-return/submit", &wireReq, polyhttp.AuthL2, out)
+	return c.http.PostJSON(ctx, "/v1/collateral-return/submit", &wireReq, polyhttp.AuthL2, polyhttp.Fresh(out))
 }
 
 // PlanDirectional requests a directional collateral-return plan for wallet via POST /v1/positions/plan.
@@ -288,7 +288,7 @@ func (c *CollateralReturnClient) PlanDirectional(ctx context.Context, wallet str
 		Wallet:    common.HexToAddress(wallet).Hex(),
 		Operation: "collateral_return",
 		Scope:     CollateralReturnScopeDirectional,
-	}, polyhttp.AuthNone, out); err != nil {
+	}, polyhttp.AuthNone, polyhttp.Fresh(out)); err != nil {
 		return err
 	}
 	if out.Scope != CollateralReturnScopeDirectional {
@@ -339,7 +339,7 @@ func (c *CollateralReturnClient) PlanDirectionalSplit(ctx context.Context, req *
 		Scope:        CollateralReturnScopeDirectional,
 		MaxPUSDInput: maxPUSD,
 		EventID:      eventID32,
-	}, polyhttp.AuthNone, out); err != nil {
+	}, polyhttp.AuthNone, polyhttp.Fresh(out)); err != nil {
 		return err
 	}
 	if out.Scope != CollateralReturnScopeDirectionalSplit {
@@ -369,7 +369,7 @@ func (c *CollateralReturnClient) SubmitDirectional(ctx context.Context, req *Dir
 	}
 	wireReq := *req
 	wireReq.PlanHash = planHash
-	return c.http.PostJSON(ctx, "/v1/positions/plan/submit", &wireReq, polyhttp.AuthL2, out)
+	return c.http.PostJSON(ctx, "/v1/positions/plan/submit", &wireReq, polyhttp.AuthL2, polyhttp.Fresh(out))
 }
 
 const maxDirectionalSpendMicros int64 = 1_000_000_000 * 1_000_000

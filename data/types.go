@@ -3,6 +3,7 @@ package data
 import (
 	"encoding/json"
 	"net/url"
+	"strings"
 
 	pmtypes "github.com/bububa/polymarket-client/shared"
 )
@@ -244,7 +245,7 @@ func (p *PositionParams) valuesWith(user string, conditions []string) url.Values
 	setString(q, "cursor", p.Cursor)
 	setString(q, "status", string(p.Status))
 	setIntList(q, "event_id", p.EventIDs)
-	setString(q, "title", p.Title)
+	setString(q, "title", strings.TrimSpace(p.Title))
 	setString(q, "filter_type", p.FilterType)
 	setFloat(q, "filter_amount", p.FilterAmount)
 	setBool(q, "include_archived", p.IncludeArchived)

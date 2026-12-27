@@ -43,10 +43,10 @@ func TestCLOBAdditionalMarketDataEndpoints(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/rebates/current":
-			if r.URL.Query().Get("date") != "2026-02-27" || r.URL.Query().Get("maker_address") != "0xmaker" {
+			if r.URL.Query().Get("date") != "2026-02-27" || r.URL.Query().Get("maker_address") != "0x1111111111111111111111111111111111111111" {
 				t.Fatalf("rebate query = %s", r.URL.RawQuery)
 			}
-			_, _ = w.Write([]byte(`[{"date":"2026-02-27","condition_id":"0xcond","asset_address":"0xasset","maker_address":"0xmaker","rebated_fees_usdc":"0.237519"}]`))
+			_, _ = w.Write([]byte(`[{"date":"2026-02-27","condition_id":"0xcond","asset_address":"0xasset","maker_address":"0x1111111111111111111111111111111111111111","rebated_fees_usdc":"0.237519"}]`))
 		case "/tick-size/token-1":
 			_, _ = w.Write([]byte(`{"minimum_tick_size":0.01}`))
 		default:
@@ -56,7 +56,7 @@ func TestCLOBAdditionalMarketDataEndpoints(t *testing.T) {
 	defer srv.Close()
 
 	client := NewClient(srv.URL)
-	rebates, err := client.GetCurrentRebates(context.Background(), &RebateParams{Date: "2026-02-27", MakerAddress: "0xmaker"})
+	rebates, err := client.GetCurrentRebates(context.Background(), &RebateParams{Date: "2026-02-27", MakerAddress: "0x1111111111111111111111111111111111111111"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -451,7 +451,6 @@ func TestGetMarketTradesEventsDecodesEventArray(t *testing.T) {
 			"user":{"address":"0xuser","username":"alice","profile_picture":"p","optimized_profile_picture":"op","pseudonym":"a"},
 			"side":"BUY",
 			"size":"1",
-			"fee_rate_bps":"0",
 			"price":"0.42",
 			"outcome":"Yes",
 			"outcome_index":0,
@@ -832,7 +831,7 @@ func TestRewardsUserEndpointsIncludeOfficialParams(t *testing.T) {
 		Date:          "2026-05-13",
 		SignatureType: SignatureTypeGnosisSafe,
 		MakerAddress:  "0xmaker",
-		Sponsored:     true,
+		Sponsored:     new(true),
 		NextCursor:    "abc",
 	}, &user); err != nil {
 		t.Fatal(err)
@@ -846,7 +845,7 @@ func TestRewardsUserEndpointsIncludeOfficialParams(t *testing.T) {
 		Date:          "2026-05-13",
 		SignatureType: SignatureTypeGnosisSafe,
 		MakerAddress:  "0xmaker",
-		Sponsored:     true,
+		Sponsored:     new(true),
 	}, &total); err != nil {
 		t.Fatal(err)
 	}
@@ -868,7 +867,7 @@ func TestRewardsUserEndpointsIncludeOfficialParams(t *testing.T) {
 	var markets Page[UserRewardsEarning]
 	if err := client.GetUserEarningsAndMarketsConfig(context.Background(), &EarningsParams{
 		Date:              "2026-05-13",
-		Sponsored:         true,
+		Sponsored:         new(true),
 		Q:                 "election",
 		TagSlugs:          []string{"sports", "politics"},
 		FavoriteMarkets:   true,
@@ -936,12 +935,12 @@ func TestRewardsMarketsMultiUsesOfficialParams(t *testing.T) {
 		OrderBy:      "rate_per_day",
 		Position:     "DESC",
 		PageSize:     50,
-		MinSpread:    0.01,
-		MaxSpread:    0.1,
-		MinPrice:     0.1,
-		MaxPrice:     0.9,
-		MinVolume24h: 1000,
-		MaxVolume24h: 10000,
+		MinSpread:    new(Float64(0.01)),
+		MaxSpread:    new(Float64(0.1)),
+		MinPrice:     new(Float64(0.1)),
+		MaxPrice:     new(Float64(0.9)),
+		MinVolume24h: new(Float64(1000)),
+		MaxVolume24h: new(Float64(10000)),
 		NextCursor:   "abc",
 	}, &out); err != nil {
 		t.Fatal(err)
@@ -977,7 +976,7 @@ func TestCurrentRewardsUsesOfficialParamsAndFields(t *testing.T) {
 	client := NewClient(srv.URL)
 	var out Page[CurrentReward]
 	if err := client.GetCurrentRewardsWithParams(context.Background(), &CurrentRewardsParams{
-		Sponsored:  true,
+		Sponsored:  new(true),
 		NextCursor: "abc",
 	}, &out); err != nil {
 		t.Fatal(err)
@@ -1009,7 +1008,7 @@ func TestRewardsForMarketUsesOfficialParamsAndFields(t *testing.T) {
 	client := NewClient(srv.URL)
 	var out Page[MarketReward]
 	if err := client.GetRewardsForMarketWithParams(context.Background(), "0xcond", &RewardsMarketParams{
-		Sponsored:  true,
+		Sponsored:  new(true),
 		NextCursor: "abc",
 	}, &out); err != nil {
 		t.Fatal(err)

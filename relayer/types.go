@@ -143,8 +143,6 @@ type SubmitTransactionResponse struct {
 	TransactionID string `json:"transactionID"`
 	// State is the current relayer state.
 	State string `json:"state"`
-	// TransactionHash is the on-chain transaction hash when available.
-	TransactionHash string `json:"transactionHash,omitempty"`
 }
 
 // Transaction describes a relayer transaction.

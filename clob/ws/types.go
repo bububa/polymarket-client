@@ -160,9 +160,6 @@ type BookEvent struct {
 	Asks []clob.OrderSummary `json:"asks"`
 	// Timestamp is the event time.
 	Timestamp clob.Time `json:"timestamp"`
-	// Hash is the legacy orderbook hash. May be empty since Dec 18, 2026;
-	// prefer Sequence() (Epoch + Seq) to detect missed updates.
-	Hash string `json:"hash,omitempty"`
 	// Epoch identifies the order book update stream when provided by CLOB.
 	Epoch string `json:"epoch,omitempty"`
 	// Seq is the per-epoch sequence number when provided by CLOB.
@@ -233,9 +230,6 @@ type PriceChangeEvent struct {
 	Size clob.Float64 `json:"size"`
 	// Side is the trade direction.
 	Side clob.Side `json:"side"`
-	// Hash is the legacy orderbook hash. May be empty since Dec 18, 2026;
-	// prefer Sequence() (Epoch + Seq) to detect missed updates.
-	Hash string `json:"hash,omitempty"`
 	// Epoch identifies the order book update stream when provided by CLOB.
 	Epoch string `json:"epoch,omitempty"`
 	// Seq is the per-epoch sequence number when provided by CLOB.
@@ -296,8 +290,6 @@ type LastTradePriceEvent struct {
 	Size clob.Float64 `json:"size"`
 	// Side is the trade direction.
 	Side clob.Side `json:"side"`
-	// FeeRateBps is the fee rate in basis points.
-	FeeRateBps clob.Float64 `json:"fee_rate_bps"`
 	// Timestamp is the event time.
 	Timestamp clob.Time `json:"timestamp"`
 	// TransactionHash transaction_hash
@@ -386,8 +378,6 @@ type TradeEvent struct {
 	Size clob.Float64 `json:"size"`
 	// Side is the trade direction.
 	Side clob.Side `json:"side"`
-	// FeeRateBps is the fee rate in basis points.
-	FeeRateBps clob.Float64 `json:"fee_rate_bps"`
 	// Status is the trade processing status.
 	Status TradeStatus `json:"status"`
 	// MatchTime is when the trade matched. Accepts both match_time and matchtime.
@@ -507,7 +497,6 @@ type NewMarketEvent struct {
 	GameStartTime         clob.Time       `json:"game_start_time,omitzero"`
 	OrderPriceMinTickSize clob.TickSize   `json:"order_price_min_tick_size,omitempty"`
 	GroupItemTitle        string          `json:"group_item_title,omitempty"`
-	TakerBaseFee          clob.Float64    `json:"taker_base_fee,omitempty"`
 	FeesEnabled           *bool           `json:"fees_enabled,omitempty"`
 	FeeSchedule           json.RawMessage `json:"fee_schedule,omitempty"`
 }

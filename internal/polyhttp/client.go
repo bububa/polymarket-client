@@ -72,6 +72,28 @@ func (e *APIError) Error() string {
 
 func (e *APIError) HTTPStatus() int { return e.StatusCode }
 
+// Fresh replaces a caller-owned response only after a successful decode.
+// Maps, slices and omitted fields must never carry over from a previous request.
+func Fresh[T any](out *T) responseDecoder {
+	var zero T
+	return Seeded(out, zero)
+}
+
+// Seeded retains only identifiers that also serve as request inputs.
+func Seeded[T any](out *T, seed T) responseDecoder {
+	return func(payload []byte) error {
+		if len(bytes.TrimSpace(payload)) != 0 {
+			if err := json.Unmarshal(payload, &seed); err != nil {
+				return fmt.Errorf("decode response: %w", err)
+			}
+		}
+		*out = seed
+		return nil
+	}
+}
+
+type responseDecoder func([]byte) error
+
 func (c *Client) GetJSON(ctx context.Context, path string, query url.Values, auth AuthLevel, out any) error {
 	return c.DoJSON(ctx, http.MethodGet, path, query, nil, auth, nil, out)
 }
@@ -155,6 +177,9 @@ func (c *Client) DoJSONWithHeaders(ctx context.Context, method, path string, que
 	}
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
 		return NewAPIError(resp, payload, requestBody)
+	}
+	if decode, ok := out.(responseDecoder); ok {
+		return decode(payload)
 	}
 	if out == nil || len(bytes.TrimSpace(payload)) == 0 {
 		return nil

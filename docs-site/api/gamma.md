@@ -17,11 +17,12 @@ client := gamma.New(gamma.Config{})
 |---|---|
 | `GetStatus` | Health status (`GET /status`) |
 | `GetMarket` / `GetMarketBySlug` | Market by ID or slug (pre-allocation) |
-| `GetMarkets` / `ListMarketsKeyset` | Filtered or cursor-paginated markets |
+| `ListMarketsKeyset` | Cursor-paginated markets. `GetMarkets` is deprecated. |
+| `ListMarketNotifications` | Public announcements via `GET /market-notifications`. Omit the limit or specify 1–100. |
 | `GetMarketTags` | Tags for a market (`GET /markets/{id}/tags`) |
 | `ListMarketClarifications` | Market clarifications (`GET /market-clarifications`) |
 | `GetEvent` / `GetEventBySlug` | Event by ID or slug (pre-allocation) |
-| `GetEvents` / `ListEventsKeyset` | Filtered or cursor-paginated events (`EventFilterParams`) |
+| `ListEventsKeyset` | Cursor-paginated events. `GetEvents` is deprecated. |
 | `GetEventTags` | Tags for an event (`GET /events/{id}/tags`) |
 | `Search` / `PublicSearch` | Full-text search across markets, events, tags, and profiles (`SearchParams`) |
 | `ListSeries` / `GetSeries` | Series listing and detail |
@@ -58,4 +59,25 @@ err = client.Search(ctx, &gamma.SearchParams{
 var profile gamma.PublicProfile
 profile.Address = "0xYourAddress"
 err = client.GetPublicProfile(ctx, &profile)
+```
+
+## Cursor pagination
+
+Use the same filters on each page. Market `ClosedAny` requires at least one identifier, with up to 100 values per identifier family. Events allow `ClosedAny` on its own. Both versions accept `v1` and `v2`.
+
+```go
+params := gamma.MarketNotificationParams{Limit: 50}
+var page gamma.MarketNotificationsPage
+for {
+    if err := client.ListMarketNotifications(ctx, &params, &page); err != nil {
+        return err
+    }
+    for _, item := range page.Notifications {
+        fmt.Println(item.PublishedAt, item.Message)
+    }
+    if page.NextCursor == "" {
+        break
+    }
+    params.AfterCursor = page.NextCursor
+}
 ```

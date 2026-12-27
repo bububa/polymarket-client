@@ -57,9 +57,6 @@ func (p *ComboPositionParams) effectiveStatuses() []ComboPositionStatus {
 		out = append(out, p.Status)
 	}
 	for _, s := range p.Statuses {
-		if s == "" {
-			continue
-		}
 		dup := false
 		for _, existing := range out {
 			if existing == s {
@@ -267,15 +264,33 @@ func (c *Client) GetComboPositions(ctx context.Context, params *ComboPositionPar
 	if params.UpdatedAfter != nil && params.UpdatedBefore != nil && *params.UpdatedBefore < *params.UpdatedAfter {
 		return errors.New("data: updated_before must be >= updated_after")
 	}
+	if params.Statuses != nil && len(params.Statuses) == 0 {
+		return errors.New("data: explicit statuses must not be empty")
+	}
+	if (params.UpdatedAfter != nil && *params.UpdatedAfter > 253402300799) || (params.UpdatedBefore != nil && *params.UpdatedBefore > 253402300799) {
+		return errors.New("data: combo timestamps exceed maximum Unix seconds")
+	}
+	if err := validateDirection(params.SortDirection); err != nil {
+		return err
+	}
+	switch params.SortBy {
+	case "", ComboPositionSortFirstEntry, ComboPositionSortEntryCost, ComboPositionSortCurrentValue, ComboPositionSortUpdated:
+	default:
+		return errors.New("data: invalid combo sort_by")
+	}
 	statuses := params.effectiveStatuses()
-	if len(statuses) > 1 {
-		for _, s := range statuses {
-			if s == ComboPositionRedeemable {
+	for _, status := range statuses {
+		switch status {
+		case ComboPositionRedeemable:
+			if len(statuses) > 1 {
 				return errors.New("data: status REDEEMABLE cannot be combined with other statuses")
 			}
+		case ComboPositionOpen, ComboPositionPartial, ComboPositionResolvedWin, ComboPositionResolvedLoss, ComboPositionResolvedPartial:
+		default:
+			return errors.New("data: invalid combo position status")
 		}
 	}
-	return c.http.GetJSON(ctx, "/v2/positions/combos", params.valuesWith(user, conditions, statuses), polyhttp.AuthNone, out)
+	return c.http.GetJSON(ctx, "/v2/positions/combos", params.valuesWith(user, conditions, statuses), polyhttp.AuthNone, polyhttp.Fresh(out))
 }
 
 // GetComboActivity writes combo lifecycle and redemption events into out via GET /v2/activity/combos.
@@ -297,5 +312,5 @@ func (c *Client) GetComboActivity(ctx context.Context, params *ComboActivityPara
 	if err := validatePageLimit("combo activity", params.Limit, 1000); err != nil {
 		return err
 	}
-	return c.http.GetJSON(ctx, "/v2/activity/combos", params.valuesWith(user, conditions), polyhttp.AuthNone, out)
+	return c.http.GetJSON(ctx, "/v2/activity/combos", params.valuesWith(user, conditions), polyhttp.AuthNone, polyhttp.Fresh(out))
 }

@@ -43,6 +43,7 @@ type Client struct {
 	relayerClient        RelayerSubmitter
 	defaultSignatureType *SignatureType
 	rateLimitHandler     func(*RateLimitInfo)
+	sessionSigner        bool
 
 	serverTimeMu     sync.Mutex
 	serverTimeOffset int64
@@ -105,6 +106,13 @@ func WithHTTPClient(h *http.Client) Option {
 			c.httpClient = h
 		}
 	}
+}
+
+// WithSessionSigner marks the client signer as a Deposit Wallet session key.
+// Orders default to POLY_1271. Client signing and WALLET batches use the session
+// wrapper. Owner-only cancellation, authorization and revocation are blocked.
+func WithSessionSigner(enabled bool) Option {
+	return func(c *Client) { c.sessionSigner = enabled }
 }
 
 // WithCredentials sets Polymarket API credentials for L2-authenticated requests.
@@ -202,6 +210,9 @@ func NewClient(host string, opts ...Option) *Client {
 		if opt != nil {
 			opt(c)
 		}
+	}
+	if c.sessionSigner && c.defaultSignatureType == nil {
+		c.defaultSignatureType = new(SignatureTypePoly1271)
 	}
 	c.poly = &polyhttp.Client{
 		BaseURL:    c.host,
@@ -316,7 +327,7 @@ func (c *Client) GetGeoblock(ctx context.Context, out *GeoblockResponse) error {
 	if out == nil {
 		return ErrNilOutput
 	}
-	return c.doFullURL(ctx, http.MethodGet, c.geoblock+"/api/geoblock", "/api/geoblock", nil, nil, 0, out)
+	return c.doFullURL(ctx, http.MethodGet, c.geoblock+"/api/geoblock", "/api/geoblock", nil, nil, 0, polyhttp.Fresh(out))
 }
 
 // GetRateLimitTier returns the trading rate limit tier currently assigned to the authenticated signer.
@@ -325,7 +336,7 @@ func (c *Client) GetRateLimitTier(ctx context.Context, out *RateLimitTierRespons
 	if out == nil {
 		return ErrNilOutput
 	}
-	return c.do(ctx, http.MethodGet, "/v1/user/rate-limit-tier", nil, nil, 2, out)
+	return c.do(ctx, http.MethodGet, "/v1/user/rate-limit-tier", nil, nil, 2, polyhttp.Fresh(out))
 }
 
 // GetSamplingSimplifiedMarkets retrieves a paginated list of sampled simplified markets.
@@ -333,7 +344,7 @@ func (c *Client) GetSamplingSimplifiedMarkets(ctx context.Context, cursor string
 	if out == nil {
 		return ErrNilOutput
 	}
-	return c.getPage(ctx, "/sampling-simplified-markets", cursor, out)
+	return c.getPage(ctx, "/sampling-simplified-markets", cursor, polyhttp.Fresh(out))
 }
 
 // GetSamplingMarkets retrieves a paginated list of sampled markets with full details.
@@ -341,7 +352,7 @@ func (c *Client) GetSamplingMarkets(ctx context.Context, cursor string, out *Pag
 	if out == nil {
 		return ErrNilOutput
 	}
-	return c.getPage(ctx, "/sampling-markets", cursor, out)
+	return c.getPage(ctx, "/sampling-markets", cursor, polyhttp.Fresh(out))
 }
 
 // GetSimplifiedMarkets retrieves all markets in simplified format, paginated.
@@ -349,39 +360,50 @@ func (c *Client) GetSimplifiedMarkets(ctx context.Context, cursor string, out *P
 	if out == nil {
 		return ErrNilOutput
 	}
-	return c.getPage(ctx, "/simplified-markets", cursor, out)
+	return c.getPage(ctx, "/simplified-markets", cursor, polyhttp.Fresh(out))
 }
 
 // GetMarketByToken fetches market data by token ID instead of condition ID.
 // The out parameter must have either PrimaryTokenID or SecondaryTokenID set.
 func (c *Client) GetMarketByToken(ctx context.Context, out *MarketByToken) error {
-	if out == nil || (out.PrimaryTokenID == "" && out.SecondaryTokenID == "") {
+	if out == nil {
+		return ErrNilOutput
+	}
+	if out.PrimaryTokenID == "" && out.SecondaryTokenID == "" {
 		return errMissingIdentifier
 	}
+	seed := MarketByToken{PrimaryTokenID: out.PrimaryTokenID}
 	tokenID := out.PrimaryTokenID.String()
 	if tokenID == "" {
 		tokenID = out.SecondaryTokenID.String()
+		seed.SecondaryTokenID = out.SecondaryTokenID
 	}
-	return c.do(ctx, http.MethodGet, "/markets-by-token/"+url.PathEscape(tokenID), nil, nil, 0, out)
+	return c.do(ctx, http.MethodGet, "/markets-by-token/"+url.PathEscape(tokenID), nil, nil, 0, polyhttp.Seeded(out, seed))
 }
 
 // GetClobMarketInfo fetches CLOB-specific metadata for a market by condition ID.
 // The out parameter must have ConditionID set.
 func (c *Client) GetClobMarketInfo(ctx context.Context, out *ClobMarketInfo) error {
-	if out == nil || out.ConditionID == "" {
+	if out == nil {
+		return ErrNilOutput
+	}
+	if out.ConditionID == "" {
 		return errMissingIdentifier
 	}
-	return c.do(ctx, http.MethodGet, "/clob-markets/"+url.PathEscape(out.ConditionID), nil, nil, 0, out)
+	return c.do(ctx, http.MethodGet, "/clob-markets/"+url.PathEscape(out.ConditionID), nil, nil, 0, polyhttp.Seeded(out, ClobMarketInfo{ConditionID: out.ConditionID}))
 }
 
 // GetOrderBook fetches the order book for a single token.
 // The out parameter must have AssetID set.
 func (c *Client) GetOrderBook(ctx context.Context, out *OrderBookSummary) error {
-	if out == nil || out.AssetID == "" {
+	if out == nil {
+		return ErrNilOutput
+	}
+	if out.AssetID == "" {
 		return errMissingIdentifier
 	}
 	q := url.Values{"token_id": []string{out.AssetID.String()}}
-	return c.do(ctx, http.MethodGet, "/book", q, nil, 0, out)
+	return c.do(ctx, http.MethodGet, "/book", q, nil, 0, polyhttp.Seeded(out, OrderBookSummary{AssetID: out.AssetID}))
 }
 
 // GetOrderBooks fetches order books for multiple tokens in a single batch POST request.
@@ -405,7 +427,7 @@ func (c *Client) GetMidpoint(ctx context.Context, tokenID string, out *MidpointR
 	if out == nil {
 		return ErrNilOutput
 	}
-	return c.do(ctx, http.MethodGet, "/midpoint", url.Values{"token_id": []string{tokenID}}, nil, 0, out)
+	return c.do(ctx, http.MethodGet, "/midpoint", url.Values{"token_id": []string{tokenID}}, nil, 0, polyhttp.Fresh(out))
 }
 
 // GetMidpoints calculates midpoint prices for multiple tokens in a batch POST request.
@@ -429,7 +451,7 @@ func (c *Client) GetPrice(ctx context.Context, tokenID string, side Side, out *P
 	if out == nil {
 		return ErrNilOutput
 	}
-	return c.do(ctx, http.MethodGet, "/price", url.Values{"token_id": []string{tokenID}, "side": []string{string(side)}}, nil, 0, out)
+	return c.do(ctx, http.MethodGet, "/price", url.Values{"token_id": []string{tokenID}, "side": []string{string(side)}}, nil, 0, polyhttp.Fresh(out))
 }
 
 // GetPrices returns market prices for multiple tokens and sides in a batch POST request.
@@ -466,7 +488,7 @@ func (c *Client) GetSpread(ctx context.Context, tokenID string, out *SpreadRespo
 	if out == nil {
 		return ErrNilOutput
 	}
-	return c.do(ctx, http.MethodGet, "/spread", url.Values{"token_id": []string{tokenID}}, nil, 0, out)
+	return c.do(ctx, http.MethodGet, "/spread", url.Values{"token_id": []string{tokenID}}, nil, 0, polyhttp.Fresh(out))
 }
 
 // GetSpreads returns bid-ask spreads for multiple tokens in a batch.
@@ -480,7 +502,7 @@ func (c *Client) GetLastTradePrice(ctx context.Context, tokenID string, out *Las
 	if out == nil {
 		return ErrNilOutput
 	}
-	return c.do(ctx, http.MethodGet, "/last-trade-price", url.Values{"token_id": []string{tokenID}}, nil, 0, out)
+	return c.do(ctx, http.MethodGet, "/last-trade-price", url.Values{"token_id": []string{tokenID}}, nil, 0, polyhttp.Fresh(out))
 }
 
 // GetLastTradesPrices returns the most recent trade prices for multiple tokens in a batch POST request (max 500).
@@ -510,7 +532,7 @@ func (c *Client) GetTickSize(ctx context.Context, tokenID string, out *TickSizeR
 	if out == nil {
 		return ErrNilOutput
 	}
-	return c.do(ctx, http.MethodGet, "/tick-size", url.Values{"token_id": []string{tokenID}}, nil, 0, out)
+	return c.do(ctx, http.MethodGet, "/tick-size", url.Values{"token_id": []string{tokenID}}, nil, 0, polyhttp.Fresh(out))
 }
 
 // GetTickSizeByTokenID returns the minimum price increment for a token by its ID.
@@ -518,7 +540,7 @@ func (c *Client) GetTickSizeByTokenID(ctx context.Context, tokenID string, out *
 	if out == nil {
 		return ErrNilOutput
 	}
-	return c.do(ctx, http.MethodGet, "/tick-size/"+url.PathEscape(tokenID), nil, nil, 0, out)
+	return c.do(ctx, http.MethodGet, "/tick-size/"+url.PathEscape(tokenID), nil, nil, 0, polyhttp.Fresh(out))
 }
 
 // GetNegRisk returns whether a token has negative risk configuration.
@@ -526,7 +548,7 @@ func (c *Client) GetNegRisk(ctx context.Context, tokenID string, out *NegRiskRes
 	if out == nil {
 		return ErrNilOutput
 	}
-	return c.do(ctx, http.MethodGet, "/neg-risk", url.Values{"token_id": []string{tokenID}}, nil, 0, out)
+	return c.do(ctx, http.MethodGet, "/neg-risk", url.Values{"token_id": []string{tokenID}}, nil, 0, polyhttp.Fresh(out))
 }
 
 // GetNegRiskByTokenID returns whether a token has negative risk configuration using path parameter.
@@ -534,11 +556,17 @@ func (c *Client) GetNegRiskByTokenID(ctx context.Context, tokenID string, out *N
 	if out == nil {
 		return ErrNilOutput
 	}
-	return c.do(ctx, http.MethodGet, "/neg-risk/"+url.PathEscape(tokenID), nil, nil, 0, out)
+	return c.do(ctx, http.MethodGet, "/neg-risk/"+url.PathEscape(tokenID), nil, nil, 0, polyhttp.Fresh(out))
 }
 
-// GetCurrentRebates returns the current rebate rates for the authenticated user.
+// GetCurrentRebates returns public maker rebates for a calendar date.
 func (c *Client) GetCurrentRebates(ctx context.Context, params *RebateParams) ([]Rebate, error) {
+	if params == nil || !common.IsHexAddress(params.MakerAddress) || !strings.HasPrefix(params.MakerAddress, "0x") || common.HexToAddress(params.MakerAddress) == (common.Address{}) {
+		return nil, errors.New("polymarket: maker_address must be a nonzero EVM address")
+	}
+	if _, err := time.Parse(time.DateOnly, params.Date); err != nil {
+		return nil, fmt.Errorf("polymarket: invalid rebate date: %w", err)
+	}
 	var out []Rebate
 	return out, c.do(ctx, http.MethodGet, "/rebates/current", params.toQuery(), nil, 0, &out)
 }
@@ -549,7 +577,7 @@ func (c *Client) CreateAPIKey(ctx context.Context, nonce int64, out *Credentials
 	if out == nil {
 		return ErrNilOutput
 	}
-	return c.do(ctx, http.MethodPost, "/auth/api-key", nil, nil, 1, out, nonce)
+	return c.do(ctx, http.MethodPost, "/auth/api-key", nil, nil, 1, polyhttp.Fresh(out), nonce)
 }
 
 // DeriveAPIKey derives an existing API key's credentials from a nonce.
@@ -558,7 +586,7 @@ func (c *Client) DeriveAPIKey(ctx context.Context, nonce int64, out *Credentials
 	if out == nil {
 		return ErrNilOutput
 	}
-	return c.do(ctx, http.MethodGet, "/auth/derive-api-key", nil, nil, 1, out, nonce)
+	return c.do(ctx, http.MethodGet, "/auth/derive-api-key", nil, nil, 1, polyhttp.Fresh(out), nonce)
 }
 
 // GetAPIKeys lists all active API key UUIDs for the authenticated user.
@@ -580,7 +608,7 @@ func (c *Client) GetClosedOnlyMode(ctx context.Context, out *BanStatus) error {
 	if out == nil {
 		return ErrNilOutput
 	}
-	return c.do(ctx, http.MethodGet, "/auth/ban-status/closed-only", nil, nil, 2, out)
+	return c.do(ctx, http.MethodGet, "/auth/ban-status/closed-only", nil, nil, 2, polyhttp.Fresh(out))
 }
 
 // ErrOrderNotFound is returned by GetOrder when the CLOB API responds with HTTP 200 null.
@@ -589,7 +617,10 @@ var ErrOrderNotFound = errors.New("polymarket: order not found")
 // GetOrder fetches a single order by its ID.
 // The out parameter must have ID set. Requires L2 auth.
 func (c *Client) GetOrder(ctx context.Context, out *OpenOrder) error {
-	if out == nil || out.ID == "" {
+	if out == nil {
+		return ErrNilOutput
+	}
+	if out.ID == "" {
 		return errMissingIdentifier
 	}
 	var raw json.RawMessage
@@ -600,7 +631,7 @@ func (c *Client) GetOrder(ctx context.Context, out *OpenOrder) error {
 	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
 		return ErrOrderNotFound
 	}
-	return json.Unmarshal(trimmed, out)
+	return polyhttp.Seeded(out, OpenOrder{ID: out.ID})(trimmed)
 }
 
 // GetOpenOrders returns open orders for the current page only.
@@ -646,6 +677,9 @@ func (c *Client) GetWalletOpenOrders(ctx context.Context, params *WalletOpenOrde
 	}
 	q := url.Values{}
 	if params != nil {
+		if params.SessionKeys != nil && len(params.SessionKeys) == 0 {
+			return errors.New("polymarket: session_keys cannot be empty")
+		}
 		if len(params.SessionKeys) > MaxWalletOpenOrderSessionKeys {
 			return fmt.Errorf("polymarket: session_keys supports at most %d addresses, got %d", MaxWalletOpenOrderSessionKeys, len(params.SessionKeys))
 		}
@@ -654,6 +688,11 @@ func (c *Client) GetWalletOpenOrders(ctx context.Context, params *WalletOpenOrde
 		}
 		if params.AssetID != "" {
 			q.Set("asset_id", params.AssetID)
+		}
+		for _, address := range params.SessionKeys {
+			if !strings.HasPrefix(address, "0x") || !common.IsHexAddress(address) {
+				return errors.New("polymarket: session_keys must contain EVM addresses")
+			}
 		}
 		if len(params.SessionKeys) > 0 {
 			q.Set("session_keys", strings.Join(params.SessionKeys, ","))
@@ -666,7 +705,7 @@ func (c *Client) GetWalletOpenOrders(ctx context.Context, params *WalletOpenOrde
 	if c.auth.Credentials == nil && c.readonlyAPIKey != "" {
 		authLevel = authLevelReadonly
 	}
-	return c.do(ctx, http.MethodGet, "/data/wallet-open-orders", q, nil, authLevel, out)
+	return c.do(ctx, http.MethodGet, "/data/wallet-open-orders", q, nil, authLevel, polyhttp.Fresh(out))
 }
 
 const (
@@ -739,7 +778,18 @@ func (c *Client) PostOrder(ctx context.Context, req *PostOrderRequest, out *Post
 	if out == nil {
 		return ErrNilOutput
 	}
-	return c.do(ctx, http.MethodPost, "/order", nil, req, 2, out)
+	if err := req.validate(); err != nil {
+		return err
+	}
+	var response *PostOrderResponse
+	if err := c.do(ctx, http.MethodPost, "/order", nil, req, 2, &response); err != nil {
+		return err
+	}
+	if response == nil {
+		return errors.New("polymarket: empty order response")
+	}
+	*out = *response
+	return nil
 }
 
 // PostOrders submits multiple orders in a single batch request (1 to 15 orders).
@@ -752,8 +802,19 @@ func (c *Client) PostOrders(ctx context.Context, reqs []PostOrderRequest) ([]Pos
 	if len(reqs) > MaxBatchOrders {
 		return nil, fmt.Errorf("polymarket: POST /orders supports at most %d orders, got %d", MaxBatchOrders, len(reqs))
 	}
+	for i := range reqs {
+		if err := reqs[i].validate(); err != nil {
+			return nil, fmt.Errorf("order %d: %w", i, err)
+		}
+	}
 	var out []PostOrderResponse
-	return out, c.do(ctx, http.MethodPost, "/orders", nil, reqs, 2, &out)
+	if err := c.do(ctx, http.MethodPost, "/orders", nil, reqs, 2, &out); err != nil {
+		return nil, err
+	}
+	if len(out) != len(reqs) {
+		return out, fmt.Errorf("polymarket: got %d results for %d orders", len(out), len(reqs))
+	}
+	return out, nil
 }
 
 // CancelOrder cancels a single order by its ID.
@@ -764,7 +825,7 @@ func (c *Client) CancelOrder(ctx context.Context, orderID string, out *CancelOrd
 	}
 	return c.do(ctx, http.MethodDelete, "/order", nil, struct {
 		OrderID string `json:"orderID"`
-	}{OrderID: orderID}, 2, out)
+	}{OrderID: orderID}, 2, polyhttp.Fresh(out))
 }
 
 // CancelOrders cancels multiple orders by their IDs (1 to 1000 orders).
@@ -779,7 +840,7 @@ func (c *Client) CancelOrders(ctx context.Context, orderIDs []string, out *Cance
 	if len(orderIDs) > MaxBatchCancelOrders {
 		return fmt.Errorf("polymarket: DELETE /orders supports at most %d order IDs, got %d", MaxBatchCancelOrders, len(orderIDs))
 	}
-	return c.do(ctx, http.MethodDelete, "/orders", nil, orderIDs, 2, out)
+	return c.do(ctx, http.MethodDelete, "/orders", nil, orderIDs, 2, polyhttp.Fresh(out))
 }
 
 // CancelAll cancels all open orders for the authenticated user.
@@ -788,7 +849,7 @@ func (c *Client) CancelAll(ctx context.Context, out *CancelOrdersResponse) error
 	if out == nil {
 		return ErrNilOutput
 	}
-	return c.do(ctx, http.MethodDelete, "/cancel-all", nil, nil, 2, out)
+	return c.do(ctx, http.MethodDelete, "/cancel-all", nil, nil, 2, polyhttp.Fresh(out))
 }
 
 // CancelWalletOrders cancels orders on the caller's Deposit Wallet across all API keys,
@@ -802,6 +863,12 @@ func (c *Client) CancelWalletOrders(ctx context.Context, req *CancelWalletOrders
 	if out == nil {
 		return ErrNilOutput
 	}
+	if c.sessionSigner {
+		return errors.New("polymarket: wallet-wide cancellation requires the deposit wallet owner")
+	}
+	if req.OrderIDs != nil && len(req.OrderIDs) == 0 {
+		return errors.New("polymarket: order_ids cannot be empty")
+	}
 	hasIDs := len(req.OrderIDs) > 0
 	if hasIDs == req.All {
 		return errors.New("polymarket: cancel-wallet-orders requires setting exactly one of order_ids or all=true")
@@ -809,7 +876,12 @@ func (c *Client) CancelWalletOrders(ctx context.Context, req *CancelWalletOrders
 	if len(req.OrderIDs) > MaxWalletCancelOrders {
 		return fmt.Errorf("polymarket: DELETE /cancel-wallet-orders supports at most %d order IDs, got %d", MaxWalletCancelOrders, len(req.OrderIDs))
 	}
-	return c.do(ctx, http.MethodDelete, "/cancel-wallet-orders", nil, req, 2, out)
+	for _, id := range req.OrderIDs {
+		if !strings.HasPrefix(id, "0x") || ValidateBytes32Hex("order_id", id) != nil {
+			return errors.New("polymarket: wallet order_ids must be 0x-prefixed 32-byte hashes")
+		}
+	}
+	return c.do(ctx, http.MethodDelete, "/cancel-wallet-orders", nil, req, 2, polyhttp.Fresh(out))
 }
 
 // CancelMarketOrders cancels all open orders for a specific market or side.
@@ -818,10 +890,13 @@ func (c *Client) CancelMarketOrders(ctx context.Context, params *OrderMarketCanc
 	if out == nil {
 		return ErrNilOutput
 	}
-	if params == nil {
-		params = &OrderMarketCancelParams{}
+	if params == nil || (strings.TrimSpace(params.Market) == "" && strings.TrimSpace(params.AssetID) == "") {
+		return errors.New("polymarket: market or asset_id is required")
 	}
-	return c.do(ctx, http.MethodDelete, "/cancel-market-orders", nil, params, 2, out)
+	if params.Market != strings.TrimSpace(params.Market) || params.AssetID != strings.TrimSpace(params.AssetID) {
+		return errors.New("polymarket: invalid whitespace in cancellation filter")
+	}
+	return c.do(ctx, http.MethodDelete, "/cancel-market-orders", nil, params, 2, polyhttp.Fresh(out))
 }
 
 // GetNotifications fetches unread notifications for the authenticated user.
@@ -835,16 +910,39 @@ func (c *Client) GetNotifications(ctx context.Context, signatureType SignatureTy
 // DropNotifications marks notifications as read by their IDs (comma-separated).
 // Requires L2 auth.
 func (c *Client) DropNotifications(ctx context.Context, params *DropNotificationParams) error {
-	q := url.Values{}
-	if params != nil {
-		if len(params.IDs) > 0 {
-			q.Set("ids", strings.Join(params.IDs, ","))
-		}
-		if params.SignatureType != nil {
-			q.Set("signature_type", strconv.Itoa(int(*params.SignatureType)))
+	if params == nil || len(params.IDs) == 0 {
+		return errors.New("polymarket: notification ids are required")
+	}
+	for _, id := range params.IDs {
+		if id == "" || id != strings.TrimSpace(id) || strings.Contains(id, ",") {
+			return errors.New("polymarket: invalid notification id")
 		}
 	}
+	q := url.Values{"ids": {strings.Join(params.IDs, ",")}}
+	if params.SignatureType != nil || c.defaultSignatureType != nil {
+		q.Set("signature_type", strconv.Itoa(int(c.ResolveSignatureType(params.SignatureType))))
+	}
 	return c.do(ctx, http.MethodDelete, "/notifications", q, nil, 2, nil)
+}
+
+func (params *BalanceAllowanceParams) validate() error {
+	if params.SignatureType < SignatureTypeEOA || params.SignatureType > SignatureTypePoly1271 {
+		return errors.New("polymarket: invalid balance signature_type")
+	}
+	if params.AssetType == "" {
+		return fmt.Errorf("polymarket: asset_type is required")
+	}
+	switch params.AssetType {
+	case AssetCollateral:
+	case AssetConditional, AssetConditionalV2:
+		if strings.TrimSpace(params.TokenID) == "" {
+			return fmt.Errorf("polymarket: token_id is required for %s", params.AssetType)
+		}
+	default:
+		return fmt.Errorf("polymarket: unsupported asset_type %q", params.AssetType)
+	}
+
+	return nil
 }
 
 // GetBalanceAllowance checks the user's token balance and allowance for trading.
@@ -856,7 +954,10 @@ func (c *Client) GetBalanceAllowance(ctx context.Context, params *BalanceAllowan
 	if out == nil {
 		return ErrNilOutput
 	}
-	return c.do(ctx, http.MethodGet, "/balance-allowance", params.toQuery(), nil, 2, out)
+	if err := params.validate(); err != nil {
+		return err
+	}
+	return c.do(ctx, http.MethodGet, "/balance-allowance", params.toQuery(), nil, 2, polyhttp.Fresh(out))
 }
 
 // UpdateBalanceAllowance refreshes the CLOB balance and allowance cache from Polygon
@@ -870,20 +971,10 @@ func (c *Client) UpdateBalanceAllowance(ctx context.Context, params *BalanceAllo
 	if out == nil {
 		return ErrNilOutput
 	}
-	if params.AssetType == "" {
-		return fmt.Errorf("polymarket: asset_type is required")
+	if err := params.validate(); err != nil {
+		return err
 	}
-	switch params.AssetType {
-	case AssetCollateral:
-	case AssetConditional, AssetConditionalV2:
-		if strings.TrimSpace(params.TokenID) == "" {
-			return fmt.Errorf("polymarket: token_id is required for %s balance allowance update", params.AssetType)
-		}
-	default:
-		return fmt.Errorf("polymarket: unsupported asset_type %q", params.AssetType)
-	}
-
-	return c.do(ctx, http.MethodGet, "/balance-allowance/update", params.toQuery(), nil, 2, out)
+	return c.do(ctx, http.MethodGet, "/balance-allowance/update", params.toQuery(), nil, 2, polyhttp.Fresh(out))
 }
 
 // IsOrderScoring checks whether a specific order is currently being scored by the matching engine.
@@ -892,7 +983,7 @@ func (c *Client) IsOrderScoring(ctx context.Context, orderID string, out *OrderS
 	if out == nil {
 		return ErrNilOutput
 	}
-	return c.do(ctx, http.MethodGet, "/order-scoring", url.Values{"order_id": []string{orderID}}, nil, 2, out)
+	return c.do(ctx, http.MethodGet, "/order-scoring", url.Values{"order_id": []string{orderID}}, nil, 2, polyhttp.Fresh(out))
 }
 
 // AreOrdersScoring checks scoring status for multiple orders in a batch POST request.
@@ -929,7 +1020,7 @@ func (c *Client) SendHeartbeat(ctx context.Context, heartbeatID string, out *Hea
 	if out == nil {
 		return ErrNilOutput
 	}
-	return c.do(ctx, http.MethodPost, "/v1/heartbeats", nil, &HeartbeatRequest{HeartbeatID: heartbeatID}, 2, out)
+	return c.do(ctx, http.MethodPost, "/v1/heartbeats", nil, &HeartbeatRequest{HeartbeatID: heartbeatID}, 2, polyhttp.Fresh(out))
 }
 
 // GetEarningsForUserForDay returns the user's reward earnings for a specific date.
@@ -948,7 +1039,7 @@ func (c *Client) GetEarningsForUserForDayWithParams(ctx context.Context, params 
 	if out == nil {
 		return ErrNilOutput
 	}
-	return c.do(ctx, http.MethodGet, "/rewards/user", params.toQuery(), nil, 2, out)
+	return c.do(ctx, http.MethodGet, "/rewards/user", params.toQuery(), nil, 2, polyhttp.Fresh(out))
 }
 
 // GetTotalEarningsForUserForDay returns the user's total reward earnings for a specific date.
@@ -968,6 +1059,7 @@ func (c *Client) GetTotalEarningsForUserForDay(ctx context.Context, date string,
 	}, &rows); err != nil {
 		return err
 	}
+	*out = UserEarning{}
 	if len(rows) == 0 {
 		return nil
 	}
@@ -991,7 +1083,9 @@ func (c *Client) GetTotalEarningsForUserForDayWithParams(ctx context.Context, pa
 	if out == nil {
 		return ErrNilOutput
 	}
-	return c.do(ctx, http.MethodGet, "/rewards/user/total", params.toQuery(), nil, 2, out)
+	q := params.toQuery()
+	q.Del("next_cursor")
+	return c.do(ctx, http.MethodGet, "/rewards/user/total", q, nil, 2, polyhttp.Fresh(out))
 }
 
 // GetRewardPercentages returns the reward percentage multiplier for each market.
@@ -1004,7 +1098,11 @@ func (c *Client) GetRewardPercentages(ctx context.Context, signatureType Signatu
 // Requires L2 auth.
 func (c *Client) GetRewardPercentagesWithParams(ctx context.Context, params *UserRewardsParams) (map[string]Float64, error) {
 	var out map[string]Float64
-	return out, c.do(ctx, http.MethodGet, "/rewards/user/percentages", params.toQuery(), nil, 2, &out)
+	q := params.toQuery()
+	q.Del("date")
+	q.Del("sponsored")
+	q.Del("next_cursor")
+	return out, c.do(ctx, http.MethodGet, "/rewards/user/percentages", q, nil, 2, &out)
 }
 
 // GetUserEarningsAndMarketsConfig returns the user's earnings combined with market reward configuration.
@@ -1020,7 +1118,7 @@ func (c *Client) GetUserEarningsAndMarketsConfig(ctx context.Context, params *Ea
 		effectiveSigType = params.SignatureType
 	}
 	q.Set("signature_type", strconv.Itoa(int(effectiveSigType)))
-	return c.do(ctx, http.MethodGet, "/rewards/user/markets", q, nil, 2, out)
+	return c.do(ctx, http.MethodGet, "/rewards/user/markets", q, nil, 2, polyhttp.Fresh(out))
 }
 
 // GetCurrentRewards retrieves active reward campaigns for markets, paginated.
@@ -1029,7 +1127,7 @@ func (c *Client) GetCurrentRewards(ctx context.Context, cursor string, out *Page
 	if out == nil {
 		return ErrNilOutput
 	}
-	return c.getPage(ctx, "/rewards/markets/current", cursor, out)
+	return c.getPage(ctx, "/rewards/markets/current", cursor, polyhttp.Fresh(out))
 }
 
 // GetCurrentRewardsWithParams retrieves active reward campaigns for markets, paginated.
@@ -1038,7 +1136,7 @@ func (c *Client) GetCurrentRewardsWithParams(ctx context.Context, params *Curren
 	if out == nil {
 		return ErrNilOutput
 	}
-	return c.do(ctx, http.MethodGet, "/rewards/markets/current", params.toQuery(), nil, 0, out)
+	return c.do(ctx, http.MethodGet, "/rewards/markets/current", params.toQuery(), nil, 0, polyhttp.Fresh(out))
 }
 
 // GetRewardsMarketsMulti retrieves multiple reward markets with market stats, paginated.
@@ -1047,7 +1145,13 @@ func (c *Client) GetRewardsMarketsMulti(ctx context.Context, params *RewardsMark
 	if out == nil {
 		return ErrNilOutput
 	}
-	return c.do(ctx, http.MethodGet, "/rewards/markets/multi", params.toQuery(), nil, 0, out)
+	if params != nil && params.MarketID != "" {
+		id, err := strconv.ParseUint(params.MarketID, 10, 64)
+		if err != nil || id == 0 {
+			return errors.New("polymarket: market_id must be a positive integer")
+		}
+	}
+	return c.do(ctx, http.MethodGet, "/rewards/markets/multi", params.toQuery(), nil, 0, polyhttp.Fresh(out))
 }
 
 // GetRewardsForMarket retrieves reward information for a specific market by condition ID.
@@ -1062,7 +1166,7 @@ func (c *Client) GetRewardsForMarketWithParams(ctx context.Context, conditionID 
 	if out == nil {
 		return ErrNilOutput
 	}
-	return c.do(ctx, http.MethodGet, "/rewards/markets/"+url.PathEscape(conditionID), params.toQuery(), nil, 0, out)
+	return c.do(ctx, http.MethodGet, "/rewards/markets/"+url.PathEscape(conditionID), params.toQuery(), nil, 0, polyhttp.Fresh(out))
 }
 
 // CreateBuilderAPIKey generates an API key for builder/developer applications.
@@ -1071,7 +1175,7 @@ func (c *Client) CreateBuilderAPIKey(ctx context.Context, out *Credentials) erro
 	if out == nil {
 		return ErrNilOutput
 	}
-	return c.do(ctx, http.MethodPost, "/auth/builder-api-key", nil, nil, 2, out)
+	return c.do(ctx, http.MethodPost, "/auth/builder-api-key", nil, nil, 2, polyhttp.Fresh(out))
 }
 
 // GetBuilderAPIKeys lists all active builder API keys.
@@ -1097,7 +1201,7 @@ func (c *Client) GetBuilderFees(ctx context.Context, builderCode string, out *Bu
 	if out == nil {
 		return ErrNilOutput
 	}
-	return c.do(ctx, http.MethodGet, "/fees/builder-fees/"+url.PathEscape(code), nil, nil, 0, out)
+	return c.do(ctx, http.MethodGet, "/fees/builder-fees/"+url.PathEscape(code), nil, nil, 0, polyhttp.Fresh(out))
 }
 
 // GetBuilderTrades retrieves trade history for a builder's attribution code, paginated.
@@ -1113,7 +1217,12 @@ func (c *Client) GetBuilderTrades(ctx context.Context, params *BuilderTradeParam
 	if code == "" || strings.EqualFold(code, ZeroBytes32) {
 		return errors.New("polymarket: builder_code is required and cannot be zero")
 	}
-	return c.do(ctx, http.MethodGet, "/builder/trades", params.toQuery(), nil, 0, out)
+	if err := ValidateBytes32Hex("builder_code", code); err != nil {
+		return err
+	}
+	q := params.toQuery()
+	q.Set("builder_code", code)
+	return c.do(ctx, http.MethodGet, "/builder/trades", q, nil, 0, polyhttp.Fresh(out))
 }
 
 // CreateReadonlyAPIKey generates a read-only API key for market data access.
@@ -1122,7 +1231,7 @@ func (c *Client) CreateReadonlyAPIKey(ctx context.Context, out *ReadonlyAPIKey) 
 	if out == nil {
 		return ErrNilOutput
 	}
-	return c.do(ctx, http.MethodPost, "/auth/readonly-api-key", nil, nil, 2, out)
+	return c.do(ctx, http.MethodPost, "/auth/readonly-api-key", nil, nil, 2, polyhttp.Fresh(out))
 }
 
 // GetReadonlyAPIKeys lists all active read-only API key strings.
@@ -1169,7 +1278,7 @@ func (c *Client) GetMarketTradesEvents(ctx context.Context, conditionID string, 
 	if out == nil {
 		return ErrNilOutput
 	}
-	return c.do(ctx, http.MethodGet, "/markets/live-activity/"+url.PathEscape(conditionID), nil, nil, 0, out)
+	return c.do(ctx, http.MethodGet, "/markets/live-activity/"+url.PathEscape(conditionID), nil, nil, 0, polyhttp.Fresh(out))
 }
 
 // GetMarketsLiveActivity retrieves live activity metadata for multiple markets

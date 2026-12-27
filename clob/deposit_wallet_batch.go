@@ -102,7 +102,7 @@ func (c *Client) DepositWalletBatchRelayerRequest(
 	if err != nil {
 		return fmt.Errorf("polymarket: sign deposit wallet batch: %w", err)
 	}
-	if args.SessionSigner {
+	if args.SessionSigner || c.sessionSigner {
 		rawSig, err := hexutil.Decode(signature)
 		if err != nil {
 			return fmt.Errorf("polymarket: decode deposit wallet batch signature: %w", err)

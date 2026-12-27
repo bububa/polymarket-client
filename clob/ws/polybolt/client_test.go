@@ -504,3 +504,21 @@ func TestPolyBoltRetryAfterOn429AndAuthExpiredStopsReconnect(t *testing.T) {
 		}
 	})
 }
+
+func TestEsportsGameAndPlayFields(t *testing.T) {
+	env := Envelope{Payload: json.RawMessage(`{"games":[{"number":1,"clock":{"seconds":30},"teams":[{"team_id":"A","players":[{"name":"P","kills":0,"buffs":[{"kind":"shield"}]}]}],"rounds":[{"number":2}]}],"recent_plays":[{"game":1,"occurred_at_ms":123,"player_name":"P"}]}`)}
+	var doc EsportsSeriesDoc
+	if err := env.DecodeEsportsSeries(&doc); err != nil {
+		t.Fatal(err)
+	}
+	game := doc.Games[0]
+	player := game.Teams[0].Players[0]
+	if game.Clock.Seconds != 30 || game.Rounds[0].Number != 2 || player.Kills == nil || *player.Kills != 0 || player.Buffs[0].Kind != "shield" || *doc.RecentPlays[0].OccurredAtMs != 123 {
+		t.Fatalf("%+v", doc)
+	}
+	for _, ack := range []Ack{{Code: "chainlink_not_entitled"}, {Status: 4012}, {Code: ErrorCodeBadFilter}} {
+		if !isPermanentPerItemErrorAck(ack) {
+			t.Fatal(ack)
+		}
+	}
+}

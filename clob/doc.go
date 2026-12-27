@@ -117,7 +117,7 @@
 //
 //	client.GetEarningsForUserForDay(ctx, date, sigType, "", &earnings)
 //	client.GetCurrentRewards(ctx, "", &rewards)
-//	client.GetCurrentRebates(ctx, &clob.RebateParams{Date: date})
+//	client.GetCurrentRebates(ctx, &clob.RebateParams{Date: date, MakerAddress: maker})
 //
 // See README.md for the full endpoint reference.
 package clob

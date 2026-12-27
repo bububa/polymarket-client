@@ -79,7 +79,7 @@ func (c *Client) GetMarket(ctx context.Context, out *Market, opts ...MarketGetOp
 		q = filterValues(&opts[0])
 	}
 	if out.ID > 0 {
-		return c.http.GetJSON(ctx, "/markets/"+strconv.Itoa(int(out.ID)), q, polyhttp.AuthNone, out)
+		return c.http.GetJSON(ctx, "/markets/"+strconv.Itoa(int(out.ID)), q, polyhttp.AuthNone, polyhttp.Seeded(out, Market{ID: out.ID}))
 	}
 	if strings.TrimSpace(out.Slug) != "" {
 		return c.GetMarketBySlug(ctx, out, opts...)
@@ -100,14 +100,22 @@ func (c *Client) GetMarketBySlug(ctx context.Context, out *Market, opts ...Marke
 	if len(opts) > 0 {
 		q = filterValues(&opts[0])
 	}
-	return c.http.GetJSON(ctx, "/markets/slug/"+url.PathEscape(slug), q, polyhttp.AuthNone, out)
+	return c.http.GetJSON(ctx, "/markets/slug/"+url.PathEscape(slug), q, polyhttp.AuthNone, polyhttp.Seeded(out, Market{Slug: out.Slug}))
 }
 
 // GetMarkets returns markets matching params.
+//
+// Deprecated: Polymarket plans to retire offset pagination. Use ListMarketsKeyset.
 func (c *Client) GetMarkets(ctx context.Context, params *MarketFilterParams) ([]Market, error) {
 	var q url.Values
 	if params != nil {
+		if err := validateVersions(params.Version); err != nil {
+			return nil, err
+		}
 		q = filterValues(params)
+	}
+	if err := validateMarketQuery(q); err != nil {
+		return nil, err
 	}
 	var out []Market
 	return out, c.http.GetJSON(ctx, "/markets", q, polyhttp.AuthNone, &out)
@@ -120,9 +128,15 @@ func (c *Client) ListMarketsKeyset(ctx context.Context, params *MarketKeysetPara
 	}
 	var q url.Values
 	if params != nil {
+		if err := validateVersions(params.Version); err != nil {
+			return err
+		}
 		q = filterValues(params)
 	}
-	return c.http.GetJSON(ctx, "/markets/keyset", q, polyhttp.AuthNone, out)
+	if err := validateMarketQuery(q); err != nil {
+		return err
+	}
+	return c.http.GetJSON(ctx, "/markets/keyset", q, polyhttp.AuthNone, polyhttp.Fresh(out))
 }
 
 // GetEvent writes an event into out using out.ID, or out.Slug when ID is empty.
@@ -138,7 +152,7 @@ func (c *Client) GetEvent(ctx context.Context, out *Event, opts ...EventGetOptio
 		q = filterValues(&opts[0])
 	}
 	if out.ID > 0 {
-		return c.http.GetJSON(ctx, "/events/"+strconv.Itoa(int(out.ID)), q, polyhttp.AuthNone, out)
+		return c.http.GetJSON(ctx, "/events/"+strconv.Itoa(int(out.ID)), q, polyhttp.AuthNone, polyhttp.Seeded(out, Event{ID: out.ID}))
 	}
 	if strings.TrimSpace(out.Slug) != "" {
 		return c.GetEventBySlug(ctx, out, opts...)
@@ -159,13 +173,18 @@ func (c *Client) GetEventBySlug(ctx context.Context, out *Event, opts ...EventGe
 	if len(opts) > 0 {
 		q = filterValues(&opts[0])
 	}
-	return c.http.GetJSON(ctx, "/events/slug/"+url.PathEscape(slug), q, polyhttp.AuthNone, out)
+	return c.http.GetJSON(ctx, "/events/slug/"+url.PathEscape(slug), q, polyhttp.AuthNone, polyhttp.Seeded(out, Event{Slug: out.Slug}))
 }
 
 // GetEvents returns events matching params.
+//
+// Deprecated: Polymarket plans to retire offset pagination. Use ListEventsKeyset.
 func (c *Client) GetEvents(ctx context.Context, params *EventFilterParams) ([]Event, error) {
 	var q url.Values
 	if params != nil {
+		if err := validateVersions(params.Version); err != nil {
+			return nil, err
+		}
 		q = filterValues(params)
 	}
 	var out []Event
@@ -179,9 +198,12 @@ func (c *Client) ListEventsKeyset(ctx context.Context, params *EventKeysetParams
 	}
 	var q url.Values
 	if params != nil {
+		if err := validateVersions(params.Version); err != nil {
+			return err
+		}
 		q = filterValues(params)
 	}
-	return c.http.GetJSON(ctx, "/events/keyset", q, polyhttp.AuthNone, out)
+	return c.http.GetJSON(ctx, "/events/keyset", q, polyhttp.AuthNone, polyhttp.Fresh(out))
 }
 
 // GetMarketTags returns tags attached to a market via GET /markets/{id}/tags.
@@ -214,7 +236,7 @@ func (c *Client) GetTakerTiers(ctx context.Context, addresses []string, out *Tak
 	if out == nil {
 		return ErrNilOutput
 	}
-	return c.http.PostJSON(ctx, "/tiers", tierAddressesRequest{Addresses: addresses}, polyhttp.AuthNone, out)
+	return c.http.PostJSON(ctx, "/tiers", tierAddressesRequest{Addresses: addresses}, polyhttp.AuthNone, polyhttp.Fresh(out))
 }
 
 // GetMakerTiers returns maker rebate tiers, rebate bps, and 30-day weighted volume for up to 100 addresses
@@ -229,7 +251,7 @@ func (c *Client) GetMakerTiers(ctx context.Context, addresses []string, out *Mak
 	if out == nil {
 		return ErrNilOutput
 	}
-	return c.http.PostJSON(ctx, "/v1/maker-tier/tiers", tierAddressesRequest{Addresses: addresses}, polyhttp.AuthNone, out)
+	return c.http.PostJSON(ctx, "/v1/maker-tier/tiers", tierAddressesRequest{Addresses: addresses}, polyhttp.AuthNone, polyhttp.Fresh(out))
 }
 
 // Search writes market, event, tag, and public-profile matches into out via GET /public-search.
@@ -243,7 +265,7 @@ func (c *Client) Search(ctx context.Context, params *SearchParams, out *SearchRe
 	if strings.TrimSpace(params.Q) == "" {
 		return errors.New("gamma: search query q is required")
 	}
-	return c.http.GetJSON(ctx, "/public-search", filterValues(params), polyhttp.AuthNone, out)
+	return c.http.GetJSON(ctx, "/public-search", filterValues(params), polyhttp.AuthNone, polyhttp.Fresh(out))
 }
 
 // PublicSearch writes market, event, tag, and public-profile matches into out via GET /public-search.
@@ -273,7 +295,7 @@ func (c *Client) GetSeries(ctx context.Context, out *Series, opts ...SeriesGetOp
 	if len(opts) > 0 {
 		q = filterValues(&opts[0])
 	}
-	return c.http.GetJSON(ctx, "/series/"+strconv.Itoa(int(out.ID)), q, polyhttp.AuthNone, out)
+	return c.http.GetJSON(ctx, "/series/"+strconv.Itoa(int(out.ID)), q, polyhttp.AuthNone, polyhttp.Seeded(out, Series{ID: out.ID}))
 }
 
 // GetTags returns tags matching optional TagFilterParams.
@@ -308,7 +330,7 @@ func (c *Client) GetTag(ctx context.Context, out *Tag, opts ...TagGetOptions) er
 		q = filterValues(&opts[0])
 	}
 	if out.ID > 0 {
-		return c.http.GetJSON(ctx, "/tags/"+strconv.Itoa(int(out.ID)), q, polyhttp.AuthNone, out)
+		return c.http.GetJSON(ctx, "/tags/"+strconv.Itoa(int(out.ID)), q, polyhttp.AuthNone, polyhttp.Seeded(out, Tag{ID: out.ID}))
 	}
 	if strings.TrimSpace(out.Slug) != "" {
 		return c.GetTagBySlug(ctx, out, opts...)
@@ -329,7 +351,7 @@ func (c *Client) GetTagBySlug(ctx context.Context, out *Tag, opts ...TagGetOptio
 	if len(opts) > 0 {
 		q = filterValues(&opts[0])
 	}
-	return c.http.GetJSON(ctx, "/tags/slug/"+url.PathEscape(slug), q, polyhttp.AuthNone, out)
+	return c.http.GetJSON(ctx, "/tags/slug/"+url.PathEscape(slug), q, polyhttp.AuthNone, polyhttp.Seeded(out, Tag{Slug: out.Slug}))
 }
 
 // GetRelatedTagRelationships returns ranked related-tag relationships for a tag ID.
@@ -397,7 +419,7 @@ func (c *Client) GetValidSportsMarketTypes(ctx context.Context, out *SportsMarke
 	if out == nil {
 		return ErrNilOutput
 	}
-	return c.http.GetJSON(ctx, "/sports/market-types", nil, polyhttp.AuthNone, out)
+	return c.http.GetJSON(ctx, "/sports/market-types", nil, polyhttp.AuthNone, polyhttp.Fresh(out))
 }
 
 // GetTeams returns sports teams matching optional TeamFilterParams.
@@ -429,7 +451,7 @@ func (c *Client) ListCommentsKeyset(ctx context.Context, params *CommentKeysetPa
 	if params != nil {
 		q = filterValues(params)
 	}
-	return c.http.GetJSON(ctx, "/comments/keyset", q, polyhttp.AuthNone, out)
+	return c.http.GetJSON(ctx, "/comments/keyset", q, polyhttp.AuthNone, polyhttp.Fresh(out))
 }
 
 // GetComment returns comments for a comment ID.
@@ -471,7 +493,7 @@ func (c *Client) GetPublicProfile(ctx context.Context, out *PublicProfile) error
 		return ErrMissingIdentifier
 	}
 	q := url.Values{"address": []string{addr}}
-	return c.http.GetJSON(ctx, "/public-profile", q, polyhttp.AuthNone, out)
+	return c.http.GetJSON(ctx, "/public-profile", q, polyhttp.AuthNone, polyhttp.Seeded(out, PublicProfile{Address: addr}))
 }
 
 func filterValues(params interface{ appendQuery(url.Values) }) url.Values {
@@ -522,4 +544,59 @@ func setFloat(q url.Values, key string, val *float64) {
 	if val != nil {
 		q.Set(key, strconv.FormatFloat(*val, 'f', -1, 64))
 	}
+}
+
+// ListMarketNotifications fetches public announcements via GET /market-notifications.
+func (c *Client) ListMarketNotifications(ctx context.Context, params *MarketNotificationParams, out *MarketNotificationsPage) error {
+	if out == nil {
+		return ErrNilOutput
+	}
+	q := url.Values{}
+	if params != nil {
+		if params.Limit < 0 || params.Limit > 100 {
+			return errors.New("gamma: market notification limit must be 1–100 or omitted")
+		}
+		setInt(q, "limit", params.Limit)
+		setString(q, "after_cursor", params.AfterCursor)
+	}
+	return c.http.GetJSON(ctx, "/market-notifications", q, polyhttp.AuthNone, polyhttp.Fresh(out))
+}
+
+func validateVersions(versions []string) error {
+	if versions != nil && len(versions) == 0 {
+		return errors.New("gamma: explicit version list must not be empty")
+	}
+	if len(versions) > 2 {
+		return errors.New("gamma: at most two versions allowed")
+	}
+	for _, v := range versions {
+		if v != "v1" && v != "v2" {
+			return errors.New("gamma: version must be v1 or v2")
+		}
+	}
+	return nil
+}
+
+func validateMarketQuery(q url.Values) error {
+	switch q.Get("resolution_status") {
+	case "", "inactive", "active", "resolved":
+	default:
+		return errors.New("gamma: invalid resolution_status")
+	}
+	identified := false
+	for _, key := range []string{"id", "slug", "clob_token_ids", "position_ids", "condition_ids", "request_ids", "onchain_event_ids", "question_ids"} {
+		if len(q[key]) > 100 {
+			return fmt.Errorf("gamma: at most 100 %s values allowed", key)
+		}
+		for _, id := range q[key] {
+			if strings.TrimSpace(id) == "" {
+				return fmt.Errorf("gamma: blank %s", key)
+			}
+			identified = true
+		}
+	}
+	if q.Get("closed") == "any" && !identified {
+		return errors.New("gamma: closed=any requires a market identifier")
+	}
+	return nil
 }

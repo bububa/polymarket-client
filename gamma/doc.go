@@ -15,8 +15,12 @@
 //	client.Search(ctx, &gamma.SearchParams{Q: "election"}, &results)
 //
 //	// Get events and markets
-//	events, _ := client.GetEvents(ctx, &gamma.EventFilterParams{Active: truePtr})
-//	markets, _ := client.GetMarkets(ctx, &gamma.MarketFilterParams{Slug: "..."})
+//	var events gamma.EventKeysetPage
+//	client.ListEventsKeyset(ctx, &gamma.EventKeysetParams{Limit: 50}, &events)
+//	var markets gamma.MarketKeysetPage
+//	client.ListMarketsKeyset(ctx, &gamma.MarketKeysetParams{Slugs: []string{"..."}}, &markets)
+//	var news gamma.MarketNotificationsPage
+//	client.ListMarketNotifications(ctx, nil, &news)
 //
 //	// Tags and related content
 //	tags, _ := client.GetTags(ctx)

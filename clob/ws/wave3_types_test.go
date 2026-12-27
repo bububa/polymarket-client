@@ -30,7 +30,7 @@ func TestWave3WebSocketEventFieldsAndBatchDecode(t *testing.T) {
 	}
 
 	// 2. NewMarketEvent fee fields
-	rawNew := `{"event_type":"new_market","id":"m1","market":"0xm1","assets_ids":["1","2"],"taker_base_fee":"100","fees_enabled":true,"fee_schedule":{"rate":0.01}}`
+	rawNew := `{"event_type":"new_market","id":"m1","market":"0xm1","assets_ids":["1","2"],"fees_enabled":true,"fee_schedule":{"rate":0.01}}`
 	ev2, err := DecodeEvent([]byte(rawNew))
 	if err != nil {
 		t.Fatalf("DecodeEvent(new_market): %v", err)
@@ -39,7 +39,7 @@ func TestWave3WebSocketEventFieldsAndBatchDecode(t *testing.T) {
 	if !ok {
 		t.Fatalf("expected *NewMarketEvent, got %T", ev2)
 	}
-	if nm.TakerBaseFee != 100 || nm.FeesEnabled == nil || !*nm.FeesEnabled || len(nm.FeeSchedule) == 0 {
+	if nm.FeesEnabled == nil || !*nm.FeesEnabled || len(nm.FeeSchedule) == 0 {
 		t.Fatalf("unexpected new_market fee fields: %+v", nm)
 	}
 
@@ -459,8 +459,8 @@ func TestWave6BookSequenceAndTradeMatchTimeMicro(t *testing.T) {
 	}
 	book := ev.(*BookEvent)
 	seq, ok := book.Sequence()
-	if !ok || seq.Epoch != "369c632d-0c9e-45a4-b01c-75126912b0cd" || seq.Value != 7 || book.Hash != "" {
-		t.Fatalf("unexpected book sequence: seq=%+v ok=%v hash=%q", seq, ok, book.Hash)
+	if !ok || seq.Epoch != "369c632d-0c9e-45a4-b01c-75126912b0cd" || seq.Value != 7 {
+		t.Fatalf("unexpected book sequence: seq=%+v ok=%v", seq, ok)
 	}
 
 	// 2. PriceChangeBatchEvent with quoted string seq and malformed seq resilience

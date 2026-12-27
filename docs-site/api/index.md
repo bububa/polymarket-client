@@ -72,9 +72,10 @@ All 22 official `/v2/*` endpoints returning `{data, pagination}` (`Page[T]`) or 
 | Method | Description |
 |---|---|
 | `GetStatus` | Health status (`GET /status`) |
-| `GetMarket` / `GetMarketBySlug` / `GetMarkets` / `ListMarketsKeyset` | Markets (incl. Protocol V2 `Version`, `PositionIDs`, `OutcomeAssetIDs()`) |
+| `ListMarketNotifications` | Public market announcements |
+| `GetMarket` / `GetMarketBySlug` / `ListMarketsKeyset` | Markets (incl. Protocol V2 `Version`, `PositionIDs`, `OutcomeAssetIDs()`) |
 | `GetMarketTags` / `ListMarketClarifications` | Market tags & clarifications |
-| `GetEvent` / `GetEventBySlug` / `GetEvents` / `ListEventsKeyset` / `GetEventTags` | Events |
+| `GetEvent` / `GetEventBySlug` / `ListEventsKeyset` / `GetEventTags` | Events |
 | `Search` | Full-text search across markets, events, tags, and profiles |
 | `ListSeries` / `GetSeries` | Series data |
 | `GetTags` / `GetTag` / `GetTagBySlug` / `GetRelatedTags` / `GetRelatedTagRelationships` | Tags |

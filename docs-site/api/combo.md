@@ -32,6 +32,7 @@ Go clients for Polymarket Combinatorial RFQ (multi-leg parlays), Builder Gateway
 | Method | Auth | Description |
 |---|---|---|
 | `CreateRequest` | L2 + Builder | Create a combinatorial RFQ (`POST /v1/builder/rfq/requests`, canonically sorts 2..50 leg position IDs) |
+| `WaitForComboFill` | L2 | Poll an accepted RFQ until terminal. Inspect `Status` for success or failure. Default timeout 30 seconds, default interval 1 second. No second acceptance. |
 | `GetStatus` | L2 | Poll RFQ status (`GET /v1/builder/rfq/requests/{rfqId}`) |
 | `SignTakerOrder` | Local | Sign an Exchange V3 taker acceptance order (supports `SignTakerOrderOptions{SessionSigner: true}` for ERC-6492) |
 | `AcceptQuote` | L2 + Builder | Submit signed taker acceptance (`POST /v1/builder/rfq/requests/{rfqId}/accept`) |
@@ -40,8 +41,28 @@ Go clients for Polymarket Combinatorial RFQ (multi-leg parlays), Builder Gateway
 
 | Method | Auth | Description |
 |---|---|---|
+| `ExecutePlan` | Relayer or Builder | Sign one reviewed plan and submit it once using WALLET, SAFE or PROXY. Supply the chain and wallet from trusted account settings. |
 | `Plan` | Optional | Plan gasless combo collateral return (`POST /v1/collateral-return/plan`, works unauthenticated or with Relayer/Builder auth) |
 | `Submit` | Relayer or Builder | Submit signed combo collateral-return bundle (`POST /v1/collateral-return/submit`) |
 | `PlanDirectional` | Optional | Plan directional collateral return (`POST /v1/positions/plan`, `scope: "directional"`) |
 | `PlanDirectionalSplit` | Optional | Plan directional split (`POST /v1/positions/plan`, `operation: "split"`, `MaxSpend` `0.000001..1000000000` with `<= 6` decimals) |
 | `SubmitDirectional` | Relayer or Builder | Submit signed directional plan bundle (`POST /v1/positions/plan/submit`, `scope: "directional" \| "directional_split"`) |
+
+Review the returned calls and projected amounts before signing. Supply exactly one of `Plan` and `Directional`. The client checks the account, chain, Router destinations and calldata syntax. It signs the calls in their original order. Directional splits require the owner. A timeout after submission may leave the result unknown. Check transaction status before retrying.
+
+```go
+var result relayer.SubmitTransactionResponse
+err := returns.ExecutePlan(ctx, &combo.ExecutePlanArgs{
+    Directional: &reviewedPlan,
+    Wallet:      configuredWallet,
+    ChainID:     clob.PolygonChainID,
+    WalletType:  relayer.NonceTypeWallet,
+    Signer:      owner,
+    Relayer:     relayerClient,
+}, &result)
+if err != nil {
+    return err
+}
+var tx relayer.Transaction
+return relayerClient.WaitTransaction(ctx, result.TransactionID, 0, &tx)
+```

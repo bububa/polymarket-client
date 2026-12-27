@@ -86,7 +86,7 @@ func TestBridgeEndpointsBuilderCodeAndPagination(t *testing.T) {
 		t.Fatalf("status = %+v", status)
 	}
 
-	var done StatusResponse
+	done := status
 	if err := client.GetStatus(context.Background(), "0xempty", &done); err != nil {
 		t.Fatal(err)
 	}

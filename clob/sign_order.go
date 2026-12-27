@@ -88,6 +88,9 @@ func (c *Client) SignOrder(order *SignedOrder, opts ...SignOrderOption) error {
 	if c.auth.Signer == nil {
 		return errors.New("polymarket: signer is required to sign order")
 	}
+	if c.sessionSigner {
+		opts = append(opts, WithSignOrderSessionSigner(true))
+	}
 	return SignOrder(c.auth.Signer, c.auth.ChainID, order, opts...)
 }
 
@@ -194,22 +197,8 @@ func prepareOrderForSigning(signer *polyauth.Signer, order *SignedOrder, config 
 	} else if err := ValidateBytes32Hex("builder", order.Builder); err != nil {
 		return err
 	}
-	if err := validateUint256String("tokenId", order.TokenID, true, false); err != nil {
+	if err := validateOrderFields(order); err != nil {
 		return err
-	}
-	if err := validateUint256String("makerAmount", order.MakerAmount, true, true); err != nil {
-		return err
-	}
-	if err := validateUint256String("takerAmount", order.TakerAmount, true, true); err != nil {
-		return err
-	}
-	if order.Side != Buy && order.Side != Sell {
-		return fmt.Errorf("polymarket: invalid side %q", order.Side)
-	}
-	switch order.SignatureType {
-	case SignatureTypeEOA, SignatureTypeProxy, SignatureTypeGnosisSafe, SignatureTypePoly1271:
-	default:
-		return fmt.Errorf("polymarket: invalid signatureType %d", order.SignatureType)
 	}
 	if order.Salt == 0 {
 		salt := config.salt

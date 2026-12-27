@@ -4,7 +4,7 @@
 
 ## Key Features
 
-- Complete [CLOB v2 & Protocol V2](/api/clob) coverage (Exchange V3 domain `"3"`, session keys, wallet-wide order management, V2 positions & CTF helpers)
+- [CLOB v2 & Protocol V2](/api/clob) (Exchange V3 domain `"3"`, session keys, wallet-wide order management, V2 positions & CTF helpers)
 - Complete [Data API v2](/api/data) coverage (all 22 `/v2/*` endpoints)
 - [WebSocket & PolyBolt](/api/ws) live order book, user events, and reference price / TWAP streams
 - Three-tier authentication (public → L1 wallet → L2 HMAC) + readonly API keys

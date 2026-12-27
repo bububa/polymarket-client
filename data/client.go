@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/bububa/polymarket-client/internal/polyhttp"
 )
@@ -102,8 +103,8 @@ func (c *Client) GetPositions(ctx context.Context, params *PositionParams, out *
 	if params.IncludeArchived != nil && *params.IncludeArchived && params.Status == PositionStatusClosed {
 		return errors.New("data: include_archived=true is not supported for status=CLOSED")
 	}
-	if params.Status == PositionStatusRedeemableLost && user == "" {
-		return errors.New("data: status=REDEEMABLE_LOST requires user")
+	if err := params.validateFilters(user); err != nil {
+		return err
 	}
 	if err := validatePageLimit("positions", params.Limit, 1000); err != nil {
 		return err
@@ -112,7 +113,7 @@ func (c *Client) GetPositions(ctx context.Context, params *PositionParams, out *
 		(params.Status == PositionStatusRedeemableLost || (params.Status == PositionStatusClosed && user != "")) {
 		return fmt.Errorf("data: sort_by=AVG_PRICE is not supported for status=%s", params.Status)
 	}
-	return c.http.GetJSON(ctx, "/v2/positions", params.valuesWith(user, conditions), polyhttp.AuthNone, out)
+	return c.http.GetJSON(ctx, "/v2/positions", params.valuesWith(user, conditions), polyhttp.AuthNone, polyhttp.Fresh(out))
 }
 
 // GetPositionsSnapshot writes a wallet's end-of-day positions snapshot into out
@@ -133,6 +134,11 @@ func (c *Client) GetPositionsSnapshot(ctx context.Context, params *PositionsSnap
 	if date == "" && cursor == "" {
 		return errors.New("data: date (YYYY-MM-DD) is required when cursor is empty")
 	}
+	if date != "" {
+		if _, err := time.Parse(time.DateOnly, date); err != nil || date < "2025-12-31" || date >= time.Now().UTC().Format(time.DateOnly) {
+			return errors.New("data: snapshot date must be a completed UTC day (YYYY-MM-DD) on or after 2025-12-31")
+		}
+	}
 	if err := validatePageLimit("positions snapshot", params.Limit, 1000); err != nil {
 		return err
 	}
@@ -141,7 +147,7 @@ func (c *Client) GetPositionsSnapshot(ctx context.Context, params *PositionsSnap
 	setString(q, "date", date)
 	setInt(q, "limit", params.Limit)
 	setString(q, "cursor", cursor)
-	return c.http.GetJSON(ctx, "/v2/positions/snapshot", q, polyhttp.AuthNone, out)
+	return c.http.GetJSON(ctx, "/v2/positions/snapshot", q, polyhttp.AuthNone, polyhttp.Fresh(out))
 }
 
 // GetValue returns a wallet's total portfolio value via GET /v2/value.
@@ -184,12 +190,15 @@ func (c *Client) GetTrades(ctx context.Context, params *TradeParams, out *Page[T
 		if len(conditions) > 0 && len(params.EventIDs) > 0 {
 			return errors.New("data: trades cannot combine condition and event_id filters")
 		}
+		if err := params.validateFilters(); err != nil {
+			return err
+		}
 		if err := validatePageLimit("trades", params.Limit, 1000); err != nil {
 			return err
 		}
 		q = params.valuesWith(conditions)
 	}
-	return c.http.GetJSON(ctx, "/v2/trades", q, polyhttp.AuthNone, out)
+	return c.http.GetJSON(ctx, "/v2/trades", q, polyhttp.AuthNone, polyhttp.Fresh(out))
 }
 
 // GetActivity writes a cursor-paginated account activity feed into out via GET /v2/activity.
@@ -214,10 +223,13 @@ func (c *Client) GetActivity(ctx context.Context, params *ActivityParams, out *P
 	if len(conditions) > 0 && len(params.EventIDs) > 0 {
 		return errors.New("data: activity cannot combine condition and event_id filters")
 	}
+	if err := params.validateFilters(); err != nil {
+		return err
+	}
 	if err := validatePageLimit("activity", params.Limit, 1000); err != nil {
 		return err
 	}
-	return c.http.GetJSON(ctx, "/v2/activity", params.valuesWith(user, conditions), polyhttp.AuthNone, out)
+	return c.http.GetJSON(ctx, "/v2/activity", params.valuesWith(user, conditions), polyhttp.AuthNone, polyhttp.Fresh(out))
 }
 
 // GetHolders writes top holders grouped by outcome token into out via GET /v2/holders.
@@ -245,7 +257,7 @@ func (c *Client) GetHolders(ctx context.Context, params *HoldersParams, out *Pag
 	} else if err := validatePageLimit("holders", params.Limit, 1000); err != nil {
 		return err
 	}
-	return c.http.GetJSON(ctx, "/v2/holders", params.valuesWith(conditions), polyhttp.AuthNone, out)
+	return c.http.GetJSON(ctx, "/v2/holders", params.valuesWith(conditions), polyhttp.AuthNone, polyhttp.Fresh(out))
 }
 
 // GetOpenInterest returns priced gross open interest per market via GET /v2/oi.
@@ -329,6 +341,9 @@ func (c *Client) GetResolutions(ctx context.Context, params *ResolutionsParams) 
 	if qids > 1 {
 		return nil, errors.New("data: resolutions supports at most 1 question_id")
 	}
+	if questionID != "" && !validHexID(questionID, 64) || len(questionIDs) == 1 && !validHexID(questionIDs[0], 64) {
+		return nil, errors.New("data: question_id must be a 0x-prefixed 32-byte hex value")
+	}
 	selectors := 0
 	if qids > 0 {
 		selectors++
@@ -366,6 +381,15 @@ func (c *Client) GetTokens(ctx context.Context, params *TokensParams) ([]TokenRe
 	hasConditions := len(conditions) > 0
 	if hasTokens == hasConditions {
 		return nil, errors.New("data: tokens requires setting exactly one of token_id or condition")
+	}
+	var err error
+	if hasTokens {
+		tokenIDs, err = normalizeLookupIDs(tokenIDs, true)
+	} else {
+		conditions, err = normalizeLookupIDs(conditions, false)
+	}
+	if err != nil {
+		return nil, err
 	}
 	if len(tokenIDs) > MaxTokenLookupIDs {
 		return nil, fmt.Errorf("data: tokens supports at most %d token_ids, got %d", MaxTokenLookupIDs, len(tokenIDs))
@@ -420,16 +444,35 @@ func (c *Client) GetPricesHistory(ctx context.Context, params *PriceHistoryParam
 	if modes == 0 && strings.TrimSpace(params.Cursor) == "" {
 		return errors.New("data: prices-history requires one of start/end, interval, as_of, or cursor")
 	}
-	if hasAsOf && params.BucketSeconds > 0 {
-		return errors.New("data: prices-history cannot combine as_of with bucket_seconds")
+	if hasAsOf && (params.BucketSeconds != 0 || params.Limit != 0 || strings.TrimSpace(params.Cursor) != "") {
+		return errors.New("data: prices-history cannot combine as_of with bucket_seconds, limit or cursor")
 	}
-	if params.BucketSeconds < 0 || (params.BucketSeconds > 0 && (params.BucketSeconds < 60 || params.BucketSeconds > 86400)) {
-		return fmt.Errorf("data: prices-history bucket_seconds must be between 60 and 86400, got %d", params.BucketSeconds)
+	if hasRange {
+		end := params.End
+		if end == 0 {
+			end = time.Now().Unix()
+		}
+		if end <= params.Start || end-params.Start > 15*86400 {
+			return errors.New("data: prices-history window must be positive and at most 15 days")
+		}
+	}
+	minimum := int64(60)
+	switch params.Interval {
+	case "", "1h", "6h", "1d":
+	case "1w":
+		minimum = 300
+	case "1m", "all", "max":
+		minimum = 600
+	default:
+		return errors.New("data: invalid prices-history interval")
+	}
+	if params.BucketSeconds != 0 && (params.BucketSeconds < minimum || params.BucketSeconds > 86400) {
+		return fmt.Errorf("data: prices-history bucket_seconds must be between %d and 86400", minimum)
 	}
 	if err := validatePageLimit("prices-history", params.Limit, 10000); err != nil {
 		return err
 	}
-	return c.http.GetJSON(ctx, "/v2/prices-history", params.valuesWith(tokenID), polyhttp.AuthNone, out)
+	return c.http.GetJSON(ctx, "/v2/prices-history", params.valuesWith(tokenID), polyhttp.AuthNone, polyhttp.Fresh(out))
 }
 
 // GetUserPnL returns a wallet's cumulative PnL series via GET /v2/user-pnl.
@@ -505,7 +548,7 @@ func (c *Client) GetLeaderboard(ctx context.Context, params *LeaderboardParams, 
 		}
 		q = params.values()
 	}
-	return c.http.GetJSON(ctx, "/v2/leaderboard", q, polyhttp.AuthNone, out)
+	return c.http.GetJSON(ctx, "/v2/leaderboard", q, polyhttp.AuthNone, polyhttp.Fresh(out))
 }
 
 // GetUserLeaderboardRank writes a single user's leaderboard standing into out via GET /v2/leaderboard?user=...
@@ -544,7 +587,7 @@ func (c *Client) GetBiggestWinners(ctx context.Context, params *BiggestWinnersPa
 		}
 		q = params.values()
 	}
-	return c.http.GetJSON(ctx, "/v2/biggest-winners", q, polyhttp.AuthNone, out)
+	return c.http.GetJSON(ctx, "/v2/biggest-winners", q, polyhttp.AuthNone, polyhttp.Fresh(out))
 }
 
 // GetBuilderLeaderboard writes the ranked builder leaderboard into out via GET /v2/builders/leaderboard.
@@ -559,7 +602,7 @@ func (c *Client) GetBuilderLeaderboard(ctx context.Context, params *BuilderLeade
 		}
 		q = params.values()
 	}
-	return c.http.GetJSON(ctx, "/v2/builders/leaderboard", q, polyhttp.AuthNone, out)
+	return c.http.GetJSON(ctx, "/v2/builders/leaderboard", q, polyhttp.AuthNone, polyhttp.Fresh(out))
 }
 
 // GetBuilderVolume returns the per-builder volume time series via GET /v2/builders/volume.

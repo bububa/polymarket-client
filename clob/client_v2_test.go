@@ -52,10 +52,10 @@ func TestCLOBNewEndpointsAndValidations(t *testing.T) {
 			}
 			_, _ = w.Write([]byte(`[{"type":11,"owner":"0xowner","payload":{"tier":"gold"}}]`))
 		case "/data/wallet-open-orders":
-			if r.URL.Query().Get("session_keys") != "0x1,0x2" || r.URL.Query().Get("cursor") != "cur1" {
+			if r.URL.Query().Get("session_keys") != "0x1111111111111111111111111111111111111111,0x2222222222222222222222222222222222222222" || r.URL.Query().Get("cursor") != "cur1" {
 				t.Fatalf("wallet-open-orders query = %s", r.URL.RawQuery)
 			}
-			_, _ = w.Write([]byte(`{"data":[{"id":"0xord","status":"LIVE","signer_address":"0x1","maker_address":"0xdw","market":"0xm","asset_id":"123","side":"BUY","original_size":"10","size_matched":"0","price":"0.5","outcome":"Yes","order_type":"GTC","created_at":1780315200,"expiration":"0"}],"next_cursor":""}`))
+			_, _ = w.Write([]byte(`{"data":[{"id":"0xord","status":"LIVE","signer_address":"0x1111111111111111111111111111111111111111","maker_address":"0xdw","market":"0xm","asset_id":"123","side":"BUY","original_size":"10","size_matched":"0","price":"0.5","outcome":"Yes","order_type":"GTC","created_at":1780315200,"expiration":"0"}],"next_cursor":""}`))
 		case "/cancel-wallet-orders":
 			if r.Method != http.MethodDelete {
 				t.Fatalf("cancel-wallet-orders method = %s", r.Method)
@@ -94,7 +94,7 @@ func TestCLOBNewEndpointsAndValidations(t *testing.T) {
 				_, _ = w.Write([]byte(`{"mid":"0.42"}`))
 			}
 		case "/clob-markets/0xv2":
-			_, _ = w.Write([]byte(`{"c":"0xv2","gst":"2026-12-10T18:00:00Z","r":{"min_size":10},"t":[{"t":"1","o":"Yes"}],"mos":5,"mts":0.01,"mbf":0,"tbf":20,"rfqe":false,"itode":true,"ibce":true,"fd":{"r":null,"e":2,"to":true},"oas":3,"v":"v2","ao":true,"aot":"2026-12-01T14:00:00Z"}`))
+			_, _ = w.Write([]byte(`{"c":"0xv2","gst":"2026-12-10T18:00:00Z","r":{"min_size":10},"t":[{"t":"1","o":"Yes"}],"mos":5,"mts":0.01,"rfqe":false,"itode":true,"ibce":true,"fd":{"r":null,"e":2,"to":true},"oas":3,"v":"v2","ao":true,"aot":"2026-12-01T14:00:00Z"}`))
 		default:
 			t.Fatalf("unexpected request: %s %s", r.Method, r.URL.String())
 		}
@@ -170,7 +170,7 @@ func TestCLOBNewEndpointsAndValidations(t *testing.T) {
 
 	// Wallet open orders & cancel wallet orders
 	var walletOrders WalletOpenOrdersPage
-	if err := client.GetWalletOpenOrders(ctx, &WalletOpenOrderParams{SessionKeys: []string{"0x1", "0x2"}, Cursor: "cur1"}, &walletOrders); err != nil || len(walletOrders.Data) != 1 {
+	if err := client.GetWalletOpenOrders(ctx, &WalletOpenOrderParams{SessionKeys: []string{"0x1111111111111111111111111111111111111111", "0x2222222222222222222222222222222222222222"}, Cursor: "cur1"}, &walletOrders); err != nil || len(walletOrders.Data) != 1 {
 		t.Fatalf("GetWalletOpenOrders = %+v, err=%v", walletOrders, err)
 	}
 	if err := client.CancelWalletOrders(ctx, &CancelWalletOrdersRequest{}, &CancelOrdersResponse{}); err == nil {
@@ -183,7 +183,11 @@ func TestCLOBNewEndpointsAndValidations(t *testing.T) {
 
 	// PostOrders JSON postOnly + 15-order limit + tradeIDs
 	yes := true
-	postResp, err := client.PostOrders(ctx, []PostOrderRequest{{Owner: "k", OrderType: GTC, PostOnly: &yes}})
+	order := SignedOrder{TokenID: "42", MakerAmount: "100", TakerAmount: "200", Side: Buy}
+	if err := client.SignOrder(&order); err != nil {
+		t.Fatal(err)
+	}
+	postResp, err := client.PostOrders(ctx, []PostOrderRequest{{Order: order, Owner: "k", OrderType: GTC, PostOnly: &yes}})
 	if err != nil || len(postResp) != 1 || len(postResp[0].TradeIDs) != 1 || postResp[0].TradeIDs[0] != "tr-9" {
 		t.Fatalf("PostOrders = %+v, err=%v", postResp, err)
 	}

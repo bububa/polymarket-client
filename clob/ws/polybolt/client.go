@@ -119,6 +119,7 @@ type Client struct {
 	errs   chan error
 
 	lifecycleMu     sync.Mutex
+	reconnectDone   chan struct{} // protected by lifecycleMu, closed after replay or terminal failure
 	connCancel      context.CancelFunc
 	wg              sync.WaitGroup
 	writeMu         sync.Mutex
@@ -159,6 +160,7 @@ type subscriptionFrame struct {
 }
 
 type inboundFrame struct {
+	Message  string          `json:"message,omitempty"`
 	Op       string          `json:"op"`
 	RID      string          `json:"rid"`
 	Provider Provider        `json:"provider"`
@@ -382,6 +384,7 @@ func (c *Client) dialAndStart(ctx context.Context, isReconnect bool) error {
 			c.pingLoop(connCtx, conn)
 		}()
 	}
+	c.finishReconnectLocked()
 	reconnected := !c.connected.CompareAndSwap(false, true)
 	c.lifecycleMu.Unlock()
 
@@ -511,7 +514,7 @@ func (c *Client) sendAuthFrame(ctx context.Context, creds *clob.Credentials, tok
 		}
 	}
 
-	acks, err := c.sendAndWait(ctx, rid, 1, &frame)
+	acks, err := c.sendAndWait(ctx, rid, 1, false, &frame)
 	if err != nil {
 		return err
 	}
@@ -530,7 +533,7 @@ func (c *Client) sendAuthFrame(ctx context.Context, creds *clob.Credentials, tok
 // Ping sends an application-level {"op":"ping"} frame and waits for {"op":"pong"}.
 func (c *Client) Ping(ctx context.Context) error {
 	rid := c.nextRID("ping")
-	acks, err := c.sendAndWait(ctx, rid, 1, &pingFrame{
+	acks, err := c.sendAndWait(ctx, rid, 1, false, &pingFrame{
 		Op:  "ping",
 		RID: rid,
 	})
@@ -629,7 +632,7 @@ func (c *Client) subscribeBatch(ctx context.Context, subs []Subscription) ([]Ack
 	var errs []error
 	for _, batch := range batches {
 		rid := c.nextRID("sub")
-		acks, err := c.sendAndWait(ctx, rid, len(batch), &subscriptionFrame{
+		acks, err := c.sendAndWait(ctx, rid, len(batch), true, &subscriptionFrame{
 			Op:            "subscribe",
 			RID:           rid,
 			Subscriptions: batch,
@@ -689,7 +692,7 @@ func (c *Client) Unsubscribe(ctx context.Context, subs ...Subscription) ([]Ack, 
 	var errs []error
 	for _, batch := range batches {
 		rid := c.nextRID("unsub")
-		acks, err := c.sendAndWait(ctx, rid, len(batch), &subscriptionFrame{
+		acks, err := c.sendAndWait(ctx, rid, len(batch), true, &subscriptionFrame{
 			Op:            "unsubscribe",
 			RID:           rid,
 			Subscriptions: batch,
@@ -737,7 +740,7 @@ func (c *Client) replaySubscriptions(ctx context.Context) error {
 	var errs []error
 	for _, batch := range splitSubscriptionBatches("subscribe", subs, c.maxControlFrameBytes) {
 		rid := c.nextRID("replay")
-		acks, err := c.sendAndWait(ctx, rid, len(batch), &subscriptionFrame{
+		acks, err := c.sendAndWait(ctx, rid, len(batch), false, &subscriptionFrame{
 			Op:            "subscribe",
 			RID:           rid,
 			Subscriptions: batch,
@@ -807,11 +810,9 @@ func splitSubscriptionBatches(op string, subs []Subscription, maxBytes int) [][]
 	return batches
 }
 
-func (c *Client) sendAndWait(ctx context.Context, rid string, expected int, frame any) ([]Ack, error) {
-	if c.conn.Load() == nil {
-		return nil, errors.New("polybolt: websocket is not connected")
-	}
-
+// Only new subscription changes wait for reconnect. Authentication and replay
+// themselves must be able to write before the connection is marked ready.
+func (c *Client) sendAndWait(ctx context.Context, rid string, expected int, waitForReady bool, frame any) ([]Ack, error) {
 	p := &pendingAck{
 		expected: expected,
 		acks:     make([]Ack, 0, expected),
@@ -830,26 +831,40 @@ func (c *Client) sendAndWait(ctx context.Context, rid string, expected int, fram
 	stopClientCancel := context.AfterFunc(c.ctx, writeCancel)
 	defer stopClientCancel()
 
-	c.writeMu.Lock()
-	if c.controlFrameInterval > 0 && !c.lastControlSent.IsZero() {
-		if wait := c.controlFrameInterval - time.Since(c.lastControlSent); wait > 0 {
-			timer := time.NewTimer(wait)
-			select {
-			case <-timer.C:
-			case <-writeCtx.Done():
-				timer.Stop()
-				c.writeMu.Unlock()
-				if c.ctx.Err() != nil {
-					return nil, errors.New("polybolt: client closed")
+	var conn *websocket.Conn
+	for {
+		c.writeMu.Lock()
+		if c.controlFrameInterval > 0 && !c.lastControlSent.IsZero() {
+			if wait := c.controlFrameInterval - time.Since(c.lastControlSent); wait > 0 {
+				timer := time.NewTimer(wait)
+				select {
+				case <-timer.C:
+				case <-writeCtx.Done():
+					timer.Stop()
+					c.writeMu.Unlock()
+					if c.ctx.Err() != nil {
+						return nil, errors.New("polybolt: client closed")
+					}
+					return nil, fmt.Errorf("polybolt: waiting to send %s: %w", rid, writeCtx.Err())
 				}
-				return nil, fmt.Errorf("polybolt: waiting to send %s: %w", rid, writeCtx.Err())
 			}
 		}
+		// A reconnect can start while pacing. Release the writer for auth and
+		// replay, then recheck pacing on the new socket before registering a waiter.
+		c.lifecycleMu.Lock()
+		conn = c.conn.Load()
+		ready := c.reconnectDone
+		c.lifecycleMu.Unlock()
+		if !waitForReady || ready == nil {
+			break
+		}
+		c.writeMu.Unlock()
+		select {
+		case <-ready:
+		case <-writeCtx.Done():
+			return nil, fmt.Errorf("polybolt: waiting for reconnect: %w", writeCtx.Err())
+		}
 	}
-	// Reload conn after pacing sleep and register the pending waiter only once bound to the
-	// live socket we are about to write, so a disconnect during pacing never causes an
-	// orphaned write onto a newly reconnected socket.
-	conn := c.conn.Load()
 	if conn == nil {
 		c.writeMu.Unlock()
 		return nil, errors.New("polybolt: websocket is not connected")
@@ -910,6 +925,7 @@ func (c *Client) readLoop(ctx context.Context, conn *websocket.Conn) {
 				RID:      frame.RID,
 				Provider: frame.Provider,
 				Code:     frame.Code,
+				Message:  frame.Message,
 				Status:   frame.Status,
 				Nonce:    frame.Nonce,
 			})
@@ -976,11 +992,11 @@ func isFrameLevelErrorAck(ack Ack) bool {
 func isPermanentPerItemErrorAck(ack Ack) bool {
 	switch ack.Code {
 	case ErrorCodeBadFilter, ErrorCodeBadChannel,
-		ErrorCodeChainlinkKeyRequired, ErrorCodeProviderRequired:
+		ErrorCodeChainlinkKeyRequired, ErrorCodeProviderRequired, ErrorCodeChainlinkNotEntitled:
 		return true
 	}
 	switch ack.Status {
-	case StatusChainlinkKeyRequired, StatusProviderRequired:
+	case StatusChainlinkKeyRequired, StatusProviderRequired, StatusChainlinkNotEntitled:
 		return true
 	}
 	return false
@@ -1051,7 +1067,11 @@ func (c *Client) handleConnectionFailure(conn *websocket.Conn, operation string,
 	connCancel := c.connCancel
 	c.connCancel = nil
 	willReconnect := c.autoReconnect && c.connected.Load() && closeErr.ShouldReconnect()
-	if !willReconnect {
+	if willReconnect {
+		if c.reconnectDone == nil {
+			c.reconnectDone = make(chan struct{})
+		}
+	} else {
 		c.notifyDisconnectedLocked()
 	}
 	c.lifecycleMu.Unlock()
@@ -1232,7 +1252,15 @@ func (c *Client) pingLoop(ctx context.Context, conn *websocket.Conn) {
 	}
 }
 
+func (c *Client) finishReconnectLocked() {
+	if c.reconnectDone != nil {
+		close(c.reconnectDone)
+		c.reconnectDone = nil
+	}
+}
+
 func (c *Client) notifyDisconnectedLocked() {
+	c.finishReconnectLocked()
 	if !c.connected.Load() || c.onDisconnected == nil || !c.disconnectedNotified.CompareAndSwap(false, true) {
 		return
 	}
@@ -1253,6 +1281,7 @@ func (c *Client) sendErr(err error) {
 func ackToError(ack Ack) *ErrorAck {
 	return &ErrorAck{
 		Code:    ack.Code,
+		Message: ack.Message,
 		Status:  ack.Status,
 		Channel: ack.Channel,
 		RID:     ack.RID,

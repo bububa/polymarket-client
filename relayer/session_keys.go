@@ -3,6 +3,7 @@ package relayer
 import (
 	"context"
 	"errors"
+	"github.com/bububa/polymarket-client/internal/polyhttp"
 	"net/http"
 	"net/url"
 	"strings"
@@ -77,7 +78,7 @@ func (c *Client) GetAccountTransaction(ctx context.Context, transactionID string
 	if transactionID == "" {
 		return errMissingIdentifier
 	}
-	return c.do(ctx, http.MethodGet, "/v1/account/transactions/"+url.PathEscape(transactionID), nil, nil, out)
+	return c.do(ctx, http.MethodGet, "/v1/account/transactions/"+url.PathEscape(transactionID), nil, nil, polyhttp.Fresh(out))
 }
 
 // AuthorizeSessionSigner submits a Deposit Wallet owner-signed session signer authorization
@@ -95,7 +96,7 @@ func (c *Client) AuthorizeSessionSigner(ctx context.Context, idempotencyKey stri
 	}
 	return c.doWithHeaders(ctx, http.MethodPost, "/v1/session-signers/authorizations", nil, req, map[string]string{
 		"Idempotency-Key": key,
-	}, out)
+	}, polyhttp.Fresh(out))
 }
 
 // RevokeSessionSigner submits a Deposit Wallet owner-signed session signer revocation
@@ -113,5 +114,5 @@ func (c *Client) RevokeSessionSigner(ctx context.Context, idempotencyKey string,
 	}
 	return c.doWithHeaders(ctx, http.MethodPost, "/v1/session-signers/revocations", nil, req, map[string]string{
 		"Idempotency-Key": key,
-	}, out)
+	}, polyhttp.Fresh(out))
 }

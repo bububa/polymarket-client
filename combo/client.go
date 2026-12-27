@@ -131,7 +131,7 @@ func (c *Client) GetMarkets(ctx context.Context, params *MarketParams, out *Mark
 			q.Set("exclude", strings.Join(params.Exclude, ","))
 		}
 	}
-	return c.http.GetJSON(ctx, "/v1/rfq/combo-markets", q, polyhttp.AuthNone, out)
+	return c.http.GetJSON(ctx, "/v1/rfq/combo-markets", q, polyhttp.AuthNone, polyhttp.Fresh(out))
 }
 
 func (c *Client) SubmitQuote(ctx context.Context, req *SubmitQuoteRequest, out *RFQSnapshot) error {
@@ -155,7 +155,7 @@ func (c *Client) SubmitQuote(ctx context.Context, req *SubmitQuoteRequest, out *
 	if err := validateSubmitQuote(req); err != nil {
 		return err
 	}
-	return c.http.PostJSON(ctx, "/v1/maker/quotes", req, polyhttp.AuthL2, out)
+	return c.http.PostJSON(ctx, "/v1/maker/quotes", req, polyhttp.AuthL2, polyhttp.Fresh(out))
 }
 
 func validateSubmitQuote(req *SubmitQuoteRequest) error {
@@ -275,7 +275,7 @@ func (c *Client) CancelQuote(ctx context.Context, req *CancelQuoteRequest, out *
 	if err := c.validateIdentity(req.Identity); err != nil {
 		return err
 	}
-	return c.http.PostJSON(ctx, "/v1/maker/quotes/cancel", req, polyhttp.AuthL2, out)
+	return c.http.PostJSON(ctx, "/v1/maker/quotes/cancel", req, polyhttp.AuthL2, polyhttp.Fresh(out))
 }
 
 func (c *Client) RespondLastLook(ctx context.Context, req *LastLookRequest, out *MakerConfirmationResult) error {
@@ -294,7 +294,7 @@ func (c *Client) RespondLastLook(ctx context.Context, req *LastLookRequest, out 
 	if err := c.validateIdentity(req.Identity); err != nil {
 		return err
 	}
-	return c.http.PostJSON(ctx, "/v1/maker/confirmations", req, polyhttp.AuthL2, out)
+	return c.http.PostJSON(ctx, "/v1/maker/confirmations", req, polyhttp.AuthL2, polyhttp.Fresh(out))
 }
 
 func (c *Client) validateIdentity(identity Identity) error {

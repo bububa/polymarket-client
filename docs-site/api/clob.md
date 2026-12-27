@@ -51,14 +51,15 @@ Go client for Polymarket CLOB v2 & Protocol V2 API.
 | `CancelOrder` | Cancel by ID (`DELETE /order`) |
 | `CancelOrders` | Cancel multiple (`DELETE /orders`, 1..1000 IDs) |
 | `CancelAll` | Cancel all orders for the current API key (`DELETE /cancel-all`) |
-| `CancelMarketOrders` | Cancel by market (`DELETE /cancel-market-orders`) |
-| `CancelWalletOrders` | Cancel deposit-wallet orders across API/session keys (`DELETE /cancel-wallet-orders`, 1..1000 IDs) |
+| `CancelMarketOrders` | Require market, asset ID, or both (`DELETE /cancel-market-orders`) |
+| `CancelWalletOrders` | Cancel deposit-wallet orders across API/session keys (`DELETE /cancel-wallet-orders`, 1..1000 hashes or all=true) |
 | `GetOrder` | Get order by ID (`GET /data/order/:id`) |
 | `GetOpenOrders` / `GetOpenOrdersPage` | Current page of open orders (`GET /data/orders`; `asset_id` requires `market`) |
 | `GetWalletOpenOrders` | Deposit-wallet open orders across API/session keys (`GET /data/wallet-open-orders`) |
 | `GetTrades` | User trade history (`GET /data/trades`; `Trade.MatchedAt()` prefers microsecond `MatchTimeMicro`) |
 | `IsOrderScoring` | Check order scoring (`GET /order-scoring`) |
 | `AreOrdersScoring` / `AreOrdersScoringByQuery` | Batch scoring check (`POST` / `GET /orders-scoring`) |
+| `CheckOrderApproval` | Read the exchange allowance for BUY or operator approval for SELL without modifying the wallet |
 | `GetBalanceAllowance` / `UpdateBalanceAllowance` | Query or refresh (`GET /balance-allowance/update`) balance/allowance (`COLLATERAL`, `CONDITIONAL`, `CONDITIONAL-V2`) |
 | `SendHeartbeat` | Send rotating heartbeat (`POST /v1/heartbeats`) |
 | `GetNotifications` / `DropNotifications` | Fetch or drop notifications (`Notification.DecodePayload()` supports typed `NotificationType` 1..11) |
@@ -80,7 +81,13 @@ Go client for Polymarket CLOB v2 & Protocol V2 API.
 | `CreateBuilderAPIKey` / `GetBuilderAPIKeys` / `RevokeBuilderAPIKey` | L2 | Manage builder API keys |
 | `GetBuilderTrades` | None | Builder trade history |
 | `GetBuilderFees` | None | Builder fee summary by code (`GET /fees/builder-fees/{builderCode}`) |
-| `GetCurrentRebates` | None | Current maker rebate rates |
+| `GetCurrentRebates` | None | Maker rebates for a date and nonzero maker address |
 | `GetEarningsForUserForDay` / `GetTotalEarningsForUserForDay` | L2 | User daily earnings (incl. `native_earnings` & `sponsored_earnings`) |
 | `GetRewardPercentages` / `GetUserEarningsAndMarketsConfig` | L2 | Reward percentages & markets |
 | `GetCurrentRewards` / `GetRewardsMarketsMulti` / `GetRewardsForMarket` | None | Public active reward campaigns |
+
+## Request checks
+
+Set `clob.WithSessionSigner(true)` for a session key. This defaults to POLY_1271 and blocks wallet-wide cancellation and session management. Only the owner may cancel across sessions, using 1–1000 order hashes or `All: true`. A nil `SessionKeys` slice omits the filter. An explicit list requires 1–50 EVM addresses. `DropNotifications` requires nonblank IDs.
+
+For reward filters, `nil` omits the key. Use `new(false)` for `Sponsored` and `new(clob.Float64(0))` for a zero threshold. Use `GetTotalEarningsForUserForDayWithParams` for per-asset totals. Read market fees from `ClobMarketInfo.FeeDetails`. `GetBuilderFees` reports separate builder rates.

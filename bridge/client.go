@@ -60,7 +60,7 @@ func (c *Client) GetSupportedAssets(ctx context.Context, out *SupportedAssetsRes
 	if out == nil {
 		return ErrNilOutput
 	}
-	return c.http.GetJSON(ctx, "/supported-assets", nil, polyhttp.AuthNone, out)
+	return c.http.GetJSON(ctx, "/supported-assets", nil, polyhttp.AuthNone, polyhttp.Fresh(out))
 }
 
 // CreateDepositAddress generates deposit addresses for the given wallet address
@@ -78,7 +78,7 @@ func (c *Client) CreateDepositAddress(ctx context.Context, address string, out *
 	if err != nil {
 		return err
 	}
-	return c.http.PostJSONWithHeaders(ctx, "/deposit", &DepositRequest{Address: address}, headers, polyhttp.AuthNone, out)
+	return c.http.PostJSONWithHeaders(ctx, "/deposit", &DepositRequest{Address: address}, headers, polyhttp.AuthNone, polyhttp.Fresh(out))
 }
 
 // GetStatus checks the current bridging status for a given bridge address.
@@ -114,7 +114,7 @@ func (c *Client) GetStatus(ctx context.Context, address string, out *StatusRespo
 			q = nil
 		}
 	}
-	return c.http.GetJSON(ctx, "/status/"+url.PathEscape(trimmed), q, polyhttp.AuthNone, out)
+	return c.http.GetJSON(ctx, "/status/"+url.PathEscape(trimmed), q, polyhttp.AuthNone, polyhttp.Fresh(out))
 }
 
 // GetQuote returns an estimated quote for bridging a specified amount of an asset.
@@ -142,7 +142,7 @@ func (c *Client) GetQuote(ctx context.Context, req *QuoteRequest, out *QuoteResp
 	if trimmed.RecipientAddress == "" {
 		return errors.New("bridge: recipientAddress is required")
 	}
-	return c.http.PostJSON(ctx, "/quote", &trimmed, polyhttp.AuthNone, out)
+	return c.http.PostJSON(ctx, "/quote", &trimmed, polyhttp.AuthNone, polyhttp.Fresh(out))
 }
 
 // Withdraw initiates a withdrawal (bridge-out) request for the specified asset and amount.
@@ -174,7 +174,7 @@ func (c *Client) Withdraw(ctx context.Context, req *WithdrawRequest, out *Withdr
 	if err != nil {
 		return err
 	}
-	return c.http.PostJSONWithHeaders(ctx, "/withdraw", &trimmed, headers, polyhttp.AuthNone, out)
+	return c.http.PostJSONWithHeaders(ctx, "/withdraw", &trimmed, headers, polyhttp.AuthNone, polyhttp.Fresh(out))
 }
 
 func (c *Client) builderHeaders(override ...string) (map[string]string, error) {

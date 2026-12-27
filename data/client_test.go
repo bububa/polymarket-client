@@ -28,6 +28,10 @@ func TestDataV2AllCoreEndpoints(t *testing.T) {
 			if r.URL.Query().Get("user") != "0xu" || (r.URL.Query().Get("date") != "2026-12-03" && r.URL.Query().Get("cursor") != "snap-cur-2") {
 				t.Fatalf("unexpected /v2/positions/snapshot query: %s", r.URL.RawQuery)
 			}
+			if r.URL.Query().Get("cursor") == "snap-cur-2" {
+				_, _ = w.Write([]byte(`{"data":[],"pagination":{"has_more":false}}`))
+				return
+			}
 			_, _ = w.Write([]byte(`{"data":[{"asset":"111","avg_price":0.4,"condition_id":"0xc1","cost_basis":4.0,"module":1,"outcome":"Yes","price":0.6,"price_source":"mark","size":10,"value":6.0}],"pagination":{"limit":100,"has_more":false,"next_cursor":null},"summary":{"closed_block":80000000,"cost_basis":4.0,"cut":"2026-12-04T00:00:00Z","date":"2026-12-03","positions":1,"value":6.0,"value_by_source":{"basis":0,"mark":6.0,"settlement":0}}}`))
 		case "/v2/value":
 			_, _ = w.Write([]byte(`{"data":{"proxy_wallet":"0xu","value":123.45}}`))
@@ -123,7 +127,7 @@ func TestDataV2AllCoreEndpoints(t *testing.T) {
 	if err := client.GetPositionsSnapshot(ctx, &PositionsSnapshotParams{User: "0xu", Date: "2026-12-03"}, &snapPage); err != nil || len(snapPage.Data) != 1 || snapPage.Summary == nil || snapPage.Summary.Value != 6.0 {
 		t.Fatalf("GetPositionsSnapshot = %+v, err=%v", snapPage, err)
 	}
-	if err := client.GetPositionsSnapshot(ctx, &PositionsSnapshotParams{User: "0xu", Cursor: "snap-cur-2"}, &snapPage); err != nil {
+	if err := client.GetPositionsSnapshot(ctx, &PositionsSnapshotParams{User: "0xu", Cursor: "snap-cur-2"}, &snapPage); err != nil || snapPage.Summary != nil || len(snapPage.Data) != 0 {
 		t.Fatalf("GetPositionsSnapshot(cursor-only) err = %v", err)
 	}
 

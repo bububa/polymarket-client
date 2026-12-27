@@ -411,7 +411,7 @@ func TestWave41PolyboltInflightOverlapMixedBatchAndPermanentReplayEviction(t *te
 			if frame.Op == "subscribe" {
 				for _, s := range frame.Subscriptions {
 					if n >= 2 && s.Filter.Symbol == "badusd" {
-						_ = wsjson.Write(r.Context(), conn, Ack{Op: "error", RID: frame.RID, Channel: s.Channel, Code: ErrorCodeBadFilter})
+						_ = wsjson.Write(r.Context(), conn, Ack{Op: "error", RID: frame.RID, Channel: s.Channel, Code: ErrorCodeChainlinkNotEntitled, Status: StatusChainlinkNotEntitled, Message: "feed not enabled"})
 					} else {
 						_ = wsjson.Write(r.Context(), conn, Ack{Op: "subscribed", RID: frame.RID, Channel: s.Channel})
 					}
@@ -443,7 +443,7 @@ func TestWave41PolyboltInflightOverlapMixedBatchAndPermanentReplayEviction(t *te
 	if err := c3.Connect(ctx); err != nil {
 		t.Fatalf("c3.Connect: %v", err)
 	}
-	badSub := CryptoPriceSubscription("badusd", ProviderBinance)
+	badSub := CryptoPriceSubscription("badusd", ProviderChainlink)
 	goodSub := CryptoPriceSubscription("goodusd", ProviderBinance)
 	if _, err := c3.Subscribe(ctx, badSub, goodSub); err != nil {
 		t.Fatalf("c3.Subscribe: %v", err)
@@ -467,18 +467,18 @@ func TestWave41PolyboltInflightOverlapMixedBatchAndPermanentReplayEviction(t *te
 		t.Fatal("expected healthy goodSub to remain tracked after replay")
 	}
 
-	// Drain Errors() to confirm bad_filter was emitted asynchronously.
-	foundBadFilter := false
+	// Drain Errors() to confirm chainlink_not_entitled was emitted asynchronously.
+	foundDenial := false
 	deadline := time.After(500 * time.Millisecond)
-	for !foundBadFilter {
+	for !foundDenial {
 		select {
 		case asyncErr := <-c3.Errors():
 			var errAck *ErrorAck
-			if errors.As(asyncErr, &errAck) && errAck.Code == ErrorCodeBadFilter {
-				foundBadFilter = true
+			if errors.As(asyncErr, &errAck) && errAck.Code == ErrorCodeChainlinkNotEntitled && errAck.Message == "feed not enabled" && errAck.IsNonClosing() {
+				foundDenial = true
 			}
 		case <-deadline:
-			t.Fatal("expected async bad_filter ErrorAck on client.Errors()")
+			t.Fatal("expected async chainlink_not_entitled ErrorAck on client.Errors()")
 		}
 	}
 	if got := connCount.Load(); got != 2 {
@@ -639,6 +639,13 @@ func TestWave5PolyboltInitialConnectNoLeakPacingReconnectSetAccessTokenAndReplay
 				return
 			}
 			if frame.Op == "subscribe" {
+				if n >= 2 {
+					for _, s := range frame.Subscriptions {
+						if s.Filter.Symbol == "ethusd" {
+							subReceivedOnSecond.Store(true)
+						}
+					}
+				}
 				for _, s := range frame.Subscriptions {
 					_ = wsjson.Write(r.Context(), conn, Ack{Op: "subscribed", RID: frame.RID, Channel: s.Channel})
 				}
@@ -646,13 +653,6 @@ func TestWave5PolyboltInitialConnectNoLeakPacingReconnectSetAccessTokenAndReplay
 					// Immediately drop conn 1 so the second paced Subscribe sleeps across reconnect.
 					_ = conn.Close(websocket.StatusGoingAway, "bounce")
 					return
-				}
-				if n >= 2 {
-					for _, s := range frame.Subscriptions {
-						if s.Filter.Symbol == "ethusd" {
-							subReceivedOnSecond.Store(true)
-						}
-					}
 				}
 			}
 		}

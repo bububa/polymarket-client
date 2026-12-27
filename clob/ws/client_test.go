@@ -984,6 +984,16 @@ func TestMarketHelperOwnershipKeepsAssetSubscribedUntilLastRef(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertNoMarketFrame(t, gotFrame, 100*time.Millisecond)
+	if err := client.RefreshOrderBook(ctx, "asset-a"); err != nil {
+		t.Fatal(err)
+	}
+	for _, op := range []string{"unsubscribe", "subscribe"} {
+		frame := receiveMarketFrame(t, ctx, gotFrame)
+		assertFrameAssets(t, frame, []string{"asset-a"})
+		if frame["operation"] != op || frame["initial_dump"] != nil {
+			t.Fatal(frame)
+		}
+	}
 
 	if err := client.UnsubscribeOrderBook(ctx, []string{"asset-a"}); err != nil {
 		t.Fatal(err)
@@ -1781,7 +1791,6 @@ func TestDecodeTradePreservesDocumentedUserFields(t *testing.T) {
 		"side": "BUY",
 		"size": "10",
 		"price": "0.57",
-		"fee_rate_bps": "0",
 		"status": "MATCHED",
 		"matchtime": "1672290701",
 		"last_update": "1672290702",
@@ -1798,7 +1807,6 @@ func TestDecodeTradePreservesDocumentedUserFields(t *testing.T) {
 				"maker_address": "0x5678",
 				"matched_amount": "10",
 				"price": "0.57",
-				"fee_rate_bps": "0",
 				"asset_id": "asset-1",
 				"outcome": "YES",
 				"side": "SELL"
@@ -1814,7 +1822,7 @@ func TestDecodeTradePreservesDocumentedUserFields(t *testing.T) {
 	if got.TradeID != "trade-1" || got.TakerOrderID != "taker-order-1" || got.Type != "TRADE" {
 		t.Fatalf("unexpected identifiers: %#v", got)
 	}
-	if got.Size != clob.Float64(10) || got.Price != clob.Float64(0.57) || got.FeeRateBps != 0 {
+	if got.Size != clob.Float64(10) || got.Price != clob.Float64(0.57) {
 		t.Fatalf("unexpected price/size fields: %#v", got)
 	}
 	if got.Status != TradeStatusMatched || got.Owner != "owner-1" || got.TradeOwner != "owner-2" {

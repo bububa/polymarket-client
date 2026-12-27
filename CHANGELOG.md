@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Breaking changes
+
+- Removed the 14 legacy market and trade fee fields. Read `ClobMarketInfo.FeeDetails` or `gamma.Market.FeeSchedule`. Builder rates remain separate.
+- Removed `ws.BookEvent.Hash` and `ws.PriceChangeEvent.Hash`. Use `Sequence()` per asset. Removed `relayer.SubmitTransactionResponse.TransactionHash`. Call `WaitTransaction` with `TransactionID` for the broadcast hash.
+- Reward `Sponsored` fields now take `*bool`. The six multi-market min/max price, spread and volume fields take `*clob.Float64`. Use `new(false)` and `new(clob.Float64(0))` for explicit filters.
+- PolyBolt `EsportsSeriesDoc.Games` and `RecentPlays` now contain `[]EsportsGame` and `[]EsportsPlay`.
+- Invalid orders, empty cancellation and notification selectors, invalid wallet hashes, session keys, dates and unsupported Gamma/Data filters fail before transport. Nil outputs return `ErrNilOutput` on the corrected endpoints.
+
+### Deprecated
+
+- Gamma `GetMarkets` and `GetEvents` are scheduled for retirement. Use `ListMarketsKeyset` and `ListEventsKeyset`.
+
+### Added and fixed
+
+- Added public Gamma `ListMarketNotifications`, typed Gamma metadata, `CheckOrderApproval`, `WithSessionSigner`, `RefreshOrderBook`, `WaitForComboFill` and `ExecutePlan`.
+- Reused HTTP outputs no longer retain stale fields across successful calls. Read `ErrorAck.Message` for PolyBolt subscription errors, including per-feed `4012` denials.
+- Normalized token lookups, scoped reward filters by endpoint, added Builder trade asset aliases and checked Protocol V2 signatures against the official unified Python SDK 0.24.0.
+
 ## [v1.4.0] - 2026-12-27
 
 ### Breaking Changes
@@ -71,7 +89,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Added `nil` request guards in `SafeSubmitTransactionRequest` and `ProxySubmitTransactionRequest`, added `SubmitTransactionResponse.TransactionHash`, stopped sending `POLY_BUILDER_*` headers on `GET /relayer/api/keys`, and trimmed whitespace in Relayer input validation.
 - **CLOB Endpoints, Fees & V2 Auto-Routing (`clob/`)**:
   - Added `TickSizeHalfCent` (`"0.005"`) and `TickSizeQuarterCent` (`"0.0025"`), `IsV2PositionID` bitmask classification (auto-routing `OrderBuilder.GetMarketOptions` for Protocol V2 position IDs), `GetBuilderFees` (`GET /fees/builder-fees/{builderCode}`), and `ValidateFeeSlippage` / `AdjustBuyAmountForFees`.
-  - Fixed `AreOrdersScoring` (bare JSON array body), `GetAPIKeys` / `GetReadonlyAPIKeys` (`[]string`), `Credentials` (`apiKey`/`key` decoding), `DropNotifications` (CSV `ids` + optional `signature_type`), `Notification` (`ID`/`Timestamp`), `BuilderAPIKey` (object or bare string), `BuilderTrade` (`builder_code`, `builder_fee`, `err_msg`/`errMsg`), `GetBuilderTrades` (public + required non-zero `builder_code`), `GetPricesByQuery` (required matching `sides`), `ClobMarketInfo` (`sd`, `cbos`), and `SignOrder` (`"expiration":"0"` default + rejecting session-signer flag for non-`POLY_1271`).
+  - Fixed `AreOrdersScoring` (bare JSON array body), `GetAPIKeys` / `GetReadonlyAPIKeys` (`[]string`), `Credentials` (`apiKey`/`key` decoding), `DropNotifications` (CSV `ids` + optional `signature_type`), `Notification` (`ID`/`Timestamp`), `BuilderAPIKey` (object or bare string), `BuilderTrade` (`builderCode`, `builderFee`, `err_msg`/`errMsg`), `GetBuilderTrades` (public + required non-zero `builder_code`), `GetPricesByQuery` (required matching `sides`), `ClobMarketInfo` (`sd`, `cbos`), and `SignOrder` (`"expiration":"0"` default + rejecting session-signer flag for non-`POLY_1271`).
 - **Data API v2 (`data/`)**:
   - Updated `ComboPositionSort*` (`FIRST_ENTRY`, `ENTRY_COST`, `CURRENT_VALUE`, `UPDATED`), added `ComboPositionRedeemable`/`ComboPositionResolvedPartial` + `Statuses` CSV validation, changed `UpdatedAfter`/`UpdatedBefore` to `*int64`, added `GetLiveVolumes` (1..20 event IDs), allowed cursor-only `GetPositionsSnapshot` follow-ups and market-anchored `CLOSED + AVG_PRICE`, capped `GetResolutions` `EventIDs` at 20, and changed `Resolution.Payouts` to `[]pmtypes.Int64`.
 - **Gamma (`gamma/`)**:

@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"testing"
+	"time"
 
 	"github.com/bububa/polymarket-client/relayer"
 )
@@ -72,7 +74,7 @@ func TestSessionKeyAuthorizeRevokeAndList(t *testing.T) {
 		DepositWallet: depositWallet,
 		SessionSigner: sessionAddr,
 		Scopes:        []SessionKeyScope{SessionKeyScopeAll, SessionKeyScopeCLOB},
-		Deadline:      "1760000100",
+		Deadline:      strconv.FormatInt(time.Now().Add(time.Minute).Unix(), 10),
 	}, &relayer.AuthorizeSessionSignerRequest{}); err == nil {
 		t.Fatal("expected error when combining ALL with other scopes")
 	}
@@ -83,8 +85,8 @@ func TestSessionKeyAuthorizeRevokeAndList(t *testing.T) {
 		DepositWallet: depositWallet,
 		SessionSigner: sessionAddr,
 		Scopes:        []SessionKeyScope{SessionKeyScopeCLOB, SessionKeyScopeCombosRFQ},
-		ValidUntil:    "1800000000",
-		Deadline:      "1760000100",
+		ValidUntil:    strconv.FormatInt(time.Now().Add(SessionKeyDefaultTTL).Unix(), 10),
+		Deadline:      strconv.FormatInt(time.Now().Add(time.Minute).Unix(), 10),
 	}, &authOut); err != nil || authOut.TransactionID != "tx-a" {
 		t.Fatalf("AuthorizeSessionSigner = %+v, err=%v", authOut, err)
 	}
@@ -101,7 +103,7 @@ func TestSessionKeyAuthorizeRevokeAndList(t *testing.T) {
 		DepositWallet: depositWallet,
 		SessionSigner: sessionAddr,
 		Nonce:         "13",
-		Deadline:      "1760000100",
+		Deadline:      strconv.FormatInt(time.Now().Add(time.Minute).Unix(), 10),
 	}, &revOut); err != nil || !revOut.Fenced || revOut.TransactionID != "tx-r" {
 		t.Fatalf("RevokeSessionSigner = %+v, err=%v", revOut, err)
 	}
