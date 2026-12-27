@@ -43,7 +43,7 @@ _ = client.SubscribeOrderBook(ctx, []string{"asset-id"})
 ### Event Decoding & Subscription Sync
 
 - **`DecodeEvent` / `DecodeEvents`**: standard batch `price_change` payloads decode losslessly into `*ws.PriceChangeBatchEvent` (or expand to per-asset `*ws.PriceChangeEvent` entries via `DecodeEvents`).
-- **Rich event metadata**: `BookEvent` exposes `MinOrderSize`, `TickSize`, `NegRisk`, and `LastTradePrice`; `NewMarketEvent` exposes `TakerBaseFee`, `FeesEnabled`, and `FeeSchedule`; `OrderStatus` includes `OrderStatusDelayed`, `OrderStatusUnmatched`, `OrderStatusInvalid`, and `IsCanceled()`.
+- **Rich event metadata & book sequencing**: `BookEvent` and `PriceChangeEvent` expose `Epoch`, `Seq`, and `Sequence() (OrderBookSequence, bool)` (tolerant to malformed `seq` values) to detect missed order book updates — legacy `Hash` may be empty (`""`) since Dec 18, 2026. `BookEvent` also exposes `MinOrderSize`, `TickSize`, `NegRisk`, and `LastTradePrice`; `TradeEvent` exposes `MatchTimeMicro` and `MatchedAt()`; `NewMarketEvent` exposes `TakerBaseFee`, `FeesEnabled`, and `FeeSchedule`; `OrderStatus` includes `OrderStatusDelayed`, `OrderStatusUnmatched`, `OrderStatusInvalid`, and `IsCanceled()`.
 - **User & market sync**: market custom features emit explicit `custom_feature_enabled: false` when toggling off while assets remain subscribed, and user-channel all-markets vs. market-scoped transitions stay in sync without narrowing active all-markets streams.
 
 ## `clob/ws/polybolt` — Live Reference Prices & Esports

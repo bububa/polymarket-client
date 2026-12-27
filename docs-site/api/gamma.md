@@ -31,9 +31,11 @@ client := gamma.New(gamma.Config{})
 | `GetPublicProfile` | Public user profile (`GET /public-profile?address=...`) |
 | `GetTakerTiers` / `GetMakerTiers` | Taker (`POST /tiers`) and Maker (`POST /v1/maker-tier/tiers`) rebate tiers |
 
-## Protocol V2 Market IDs
+## Protocol V2 & Directional Market IDs
 
 Protocol V2 markets set `Market.Version == "v2"` and populate `PositionIDs` instead of `ClobTokenIDs`. Always use `market.OutcomeAssetIDs()` (which checks `Version` first) to select the correct asset IDs.
+
+Directional range events set `Event.ModuleType == "directional"`, and each member market exposes `InstrumentKind` / `InstrumentIndex` via `market.Instrument()` (`threshold`, `bucket`, or `void`).
 
 ## Pre-Allocation & Usage Examples
 

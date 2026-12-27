@@ -80,3 +80,35 @@ func TestNewAPIErrorParsesBodyRetryAfterAndHeartbeatID(t *testing.T) {
 		t.Fatalf("unexpected gateway APIError: %+v", gwErr)
 	}
 }
+
+func TestNewAPIErrorPromotesSnakeCaseCodeOnNon400(t *testing.T) {
+	t.Parallel()
+
+	resp403 := &http.Response{StatusCode: http.StatusForbidden, Header: make(http.Header)}
+	errUpper := NewAPIError(resp403, []byte(`{"error":"NOT_ALLOWED"}`), nil)
+	if errUpper.Code != "NOT_ALLOWED" || errUpper.Message != "NOT_ALLOWED" {
+		t.Fatalf("403 NOT_ALLOWED: got Code=%q Message=%q", errUpper.Code, errUpper.Message)
+	}
+
+	resp429 := &http.Response{StatusCode: http.StatusTooManyRequests, Header: make(http.Header)}
+	errLower := NewAPIError(resp429, []byte(`{"error":"rate_limited"}`), nil)
+	if errLower.Code != "rate_limited" {
+		t.Fatalf("429 rate_limited: got Code=%q", errLower.Code)
+	}
+
+	resp400 := &http.Response{StatusCode: http.StatusBadRequest, Header: make(http.Header)}
+	err400 := NewAPIError(resp400, []byte(`{"error":"bad_request"}`), nil)
+	if err400.Code != "" {
+		t.Fatalf("400 bad_request must not promote Code, got %q", err400.Code)
+	}
+
+	errSpace := NewAPIError(resp403, []byte(`{"error":"not allowed"}`), nil)
+	if errSpace.Code != "" {
+		t.Fatalf("message with spaces must not promote Code, got %q", errSpace.Code)
+	}
+
+	errMixed := NewAPIError(resp403, []byte(`{"error":"Mixed_Case"}`), nil)
+	if errMixed.Code != "" {
+		t.Fatalf("mixed case must not promote Code, got %q", errMixed.Code)
+	}
+}

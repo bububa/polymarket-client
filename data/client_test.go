@@ -2,6 +2,7 @@ package data
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -306,5 +307,38 @@ func TestDataV2AllCoreEndpoints(t *testing.T) {
 	neg := int64(-5)
 	if _, err := client.GetComboPositions(ctx, ComboPositionParams{User: "0xu", UpdatedAfter: &neg}); err == nil {
 		t.Fatal("expected error for negative UpdatedAfter on GetComboPositions")
+	}
+}
+
+func TestWave6PositionMetadataAndDirectionalActivity(t *testing.T) {
+	// 1. Directional position with full MarketMetadata & Instrument
+	var dirPos Position
+	rawDir := `{"proxy_wallet":"0xu","condition_id":"0x044f3ac2e5a585735d4292855e9eb6b238000500000000000000000000800200","token_id":"999","metadata":{"module":"directional","module_id":4,"instrument":{"kind":"threshold","index":2,"bucket_count":5}}}`
+	if err := json.Unmarshal([]byte(rawDir), &dirPos); err != nil {
+		t.Fatalf("unmarshal directional Position: %v", err)
+	}
+	if dirPos.Metadata == nil || dirPos.Metadata.Module != TokenModuleDirectional || dirPos.Metadata.ModuleID != 4 {
+		t.Fatalf("unexpected directional Metadata: %+v", dirPos.Metadata)
+	}
+	if dirPos.Metadata.Instrument == nil || dirPos.Metadata.Instrument.Kind != InstrumentKindThreshold || dirPos.Metadata.Instrument.Index != 2 || dirPos.Metadata.Instrument.BucketCount != 5 {
+		t.Fatalf("unexpected directional Instrument: %+v", dirPos.Metadata.Instrument)
+	}
+
+	// 2. Non-directional v1_ctf position without instrument
+	var ctfPos Position
+	if err := json.Unmarshal([]byte(`{"proxy_wallet":"0xu","metadata":{"module":"v1_ctf","module_id":0}}`), &ctfPos); err != nil {
+		t.Fatalf("unmarshal v1_ctf Position: %v", err)
+	}
+	if ctfPos.Metadata == nil || ctfPos.Metadata.Module != TokenModuleV1CTF || ctfPos.Metadata.ModuleID != 0 || ctfPos.Metadata.Instrument != nil {
+		t.Fatalf("unexpected v1_ctf Metadata: %+v", ctfPos.Metadata)
+	}
+
+	// 3. Directional activity row with event_id and ActivityType constants
+	var act Activity
+	if err := json.Unmarshal([]byte(`{"type":"DIRECTIONAL_SPLIT","event_id":"0x044f3ac2e5a585735d4292855e9eb6b238000600000000000000000000","usdc_size":"25"}`), &act); err != nil {
+		t.Fatalf("unmarshal directional Activity: %v", err)
+	}
+	if act.Type != ActivityTypeDirectionalSplit || act.EventID != "0x044f3ac2e5a585735d4292855e9eb6b238000600000000000000000000" {
+		t.Fatalf("unexpected directional Activity: %+v", act)
 	}
 }

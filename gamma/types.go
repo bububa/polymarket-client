@@ -56,6 +56,21 @@ func (f *FeeSchedule) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+// MarketInstrumentKind identifies the role of a market inside a directional event.
+type MarketInstrumentKind string
+
+const (
+	MarketInstrumentKindThreshold MarketInstrumentKind = "threshold"
+	MarketInstrumentKindBucket    MarketInstrumentKind = "bucket"
+	MarketInstrumentKindVoid      MarketInstrumentKind = "void"
+)
+
+// MarketInstrument pairs a directional market's instrument kind with its index.
+type MarketInstrument struct {
+	Kind  MarketInstrumentKind `json:"kind"`
+	Index int                  `json:"index"`
+}
+
 // Market describes a Gamma market.
 type Market struct {
 	ID                       pmtypes.Int          `json:"id"`
@@ -172,7 +187,22 @@ type Market struct {
 	UMABond                  pmtypes.String       `json:"umaBond,omitempty"`
 	UMAReward                pmtypes.String       `json:"umaReward,omitempty"`
 	CustomLiveness           pmtypes.Int64        `json:"customLiveness,omitempty"`
+	InstrumentKind           string               `json:"instrumentKind,omitempty"`
+	InstrumentIndex          *pmtypes.Int         `json:"instrumentIndex,omitempty"`
 	Raw                      json.RawMessage      `json:"-"`
+}
+
+// Instrument returns the market's directional instrument metadata when both
+// InstrumentKind and InstrumentIndex are present, or nil otherwise.
+func (m Market) Instrument() *MarketInstrument {
+	kind := MarketInstrumentKind(strings.ToLower(strings.TrimSpace(m.InstrumentKind)))
+	if kind == "" || m.InstrumentIndex == nil {
+		return nil
+	}
+	return &MarketInstrument{
+		Kind:  kind,
+		Index: int(*m.InstrumentIndex),
+	}
 }
 
 // OutcomeAssetIDs selects the trading outcome asset IDs according to the official
@@ -233,6 +263,7 @@ type Event struct {
 	CreatedBy              pmtypes.String     `json:"createdBy"`
 	UpdatedBy              pmtypes.String     `json:"updatedBy"`
 	Version                string             `json:"version,omitempty"`
+	ModuleType             string             `json:"moduleType,omitempty"`
 	Competitive            pmtypes.Float64    `json:"competitive"`
 	Volume24hr             pmtypes.Float64    `json:"volume24hr"`
 	Volume1wk              pmtypes.Float64    `json:"volume1wk"`

@@ -449,3 +449,50 @@ func TestWave5ReconnectReplaysBeforeOnReconnectedAndTrimsPingPong(t *testing.T) 
 		t.Fatalf("expected second frame from OnReconnected to be dynamic subscribe, got %#v", f2)
 	}
 }
+
+func TestWave6BookSequenceAndTradeMatchTimeMicro(t *testing.T) {
+	// 1. BookEvent with epoch + integer seq and empty hash
+	rawBookInt := `{"event_type":"book","market":"0xm1","asset_id":"101","bids":[],"asks":[],"hash":"","epoch":"369c632d-0c9e-45a4-b01c-75126912b0cd","seq":7,"timestamp":"1760000000000"}`
+	ev, err := DecodeEvent([]byte(rawBookInt))
+	if err != nil {
+		t.Fatalf("DecodeEvent(book int seq): %v", err)
+	}
+	book := ev.(*BookEvent)
+	seq, ok := book.Sequence()
+	if !ok || seq.Epoch != "369c632d-0c9e-45a4-b01c-75126912b0cd" || seq.Value != 7 || book.Hash != "" {
+		t.Fatalf("unexpected book sequence: seq=%+v ok=%v hash=%q", seq, ok, book.Hash)
+	}
+
+	// 2. PriceChangeBatchEvent with quoted string seq and malformed seq resilience
+	rawBatch := `{"event_type":"price_change","market":"0xm1","timestamp":"1760000000000","price_changes":[{"asset_id":"101","price":"0.48","size":"12","side":"BUY","epoch":"epoch-1","seq":"8"},{"asset_id":"102","price":"0.52","size":"8","side":"SELL","epoch":"epoch-1","seq":-1},{"asset_id":"103","price":"0.53","size":"5","side":"SELL","epoch":123,"seq":1.5}]}`
+	evBatch, err := DecodeEvent([]byte(rawBatch))
+	if err != nil {
+		t.Fatalf("DecodeEvent(price_change seq): %v", err)
+	}
+	batch := evBatch.(*PriceChangeBatchEvent)
+	if len(batch.PriceChanges) != 3 {
+		t.Fatalf("len(PriceChanges) = %d, want 3", len(batch.PriceChanges))
+	}
+	s0, ok0 := batch.PriceChanges[0].Sequence()
+	if !ok0 || s0.Epoch != "epoch-1" || s0.Value != 8 {
+		t.Fatalf("price_changes[0].Sequence() = %+v, %v", s0, ok0)
+	}
+	if _, ok1 := batch.PriceChanges[1].Sequence(); ok1 {
+		t.Fatal("expected negative seq to be ignored")
+	}
+	if _, ok2 := batch.PriceChanges[2].Sequence(); ok2 {
+		t.Fatal("expected numeric epoch & fractional seq to be ignored")
+	}
+
+	// 3. TradeEvent with match_time_micro
+	rawTrade := `{"event_type":"trade","id":"tr-1","market":"0xm1","asset_id":"101","price":"0.50","size":"10","side":"BUY","status":"MATCHED","match_time":"1710000000","match_time_micro":"1710000000123456"}`
+	evTrade, err := DecodeEvent([]byte(rawTrade))
+	if err != nil {
+		t.Fatalf("DecodeEvent(trade): %v", err)
+	}
+	tr := evTrade.(*TradeEvent)
+	want := time.UnixMicro(1710000000123456).UTC()
+	if !tr.MatchedAt().Equal(want) {
+		t.Fatalf("TradeEvent.MatchedAt() = %v, want %v", tr.MatchedAt(), want)
+	}
+}

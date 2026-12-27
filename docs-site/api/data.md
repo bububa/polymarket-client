@@ -18,10 +18,10 @@ client := data.New(data.Config{Host: "https://data-api.polymarket.com"})
 | Method | Endpoint | Description |
 |---|---|---|
 | `GetStatus` | `GET /v2/status` | Service health check |
-| `GetPositions` | `GET /v2/positions` | Unified user positions (`status`: `OPEN`, `REDEEMABLE`, `REDEEMABLE_LOST`, `MERGEABLE`, `CLOSED`) |
+| `GetPositions` | `GET /v2/positions` | Unified user positions (`status`: `OPEN`, `REDEEMABLE`, `REDEEMABLE_LOST`, `MERGEABLE`, `CLOSED`; includes `Position.Metadata` with `Module`, `ModuleID`, and directional `Instrument`) |
 | `GetPositionsSnapshot` | `GET /v2/positions/snapshot` | End-of-day wallet position snapshot |
 | `GetComboPositions` | `GET /v2/positions/combos` | Combinatorial positions |
-| `GetActivity` | `GET /v2/activity` | User activity events |
+| `GetActivity` | `GET /v2/activity` | User activity events (see exported `ActivityType*` constants incl. `DIRECTIONAL_SPLIT`, `DIRECTIONAL_MERGE`, `THRESHOLD_COMPOSE`, `THRESHOLD_DECOMPOSE`) |
 | `GetComboActivity` | `GET /v2/activity/combos` | Combinatorial activity events |
 | `GetTrades` | `GET /v2/trades` | User/market trade history |
 | `GetValue` | `GET /v2/value` | Portfolio value |

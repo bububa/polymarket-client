@@ -247,6 +247,10 @@ type SafeSubmitTransactionArgs struct {
 	ChainID int64
 	// Transactions are Safe transactions. Multiple transactions are wrapped in MultiSend.
 	Transactions []SafeTransaction
+	// SafeMultisend optionally overrides the MultiSend contract address used when
+	// batching multiple Safe transactions (for example SafeMultisendCallOnlyPolygon
+	// for multi-call Directional plans).
+	SafeMultisend string
 	// Metadata is optional caller-provided relayer metadata.
 	Metadata string
 }

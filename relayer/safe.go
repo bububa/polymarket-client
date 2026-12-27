@@ -26,6 +26,10 @@ const (
 
 	safeFactoryPolygon   = "0xaacFeEa03eb1561C4e67d661e40682Bd20E3541b"
 	safeMultisendPolygon = "0xA238CBeb142c10Ef7Ad8442C6D1f9E89e07e7761"
+
+	// SafeMultisendCallOnlyPolygon is the Gnosis Safe MultiSendCallOnly contract on
+	// Polygon mainnet, used by multi-call Safe batches such as Directional plans.
+	SafeMultisendCallOnlyPolygon = "0x40A2aCCbd92BCA938b02010E17A5b8929b49130D"
 )
 
 var (
@@ -80,6 +84,14 @@ func (c *Client) SafeSubmitTransactionRequest(
 	}
 	safeAddress = common.HexToAddress(safeAddress).Hex()
 
+	var multisendOverride common.Address
+	if trimmed := strings.TrimSpace(req.SafeMultisend); trimmed != "" {
+		if !common.IsHexAddress(trimmed) {
+			return errors.New("relayer: safeMultisend must be a valid address")
+		}
+		multisendOverride = common.HexToAddress(trimmed)
+	}
+
 	relayPayload := NonceResponse{Address: from}
 	if err := c.getExecuteParams(ctx, &relayPayload, NonceTypeSafe); err != nil {
 		return err
@@ -88,7 +100,7 @@ func (c *Client) SafeSubmitTransactionRequest(
 		return errors.New("relayer: empty safe relayer nonce")
 	}
 
-	tx, err := aggregateSafeTransactions(req.Transactions, req.ChainID)
+	tx, err := aggregateSafeTransactions(req.Transactions, req.ChainID, multisendOverride)
 	if err != nil {
 		return err
 	}
@@ -306,7 +318,7 @@ func (c *Client) DeploySafe(
 	return c.SubmitTransaction(ctx, &submitReq, out)
 }
 
-func aggregateSafeTransactions(txs []SafeTransaction, chainID int64) (SafeTransaction, error) {
+func aggregateSafeTransactions(txs []SafeTransaction, chainID int64, multisendOverride common.Address) (SafeTransaction, error) {
 	if len(txs) == 0 {
 		return SafeTransaction{}, errors.New("relayer: no safe transactions")
 	}
@@ -326,11 +338,15 @@ func aggregateSafeTransactions(txs []SafeTransaction, chainID int64) (SafeTransa
 		return tx, nil
 	}
 
-	config, err := relayerContractConfig(chainID)
-	if err != nil {
-		return SafeTransaction{}, err
+	multisend := multisendOverride
+	if multisend == (common.Address{}) {
+		config, err := relayerContractConfig(chainID)
+		if err != nil {
+			return SafeTransaction{}, err
+		}
+		multisend = config.SafeMultisend
 	}
-	return CreateSafeMultiSendTransaction(txs, config.SafeMultisend)
+	return CreateSafeMultiSendTransaction(txs, multisend)
 }
 
 // CreateSafeMultiSendTransaction creates a Safe DelegateCall transaction to MultiSend.

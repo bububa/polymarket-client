@@ -352,7 +352,7 @@ func TestWithSignOrderSaltValidationAndGetOrderNullAndTradesReadonly(t *testing.
 		t.Fatal("expected error for >MaxSafeOrderSalt WithSignOrderSalt")
 	}
 
-	// GetOrder HTTP 200 null -> ErrOrderNotFound; GetTrades readonly fallback + cycle guard; GetBatchPricesHistory limit
+	// GetOrder HTTP 200 null -> ErrOrderNotFound; GetTrades readonly fallback + cycle guard
 	var tradeCalls int
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
@@ -389,10 +389,6 @@ func TestWithSignOrderSaltValidationAndGetOrderNullAndTradesReadonly(t *testing.
 	if gotRL.Remaining == nil || *gotRL.Remaining != 199 || gotRL.Reset == nil || *gotRL.Reset != 1760000060 || gotRL.Tier != "standard" {
 		t.Fatalf("unexpected RateLimitInfo: %+v", gotRL)
 	}
-	var bh BatchPriceHistoryResponse
-	if err := l2Client.GetBatchPricesHistory(context.Background(), BatchPriceHistoryParams{Markets: make([]string, 21)}, &bh); err == nil {
-		t.Fatal("expected error for >20 batch-prices-history markets")
-	}
 
 	roClient := NewClient(srv.URL, WithReadonlyAPIKey("ro-key", signer.Address().Hex()))
 	trades, err := roClient.GetTrades(context.Background(), TradeParams{})
@@ -414,5 +410,64 @@ func TestWithSignOrderSaltValidationAndGetOrderNullAndTradesReadonly(t *testing.
 	hWarn.Set("Poly-RateLimit-Warning", "TRUE")
 	if info, ok := parseRateLimitHeaders(hWarn); !ok || info.Warning != "TRUE" {
 		t.Fatalf("expected warning=TRUE to fire, got info=%+v ok=%v", info, ok)
+	}
+}
+
+func TestWave6Dec2026CLOBContracts(t *testing.T) {
+	// 1. RateLimitTierResponse with rate_limit_multiplier and effective_limits
+	var tier RateLimitTierResponse
+	rawTier := `{"tier":"gold","usdc_volume":750000,"next_tier_threshold":2500000,"period":30,"tier_details":{"name":"gold","volume_threshold":500000,"cancel_rate_per_sec":800,"order_rate_per_sec":400,"order_burst":600,"cancel_burst":1200,"allow_negative":true},"rate_limit_multiplier":0.5,"effective_limits":{"order_rate_per_sec":200,"order_burst":300,"cancel_rate_per_sec":400,"cancel_burst":600}}`
+	if err := json.Unmarshal([]byte(rawTier), &tier); err != nil {
+		t.Fatalf("unmarshal RateLimitTierResponse: %v", err)
+	}
+	if tier.RateLimitMultiplier == nil || float64(*tier.RateLimitMultiplier) != 0.5 {
+		t.Fatalf("RateLimitMultiplier = %v, want 0.5", tier.RateLimitMultiplier)
+	}
+	if tier.EffectiveLimits == nil || tier.EffectiveLimits.OrderRatePerSec != 200 || tier.EffectiveLimits.CancelBurst != 600 {
+		t.Fatalf("EffectiveLimits = %+v, want 200/600", tier.EffectiveLimits)
+	}
+
+	// 2. Trade.MatchTimeMicro and MatchedAt()
+	var tr Trade
+	if err := json.Unmarshal([]byte(`{"id":"t1","match_time":"1777996829","match_time_micro":"1777996829000042"}`), &tr); err != nil {
+		t.Fatalf("unmarshal Trade: %v", err)
+	}
+	if tr.MatchTimeMicro != "1777996829000042" {
+		t.Fatalf("MatchTimeMicro = %q", tr.MatchTimeMicro)
+	}
+	wantMicro := time.UnixMicro(1777996829000042).UTC()
+	if !tr.MatchedAt().Equal(wantMicro) {
+		t.Fatalf("MatchedAt() = %v, want %v", tr.MatchedAt(), wantMicro)
+	}
+	var trFallback Trade
+	if err := json.Unmarshal([]byte(`{"id":"t2","match_time":"1777996829"}`), &trFallback); err != nil {
+		t.Fatalf("unmarshal fallback Trade: %v", err)
+	}
+	if trFallback.MatchedAt().Unix() != 1777996829 {
+		t.Fatalf("fallback MatchedAt() = %v", trFallback.MatchedAt())
+	}
+
+	// 3. PostOrderResponse.IsAccepted rejects placement-time canceled status
+	accepted := PostOrderResponse{Success: true, OrderID: "ord-1", Status: OrderPostStatusLive}
+	if !accepted.IsAccepted() {
+		t.Fatal("expected live order response to be accepted")
+	}
+	canceledAtPlacement := PostOrderResponse{Success: true, OrderID: "ord-2", Status: OrderPostStatusCanceled}
+	if canceledAtPlacement.IsAccepted() {
+		t.Fatal("expected status=canceled at placement to be rejected by IsAccepted()")
+	}
+	unmatched := PostOrderResponse{Success: true, OrderID: "ord-3", Status: OrderPostStatusUnmatched}
+	if unmatched.IsAccepted() {
+		t.Fatal("expected status=unmatched to be rejected by IsAccepted()")
+	}
+
+	// 4. MaxApprovalAmount returns a fresh copy of MAX_UINT256
+	max1 := MaxApprovalAmount()
+	if max1.Cmp(uint256Max) != 0 {
+		t.Fatalf("MaxApprovalAmount() = %s, want MAX_UINT256", max1.String())
+	}
+	max1.SetInt64(0)
+	if MaxApprovalAmount().Cmp(uint256Max) != 0 {
+		t.Fatal("MaxApprovalAmount() must return an independent copy")
 	}
 }

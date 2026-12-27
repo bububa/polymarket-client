@@ -40,5 +40,8 @@ Go clients for Polymarket Combinatorial RFQ (multi-leg parlays), Builder Gateway
 
 | Method | Auth | Description |
 |---|---|---|
-| `Plan` | Optional | Plan gasless collateral return (`POST /v1/collateral-return/plan`, works unauthenticated or with Relayer/Builder auth) |
-| `Submit` | Relayer or Builder | Submit signed collateral-return bundle (`POST /v1/collateral-return/submit`) |
+| `Plan` | Optional | Plan gasless combo collateral return (`POST /v1/collateral-return/plan`, works unauthenticated or with Relayer/Builder auth) |
+| `Submit` | Relayer or Builder | Submit signed combo collateral-return bundle (`POST /v1/collateral-return/submit`) |
+| `PlanDirectional` | Optional | Plan directional collateral return (`POST /v1/positions/plan`, `scope: "directional"`) |
+| `PlanDirectionalSplit` | Optional | Plan directional split (`POST /v1/positions/plan`, `operation: "split"`, `MaxSpend` `0.000001..1000000000` with `<= 6` decimals) |
+| `SubmitDirectional` | Relayer or Builder | Submit signed directional plan bundle (`POST /v1/positions/plan/submit`, `scope: "directional" \| "directional_split"`) |

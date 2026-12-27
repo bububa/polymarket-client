@@ -16,7 +16,7 @@ if errors.As(err, &apiErr) {
 }
 ```
 
-When a `/v1/heartbeats` request fails due to a stale `heartbeat_id`, `apiErr.ExpectedHeartbeatID` carries the server's expected ID.
+When a `/v1/heartbeats` request fails due to a stale `heartbeat_id`, `apiErr.ExpectedHeartbeatID` carries the server's expected ID. For non-400 JSON error responses that omit `code` but return a pure lower-case or upper-case `snake_case` `error` identifier (e.g. `403 {"error":"NOT_ALLOWED"}`), `NewAPIError` automatically promotes that identifier to `apiErr.Code`.
 
 ## Sentinel Errors
 
@@ -54,7 +54,7 @@ client := clob.NewClient("",
 
 ## Rate Limits & Retry-After
 
-Use `client.GetRateLimitTier(ctx, &tier)` (L2) to inspect your active API rate-limit tier, or register `clob.WithRateLimitHandler(func(info clob.RateLimitInfo) { ... })` to observe `Poly-RateLimit-Remaining`, `Poly-RateLimit-Reset`, `Poly-RateLimit-Tier`, and `Poly-RateLimit-Warning` headers on every CLOB response. On `429 Too Many Requests`, honor `apiErr.RetryAfter` (parsed automatically from HTTP `Retry-After` headers in seconds or HTTP-date format).
+Use `client.GetRateLimitTier(ctx, &tier)` (L2) to inspect your active API rate-limit tier (including `tier.RateLimitMultiplier` and `tier.EffectiveLimits`), or register `clob.WithRateLimitHandler(func(info clob.RateLimitInfo) { ... })` to observe `Poly-RateLimit-Remaining`, `Poly-RateLimit-Reset`, `Poly-RateLimit-Tier`, and `Poly-RateLimit-Warning` headers on every CLOB response. On `429 Too Many Requests`, honor `apiErr.RetryAfter` (parsed automatically from HTTP `Retry-After` headers in seconds or HTTP-date format).
 
 ## Example
 

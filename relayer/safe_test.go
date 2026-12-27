@@ -166,3 +166,44 @@ func TestSafeCreateSubmitTransactionRequestGoldenVector(t *testing.T) {
 		t.Fatal("expected derived proxyWallet address")
 	}
 }
+
+func TestSafeSubmitTransactionRequestMultisendCallOnlyOverride(t *testing.T) {
+	signer, err := polyauth.ParsePrivateKey("0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80")
+	if err != nil {
+		t.Fatalf("ParsePrivateKey: %v", err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"nonce":"9"}`))
+	}))
+	defer srv.Close()
+
+	client := New(Config{Host: srv.URL})
+	var out SubmitTransactionRequest
+	err = client.SafeSubmitTransactionRequest(context.Background(), signer, &SafeSubmitTransactionArgs{
+		ChainID:       137,
+		SafeMultisend: SafeMultisendCallOnlyPolygon,
+		Transactions: []SafeTransaction{
+			{To: "0x12121212006e4CD160D18e3f00711DA5c3372600", Operation: OperationCall, Data: "0xdeadbeef", Value: "0"},
+			{To: "0x12121212006e4CD160D18e3f00711DA5c3372600", Operation: OperationCall, Data: "0xfeedface", Value: "0"},
+		},
+	}, &out)
+	if err != nil {
+		t.Fatalf("SafeSubmitTransactionRequest: %v", err)
+	}
+	if !strings.EqualFold(out.To, SafeMultisendCallOnlyPolygon) {
+		t.Fatalf("To = %s, want %s", out.To, SafeMultisendCallOnlyPolygon)
+	}
+	if out.SignatureParams == nil || out.SignatureParams.Operation != "1" {
+		t.Fatalf("expected DelegateCall operation=1 for MultiSendCallOnly, got %+v", out.SignatureParams)
+	}
+
+	if err := client.SafeSubmitTransactionRequest(context.Background(), signer, &SafeSubmitTransactionArgs{
+		ChainID:       137,
+		SafeMultisend: "not-an-address",
+		Transactions: []SafeTransaction{
+			{To: "0x12121212006e4CD160D18e3f00711DA5c3372600", Operation: OperationCall, Data: "0xdeadbeef", Value: "0"},
+		},
+	}, &out); err == nil {
+		t.Fatal("expected error for invalid SafeMultisend override")
+	}
+}

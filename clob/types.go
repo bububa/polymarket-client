@@ -2,6 +2,9 @@ package clob
 
 import (
 	"encoding/json"
+	"strconv"
+	"strings"
+	"time"
 
 	"github.com/bububa/polymarket-client/relayer"
 )
@@ -23,8 +26,6 @@ const (
 	MaxWalletCancelOrders = 1000
 	// MaxBatchLastTradePrices is the maximum number of token IDs allowed in GET/POST /last-trades-prices.
 	MaxBatchLastTradePrices = 500
-	// MaxBatchPriceHistoryMarkets is the maximum number of market asset IDs allowed in POST /batch-prices-history.
-	MaxBatchPriceHistoryMarkets = 20
 	// MaxWalletOpenOrderSessionKeys is the maximum number of signer addresses in GET /data/wallet-open-orders session_keys.
 	MaxWalletOpenOrderSessionKeys = 50
 	// MaxSafeOrderSalt is the maximum IEEE-754 safe integer (2^53 - 1) accepted as a JSON number order salt.
@@ -254,8 +255,9 @@ type OrderBookSummary struct {
 	TickSize Float64 `json:"tick_size"`
 	// LastTradePrice is the price of the most recent trade.
 	LastTradePrice Float64 `json:"last_trade_price"`
-	// Hash is the order book snapshot hash.
-	Hash string `json:"hash"`
+	// Hash is the legacy order book snapshot hash. May be empty since Dec 18, 2026;
+	// do not require a non-empty hash to validate snapshots.
+	Hash string `json:"hash,omitempty"`
 }
 
 // BestBid returns the highest-priced bid level in the order book.
@@ -352,9 +354,13 @@ type Market struct {
 	SecondsDelay Uint64 `json:"seconds_delay"`
 	// FPMM is the Fixed Product Market Maker address.
 	FPMM string `json:"fpmm"`
-	// MakerBaseFee is the maker fee rate.
+	// MakerBaseFee is the legacy maker fee rate.
+	// Deprecated: legacy fee fields return binary flag values (0 or 1000) rather than actual fee schedules;
+	// read ClobMarketInfo.FeeDetails (fd) or gamma.Market.FeeSchedule instead.
 	MakerBaseFee Float64 `json:"maker_base_fee"`
-	// TakerBaseFee is the taker fee rate.
+	// TakerBaseFee is the legacy taker fee rate.
+	// Deprecated: legacy fee fields return binary flag values (0 or 1000) rather than actual fee schedules;
+	// read ClobMarketInfo.FeeDetails (fd) or gamma.Market.FeeSchedule instead.
 	TakerBaseFee Float64 `json:"taker_base_fee"`
 	// NotificationsEnabled indicates push notifications are active.
 	NotificationsEnabled bool `json:"notifications_enabled"`
@@ -451,9 +457,11 @@ type ClobMarketInfo struct {
 	BlockaidCheckEnabled bool `json:"ibce"`
 	// MinOrderAgeSeconds is the minimum order age in seconds, when present.
 	MinOrderAgeSeconds *Int `json:"oas,omitempty"`
-	// MakerBaseFee is the maker base fee in basis points.
+	// MakerBaseFee is the legacy maker base fee in basis points.
+	// Deprecated: read FeeDetails (fd) or gamma.Market.FeeSchedule for actual fee parameters.
 	MakerBaseFee Int64 `json:"mbf"`
-	// TakerBaseFee is the taker base fee in basis points.
+	// TakerBaseFee is the legacy taker base fee in basis points.
+	// Deprecated: read FeeDetails (fd) or gamma.Market.FeeSchedule for actual fee parameters.
 	TakerBaseFee Int64 `json:"tbf"`
 	// Version is the market protocol version returned by live CLOB (e.g. "v1" or "v2").
 	Version string `json:"v,omitempty"`
@@ -514,25 +522,6 @@ type TickSizeResponse struct {
 type NegRiskResponse struct {
 	// NegRisk is true for neg-risk markets.
 	NegRisk bool `json:"neg_risk"`
-}
-
-// FeeRateResponse contains the base fee rate for a market.
-type FeeRateResponse struct {
-	// BaseFee is the base fee in basis points.
-	BaseFee Int `json:"base_fee"`
-}
-
-// PricePoint is a single timestamped price record.
-type PricePoint struct {
-	// T is the Unix timestamp.
-	T Int64 `json:"t"`
-	// P is the price at time T.
-	P Float64 `json:"p"`
-}
-
-// BatchPriceHistoryResponse contains historical price points keyed by market asset ID.
-type BatchPriceHistoryResponse struct {
-	History map[string][]PricePoint `json:"history"`
 }
 
 // Rebate documents current rebated fees for a maker on one market asset.
@@ -617,6 +606,15 @@ type PostOrderRequest struct {
 	PostOnly *bool `json:"postOnly,omitempty"`
 }
 
+// Order placement statuses returned in PostOrderResponse.Status.
+const (
+	OrderPostStatusLive      = "live"
+	OrderPostStatusMatched   = "matched"
+	OrderPostStatusDelayed   = "delayed"
+	OrderPostStatusCanceled  = "canceled"
+	OrderPostStatusUnmatched = "unmatched"
+)
+
 // PostOrderResponse is returned after order submission.
 type PostOrderResponse struct {
 	// Success is true when the order was accepted.
@@ -627,7 +625,7 @@ type PostOrderResponse struct {
 	OrderID string `json:"orderID"`
 	// TransactionHashes lists on-chain transaction hashes (omitted on async FAK/FOK fills; use TradeIDs).
 	TransactionHashes []string `json:"transactionsHashes"`
-	// Status is the order processing status ("live", "matched", or "delayed").
+	// Status is the order processing status ("live", "matched", "delayed", "canceled", or "unmatched").
 	Status string `json:"status"`
 	// TakingAmount is the amount filled from the order.
 	TakingAmount Float64 `json:"takingAmount"`
@@ -635,6 +633,21 @@ type PostOrderResponse struct {
 	MakingAmount Float64 `json:"makingAmount"`
 	// TradeIDs lists the resulting trade identifiers (official field name: tradeIDs).
 	TradeIDs []string `json:"tradeIDs"`
+}
+
+// IsAccepted reports whether the venue accepted the order at placement.
+// Orders canceled at placement without filling (e.g. self-trade prevention with
+// status "canceled") return false even if Success is true.
+func (r PostOrderResponse) IsAccepted() bool {
+	if !r.Success || strings.TrimSpace(r.ErrorMsg) != "" || strings.TrimSpace(r.OrderID) == "" {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(r.Status)) {
+	case OrderPostStatusLive, OrderPostStatusMatched, OrderPostStatusDelayed:
+		return true
+	default:
+		return false
+	}
 }
 
 // OpenOrder represents an active order returned by GET /data/orders.
@@ -722,13 +735,24 @@ type RateLimitTierDetails struct {
 	AllowNegative    bool   `json:"allow_negative"`
 }
 
+// RateLimitEffectiveLimits describes a signer's enforced limits after the
+// global rate-limit multiplier is applied.
+type RateLimitEffectiveLimits struct {
+	OrderRatePerSec  Int `json:"order_rate_per_sec"`
+	OrderBurst       Int `json:"order_burst"`
+	CancelRatePerSec Int `json:"cancel_rate_per_sec"`
+	CancelBurst      Int `json:"cancel_burst"`
+}
+
 // RateLimitTierResponse is returned by GET /v1/user/rate-limit-tier.
 type RateLimitTierResponse struct {
-	Tier              string               `json:"tier"`
-	USDCVolume        *Float64             `json:"usdc_volume,omitempty"`
-	NextTierThreshold *Int64               `json:"next_tier_threshold,omitempty"`
-	Period            Int                  `json:"period"`
-	TierDetails       RateLimitTierDetails `json:"tier_details"`
+	Tier                string                    `json:"tier"`
+	USDCVolume          *Float64                  `json:"usdc_volume,omitempty"`
+	NextTierThreshold   *Int64                    `json:"next_tier_threshold,omitempty"`
+	Period              Int                       `json:"period"`
+	TierDetails         RateLimitTierDetails      `json:"tier_details"`
+	RateLimitMultiplier *Float64                  `json:"rate_limit_multiplier,omitempty"`
+	EffectiveLimits     *RateLimitEffectiveLimits `json:"effective_limits,omitempty"`
 }
 
 // MakerOrder represents a single maker fill in a trade.
@@ -743,7 +767,8 @@ type MakerOrder struct {
 	MatchedAmount Float64 `json:"matched_amount"`
 	// Price is the fill price.
 	Price Float64 `json:"price"`
-	// FeeRateBps is the fee rate in basis points.
+	// FeeRateBps is the legacy fee rate in basis points.
+	// Deprecated: read ClobMarketInfo.FeeDetails (fd) or gamma.Market.FeeSchedule for actual fee parameters.
 	FeeRateBps Float64 `json:"fee_rate_bps"`
 	// AssetID is the conditional token identifier.
 	AssetID String `json:"asset_id"`
@@ -773,7 +798,8 @@ type Trade struct {
 	Side Side `json:"side"`
 	// Size is the matched quantity.
 	Size Float64 `json:"size"`
-	// FeeRateBps is the fee rate in basis points.
+	// FeeRateBps is the legacy fee rate in basis points.
+	// Deprecated: read ClobMarketInfo.FeeDetails (fd) or gamma.Market.FeeSchedule for actual fee parameters.
 	FeeRateBps Float64 `json:"fee_rate_bps"`
 	// Price is the execution price.
 	Price Float64 `json:"price"`
@@ -781,6 +807,8 @@ type Trade struct {
 	Status string `json:"status"`
 	// MatchTime is when the trade was matched.
 	MatchTime Time `json:"match_time"`
+	// MatchTimeMicro is the microsecond-precision Unix match timestamp, when returned.
+	MatchTimeMicro String `json:"match_time_micro,omitempty"`
 	// MatchTimeNano is the nanosecond-precision match timestamp, when returned.
 	MatchTimeNano string `json:"match_time_nano,omitempty"`
 	// LastUpdate is the last status change.
@@ -805,6 +833,31 @@ type Trade struct {
 	ErrMsg string `json:"err_msg"`
 }
 
+// MatchedAt returns the trade match timestamp with microsecond precision when
+// MatchTimeMicro is present, falling back to MatchTime.
+func (t Trade) MatchedAt() time.Time {
+	if parsed, ok := ParseMatchTimeMicro(string(t.MatchTimeMicro)); ok {
+		return parsed
+	}
+	return t.MatchTime.Time()
+}
+
+// ParseMatchTimeMicro parses a microsecond-precision match timestamp (digit string
+// representing Unix microseconds, or RFC3339Nano fallback) into a UTC time.Time.
+func ParseMatchTimeMicro(raw string) (time.Time, bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return time.Time{}, false
+	}
+	if us, err := strconv.ParseInt(s, 10, 64); err == nil {
+		return time.UnixMicro(us).UTC(), true
+	}
+	if parsed, err := time.Parse(time.RFC3339Nano, s); err == nil {
+		return parsed.UTC(), true
+	}
+	return time.Time{}, false
+}
+
 // MarketTradeEvent is the event shape documented by Polymarket's official
 // SDKs for market live activity.
 type MarketTradeEvent struct {
@@ -818,7 +871,8 @@ type MarketTradeEvent struct {
 	Side Side `json:"side"`
 	// Size is the matched quantity.
 	Size Float64 `json:"size"`
-	// FeeRateBps is the fee rate in basis points.
+	// FeeRateBps is the legacy fee rate in basis points.
+	// Deprecated: read ClobMarketInfo.FeeDetails (fd) or gamma.Market.FeeSchedule for actual fee parameters.
 	FeeRateBps Float64 `json:"fee_rate_bps"`
 	// Price is the execution price.
 	Price Float64 `json:"price"`
@@ -1022,40 +1076,44 @@ type MarketNotificationToken struct {
 
 // MarketNotificationPayload is the payload for MARKET_REGISTERED (3) and MARKET_RESOLVED (4).
 type MarketNotificationPayload struct {
-	ConditionID             string                    `json:"condition_id,omitempty"`
-	Market                  string                    `json:"market,omitempty"`
-	Question                string                    `json:"question,omitempty"`
-	QuestionID              string                    `json:"question_id,omitempty"`
-	Description             string                    `json:"description,omitempty"`
-	MarketSlug              string                    `json:"market_slug,omitempty"`
-	EventSlug               string                    `json:"eventSlug,omitempty"`
-	EventTitle              string                    `json:"eventTitle,omitempty"`
-	SeriesSlug              string                    `json:"seriesSlug,omitempty"`
-	SeriesTitle             string                    `json:"seriesTitle,omitempty"`
-	Icon                    string                    `json:"icon,omitempty"`
-	Image                   string                    `json:"image,omitempty"`
-	FPMM                    string                    `json:"fpmm,omitempty"`
-	Active                  *bool                     `json:"active,omitempty"`
-	Closed                  *bool                     `json:"closed,omitempty"`
-	Archived                *bool                     `json:"archived,omitempty"`
-	AcceptingOrders         *bool                     `json:"accepting_orders,omitempty"`
-	AcceptingOrderTimestamp String                    `json:"accepting_order_timestamp,omitempty"`
-	EnableOrderBook         *bool                     `json:"enable_order_book,omitempty"`
-	NotificationsEnabled    *bool                     `json:"notifications_enabled,omitempty"`
-	Is5050Outcome           *bool                     `json:"is_50_50_outcome,omitempty"`
-	NegRisk                 *bool                     `json:"neg_risk,omitempty"`
-	NegRiskMarketID         string                    `json:"neg_risk_market_id,omitempty"`
-	NegRiskRequestID        string                    `json:"neg_risk_request_id,omitempty"`
-	MinimumOrderSize        String                    `json:"minimum_order_size,omitempty"`
-	MinimumTickSize         String                    `json:"minimum_tick_size,omitempty"`
-	MakerBaseFee            *Float64                  `json:"maker_base_fee,omitempty"`
-	TakerBaseFee            *Float64                  `json:"taker_base_fee,omitempty"`
-	SecondsDelay            Int                       `json:"seconds_delay,omitempty"`
-	EndDateISO              String                    `json:"end_date_iso,omitempty"`
-	GameStartTime           String                    `json:"game_start_time,omitempty"`
-	Rewards                 json.RawMessage           `json:"rewards,omitempty"`
-	Tags                    []string                  `json:"tags,omitempty"`
-	Tokens                  []MarketNotificationToken `json:"tokens,omitempty"`
+	ConditionID             string `json:"condition_id,omitempty"`
+	Market                  string `json:"market,omitempty"`
+	Question                string `json:"question,omitempty"`
+	QuestionID              string `json:"question_id,omitempty"`
+	Description             string `json:"description,omitempty"`
+	MarketSlug              string `json:"market_slug,omitempty"`
+	EventSlug               string `json:"eventSlug,omitempty"`
+	EventTitle              string `json:"eventTitle,omitempty"`
+	SeriesSlug              string `json:"seriesSlug,omitempty"`
+	SeriesTitle             string `json:"seriesTitle,omitempty"`
+	Icon                    string `json:"icon,omitempty"`
+	Image                   string `json:"image,omitempty"`
+	FPMM                    string `json:"fpmm,omitempty"`
+	Active                  *bool  `json:"active,omitempty"`
+	Closed                  *bool  `json:"closed,omitempty"`
+	Archived                *bool  `json:"archived,omitempty"`
+	AcceptingOrders         *bool  `json:"accepting_orders,omitempty"`
+	AcceptingOrderTimestamp String `json:"accepting_order_timestamp,omitempty"`
+	EnableOrderBook         *bool  `json:"enable_order_book,omitempty"`
+	NotificationsEnabled    *bool  `json:"notifications_enabled,omitempty"`
+	Is5050Outcome           *bool  `json:"is_50_50_outcome,omitempty"`
+	NegRisk                 *bool  `json:"neg_risk,omitempty"`
+	NegRiskMarketID         string `json:"neg_risk_market_id,omitempty"`
+	NegRiskRequestID        string `json:"neg_risk_request_id,omitempty"`
+	MinimumOrderSize        String `json:"minimum_order_size,omitempty"`
+	MinimumTickSize         String `json:"minimum_tick_size,omitempty"`
+	// MakerBaseFee is the legacy maker base fee.
+	// Deprecated: read ClobMarketInfo.FeeDetails (fd) or gamma.Market.FeeSchedule instead.
+	MakerBaseFee *Float64 `json:"maker_base_fee,omitempty"`
+	// TakerBaseFee is the legacy taker base fee.
+	// Deprecated: read ClobMarketInfo.FeeDetails (fd) or gamma.Market.FeeSchedule instead.
+	TakerBaseFee  *Float64                  `json:"taker_base_fee,omitempty"`
+	SecondsDelay  Int                       `json:"seconds_delay,omitempty"`
+	EndDateISO    String                    `json:"end_date_iso,omitempty"`
+	GameStartTime String                    `json:"game_start_time,omitempty"`
+	Rewards       json.RawMessage           `json:"rewards,omitempty"`
+	Tags          []string                  `json:"tags,omitempty"`
+	Tokens        []MarketNotificationToken `json:"tokens,omitempty"`
 }
 
 // ChildCommentNotificationPayload is the payload for CHILD_COMMENT_CREATED (6).

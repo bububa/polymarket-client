@@ -405,27 +405,6 @@ func (c *Client) GetNegRiskByTokenID(ctx context.Context, tokenID string, out *N
 	return c.do(ctx, http.MethodGet, "/neg-risk/"+url.PathEscape(tokenID), nil, nil, 0, out)
 }
 
-// GetFeeRate returns the trading fee rate for a single token.
-func (c *Client) GetFeeRate(ctx context.Context, tokenID string, out *FeeRateResponse) error {
-	return c.do(ctx, http.MethodGet, "/fee-rate", url.Values{"token_id": []string{tokenID}}, nil, 0, out)
-}
-
-// GetFeeRateByTokenID returns the trading fee rate for a token by its ID.
-func (c *Client) GetFeeRateByTokenID(ctx context.Context, tokenID string, out *FeeRateResponse) error {
-	return c.do(ctx, http.MethodGet, "/fee-rate/"+url.PathEscape(tokenID), nil, nil, 0, out)
-}
-
-// GetBatchPricesHistory retrieves historical price data for multiple tokens in a batch request (1 to 20 markets).
-func (c *Client) GetBatchPricesHistory(ctx context.Context, params BatchPriceHistoryParams, out *BatchPriceHistoryResponse) error {
-	if len(params.Markets) == 0 {
-		return errors.New("polymarket: at least one market asset ID is required")
-	}
-	if len(params.Markets) > MaxBatchPriceHistoryMarkets {
-		return fmt.Errorf("polymarket: POST /batch-prices-history supports at most %d markets, got %d", MaxBatchPriceHistoryMarkets, len(params.Markets))
-	}
-	return c.do(ctx, http.MethodPost, "/batch-prices-history", nil, params, 0, out)
-}
-
 // GetCurrentRebates returns the current rebate rates for the authenticated user.
 func (c *Client) GetCurrentRebates(ctx context.Context, params RebateParams) ([]Rebate, error) {
 	var out []Rebate

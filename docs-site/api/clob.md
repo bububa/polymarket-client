@@ -28,8 +28,6 @@ Go client for Polymarket CLOB v2 & Protocol V2 API.
 | `GetLastTradesPrices` / `GetLastTradesPricesByQuery` | Batch last trades (`POST` / `GET` max 500) |
 | `GetTickSize` / `GetTickSizeByTokenID` | Tick size (`GET /tick-size`, `/tick-size/:id`) |
 | `GetNegRisk` / `GetNegRiskByTokenID` | Neg-risk flag (`GET /neg-risk`, `/neg-risk/:id`) |
-| `GetFeeRate` / `GetFeeRateByTokenID` | Fee rate (`GET /fee-rate`, `/fee-rate/:id`) |
-| `GetBatchPricesHistory` | Batch historical prices (`POST /batch-prices-history`) |
 | `GetMarketTradesEvents` / `GetMarketsLiveActivity` | Live market activity snapshot (`GET /markets/live-activity/:id` / `POST /markets/live-activity`) |
 
 ## Auth, Keys & Session Signers
@@ -40,7 +38,7 @@ Go client for Polymarket CLOB v2 & Protocol V2 API.
 | `GetAPIKeys` / `DeleteAPIKey` | L2 | List or revoke the current API key |
 | `CreateReadonlyAPIKey` / `GetReadonlyAPIKeys` / `DeleteReadonlyAPIKey` | L2 | Manage read-only API keys |
 | `GetClosedOnlyMode` | L2 | Check ban / closed-only status |
-| `GetRateLimitTier` | L2 | Inspect current rate-limit tier (`GET /v1/user/rate-limit-tier`) |
+| `GetRateLimitTier` | L2 | Inspect current rate-limit tier (`GET /v1/user/rate-limit-tier`, incl. `RateLimitMultiplier` & `EffectiveLimits`) |
 | `GetSessionSigners` | L2 | List authorized deposit-wallet session signers (`GET /v1/user/session-signers`) |
 | `AuthorizeSessionSigner` / `RevokeSessionSigner` | Relayer | Authorize or revoke deposit-wallet session signers |
 
@@ -48,7 +46,7 @@ Go client for Polymarket CLOB v2 & Protocol V2 API.
 
 | Method | Description |
 |---|---|
-| `PostOrder` | Place single order (`POST /order`, supports independent `PostOnly` and `DeferExec`) |
+| `PostOrder` | Place single order (`POST /order`, supports independent `PostOnly` and `DeferExec`; check `resp.IsAccepted()` to detect placement-time `canceled` status) |
 | `PostOrders` | Place batch orders (`POST /orders`, 1..15 orders, per-order JSON flags) |
 | `CancelOrder` | Cancel by ID (`DELETE /order`) |
 | `CancelOrders` | Cancel multiple (`DELETE /orders`, 1..1000 IDs) |
@@ -58,7 +56,7 @@ Go client for Polymarket CLOB v2 & Protocol V2 API.
 | `GetOrder` | Get order by ID (`GET /data/order/:id`) |
 | `GetOpenOrders` / `GetOpenOrdersPage` | Current page of open orders (`GET /data/orders`; `asset_id` requires `market`) |
 | `GetWalletOpenOrders` | Deposit-wallet open orders across API/session keys (`GET /data/wallet-open-orders`) |
-| `GetTrades` | User trade history (`GET /data/trades`) |
+| `GetTrades` | User trade history (`GET /data/trades`; `Trade.MatchedAt()` prefers microsecond `MatchTimeMicro`) |
 | `IsOrderScoring` | Check order scoring (`GET /order-scoring`) |
 | `AreOrdersScoring` / `AreOrdersScoringByQuery` | Batch scoring check (`POST` / `GET /orders-scoring`) |
 | `GetBalanceAllowance` / `UpdateBalanceAllowance` | Query or refresh (`GET /balance-allowance/update`) balance/allowance (`COLLATERAL`, `CONDITIONAL`, `CONDITIONAL-V2`) |
@@ -69,8 +67,9 @@ Go client for Polymarket CLOB v2 & Protocol V2 API.
 
 - **Protocol V2 Exchange V3 signing**: pass `WithSignOrderProtocolV2(true)` (domain version `"3"`) and optionally `WithSignOrderSessionSigner(true)` (ERC-6492 wrapper) to `SignOrder`, or configure `WithOrderBuilderSessionSigner(true)` / `CreateOrderOptions{ProtocolV2: true}` on `OrderBuilder`.
 - **Deposit Wallet derivation & session-signer batches**: `DeriveDepositWalletAddress` defaults to ERC-1967 Beacon derivation (`DeriveBeaconDepositWalletAddress`); use `DeriveUupsDepositWalletAddress` for legacy UUPS wallets or `ResolveDepositWalletAddress` to auto-detect on-chain via factory `beacon()`. Set `SessionSigner: true` on `DepositWalletBatchArgs` / `DepositWalletCTFArgs` for ERC-6492-wrapped `WALLET` batches.
-- **Protocol V2 position ops**: `NormalizeV2ConditionID`, `BuildV2SplitPositionTx`, `BuildV2MergePositionsTx`, `BuildV2RedeemPositionTx`, RPC/Relayer/DepositWallet wrappers, `V2PositionBalance`, `V2GetPayout`.
+- **Protocol V2 position ops**: `NormalizeV2ConditionID`, `MaxApprovalAmount()` (returns `MAX_UINT256`, required for pUSD approvals starting Dec 29, 2026), `BuildV2SplitPositionTx`, `BuildV2MergePositionsTx`, `BuildV2RedeemPositionTx`, RPC/Relayer/DepositWallet wrappers, `V2PositionBalance`, `V2GetPayout`.
 - **Protocol V2 NegRisk Router ops**: `NormalizeV2NegRiskEventID`, `ParseV2NegRiskConditionID`, `BuildV2ConvertTx` / `V2Convert*`, `BuildV2HorizontalSplitTx` / `V2HorizontalSplit*`, and `BuildV2HorizontalMergeTx` / `V2HorizontalMerge*` (direct RPC, SAFE/PROXY Relayer, and Deposit Wallet).
+- **Protocol V2 Directional Router ops**: `NormalizeV2DirectionalEventID`, `ParseV2DirectionalConditionID`, `IsV2DirectionalConditionID`, `BuildV2SplitDirectionalTx` / `V2SplitDirectional*`, and `BuildV2MergeDirectionalTx` / `V2MergeDirectional*` (direct RPC, SAFE/PROXY Relayer, and Deposit Wallet).
 - **Legacy v1 CTF helpers**: `SplitPosition*`, `MergePositions*`, `RedeemPositions*`, `RedeemNegRisk*`, `ConvertPositions*`.
 - **Combinatorial RFQ**: use the dedicated `combo` and `combo/ws` packages (legacy single-market `/rfq/*` endpoints have been removed).
 

@@ -556,3 +556,28 @@ func TestGammaSDKParityRemediation(t *testing.T) {
 		t.Fatal("expected error for whitespace address on GetPublicProfile")
 	}
 }
+
+func TestWave6GammaDirectionalMetadata(t *testing.T) {
+	var ev Event
+	raw := `{"id":570555,"version":"v2","moduleType":"directional","markets":[{"id":1,"instrumentKind":"threshold","instrumentIndex":1},{"id":2,"instrumentKind":"bucket","instrumentIndex":0},{"id":3,"instrumentKind":"void"}]}`
+	if err := json.Unmarshal([]byte(raw), &ev); err != nil {
+		t.Fatalf("unmarshal directional Event: %v", err)
+	}
+	if ev.ModuleType != "directional" {
+		t.Fatalf("Event.ModuleType = %q, want directional", ev.ModuleType)
+	}
+	if len(ev.Markets) != 3 {
+		t.Fatalf("len(Markets) = %d, want 3", len(ev.Markets))
+	}
+	inst0 := ev.Markets[0].Instrument()
+	if inst0 == nil || inst0.Kind != MarketInstrumentKindThreshold || inst0.Index != 1 {
+		t.Fatalf("Markets[0].Instrument() = %+v, want threshold/1", inst0)
+	}
+	inst1 := ev.Markets[1].Instrument()
+	if inst1 == nil || inst1.Kind != MarketInstrumentKindBucket || inst1.Index != 0 {
+		t.Fatalf("Markets[1].Instrument() = %+v, want bucket/0", inst1)
+	}
+	if inst2 := ev.Markets[2].Instrument(); inst2 != nil {
+		t.Fatalf("Markets[2].Instrument() = %+v, want nil when instrumentIndex is missing", inst2)
+	}
+}

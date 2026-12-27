@@ -126,6 +126,11 @@ const (
 	// should prefer deposit wallets when applicable.
 	ContractAddressGnosisSafeFactory = "0xaacfeea03eb1561c4e67d661e40682bd20e3541b"
 
+	// ContractAddressSafeMultisendCallOnly is the Gnosis Safe MultiSendCallOnly
+	// contract on Polygon mainnet, used when Safe wallets batch multiple Router calls
+	// (such as multi-call Directional plans).
+	ContractAddressSafeMultisendCallOnly = "0x40A2aCCbd92BCA938b02010E17A5b8929b49130D"
+
 	// ContractAddressPolymarketProxyFactory is Polymarket's proxy wallet factory.
 	//
 	// Used by legacy PROXY wallet onboarding and PROXY relayer flows.
@@ -258,6 +263,10 @@ type ContractConfig struct {
 	// GnosisSafeFactory is the factory used for legacy SAFE wallet deployments.
 	GnosisSafeFactory common.Address
 
+	// SafeMultisendCallOnly is the Gnosis Safe MultiSendCallOnly contract used for
+	// multi-call Safe batches (e.g. Directional collateral-return and split plans).
+	SafeMultisendCallOnly common.Address
+
 	// ProxyFactory is Polymarket's legacy proxy wallet factory.
 	ProxyFactory common.Address
 
@@ -321,6 +330,7 @@ var contractConfigs = map[int64]ContractConfig{
 		CTFCollateralAdapter:        common.HexToAddress(ContractAddressCTFCollateralAdapter),
 		NegRiskCTFCollateralAdapter: common.HexToAddress(ContractAddressNegRiskCTFCollateralAdapter),
 		GnosisSafeFactory:           common.HexToAddress(ContractAddressGnosisSafeFactory),
+		SafeMultisendCallOnly:       common.HexToAddress(ContractAddressSafeMultisendCallOnly),
 		ProxyFactory:                common.HexToAddress(ContractAddressPolymarketProxyFactory),
 		DepositWalletFactory:        common.HexToAddress(ContractAddressDepositWalletFactory),
 		DepositWalletImplementation: common.HexToAddress(ContractAddressDepositWalletImplementation),

@@ -50,20 +50,6 @@ type CancelWalletOrdersRequest struct {
 	All      bool     `json:"all,omitempty"`
 }
 
-// BatchPriceHistoryParams is the request body for POST /batch-prices-history.
-type BatchPriceHistoryParams struct {
-	// Markets lists the market asset IDs (token/position IDs, 1 to 20) to query.
-	Markets []string `json:"markets"`
-	// StartTS is the start Unix timestamp.
-	StartTS int64 `json:"start_ts,omitempty"`
-	// EndTS is the end Unix timestamp.
-	EndTS int64 `json:"end_ts,omitempty"`
-	// Fidelity controls the data point density.
-	Fidelity int `json:"fidelity,omitempty"`
-	// Interval sets the bucket size (e.g. "5m", "1h").
-	Interval string `json:"interval,omitempty"`
-}
-
 // RebateParams filters current maker rebate requests.
 type RebateParams struct {
 	// Date filters by reward date.

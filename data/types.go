@@ -75,6 +75,52 @@ const (
 	TokenModuleDirectional TokenModule = "directional"
 )
 
+// InstrumentKind identifies the instrument role inside a directional range event.
+type InstrumentKind string
+
+const (
+	InstrumentKindBucket    InstrumentKind = "bucket"
+	InstrumentKindVoid      InstrumentKind = "void"
+	InstrumentKindThreshold InstrumentKind = "threshold"
+)
+
+// Instrument identifies a directional market instrument and the event's bucket count.
+type Instrument struct {
+	Kind        InstrumentKind `json:"kind"`
+	Index       pmtypes.Int    `json:"index"`
+	BucketCount pmtypes.Int    `json:"bucket_count"`
+}
+
+// MarketMetadata identifies the on-chain contract module and, for directional
+// markets, the specific instrument attached to a position.
+type MarketMetadata struct {
+	Module     TokenModule `json:"module"`
+	ModuleID   pmtypes.Int `json:"module_id"`
+	Instrument *Instrument `json:"instrument,omitempty"`
+}
+
+// Activity type constants returned by GET /v2/activity and accepted by ActivityParams.Types.
+const (
+	ActivityTypeTrade              = "TRADE"
+	ActivityTypeSplit              = "SPLIT"
+	ActivityTypeMerge              = "MERGE"
+	ActivityTypeRedeem             = "REDEEM"
+	ActivityTypeReward             = "REWARD"
+	ActivityTypeConversion         = "CONVERSION"
+	ActivityTypeMigration          = "MIGRATION"
+	ActivityTypeMakerRebate        = "MAKER_REBATE"
+	ActivityTypeTakerRebate        = "TAKER_REBATE"
+	ActivityTypeReferralReward     = "REFERRAL_REWARD"
+	ActivityTypeYield              = "YIELD"
+	ActivityTypeDeposit            = "DEPOSIT"
+	ActivityTypeWithdrawal         = "WITHDRAWAL"
+	ActivityTypeTip                = "TIP"
+	ActivityTypeDirectionalSplit   = "DIRECTIONAL_SPLIT"
+	ActivityTypeDirectionalMerge   = "DIRECTIONAL_MERGE"
+	ActivityTypeThresholdCompose   = "THRESHOLD_COMPOSE"
+	ActivityTypeThresholdDecompose = "THRESHOLD_DECOMPOSE"
+)
+
 // ServiceStatus is returned by GET /v2/status.
 type ServiceStatus struct {
 	AgeSeconds int64              `json:"age_seconds"`
@@ -155,6 +201,7 @@ type Position struct {
 	Name               string          `json:"name"`
 	ProfileImage       string          `json:"profile_image"`
 	Verified           bool            `json:"verified"`
+	Metadata           *MarketMetadata `json:"metadata,omitempty"`
 	Raw                json.RawMessage `json:"-"`
 }
 
@@ -353,6 +400,7 @@ type Activity struct {
 	Title                 string          `json:"title"`
 	Slug                  string          `json:"slug"`
 	Icon                  string          `json:"icon"`
+	EventID               pmtypes.String  `json:"event_id,omitempty"`
 	EventSlug             string          `json:"event_slug"`
 	Outcome               string          `json:"outcome"`
 	OutcomeIndex          pmtypes.Int     `json:"outcome_index"`

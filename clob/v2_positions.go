@@ -94,12 +94,22 @@ func (c *Client) v2Contracts() (ContractConfig, error) {
 	return contracts, nil
 }
 
+// MaxApprovalAmount returns a copy of MAX_UINT256 (2^256 - 1).
+// Starting December 29, 2026, Polymarket Protocol V2 requires maximum pUSD
+// approvals on ExchangeV3 and Router; pass MaxApprovalAmount() to
+// BuildV2ApproveExchangeCollateralTx / BuildV2ApproveRouterCollateralTx.
+func MaxApprovalAmount() *big.Int {
+	return new(big.Int).Set(uint256Max)
+}
+
 // BuildV2ApproveRouterCollateralTx builds pUSD.approve(Router, amount) for Protocol V2 splits.
+// Pass MaxApprovalAmount() (MAX_UINT256) to satisfy the Dec 29, 2026 maximum-allowance rule.
 func (c *Client) BuildV2ApproveRouterCollateralTx(amount *big.Int, out *CTFTransaction) error {
 	return c.buildV2CollateralApprovalTx(amount, func(cc ContractConfig) common.Address { return cc.Router }, out)
 }
 
 // BuildV2ApproveExchangeCollateralTx builds pUSD.approve(ExchangeV3, amount) for Protocol V2 BUY orders.
+// Pass MaxApprovalAmount() (MAX_UINT256) to satisfy the Dec 29, 2026 maximum-allowance rule.
 func (c *Client) BuildV2ApproveExchangeCollateralTx(amount *big.Int, out *CTFTransaction) error {
 	return c.buildV2CollateralApprovalTx(amount, func(cc ContractConfig) common.Address { return cc.ExchangeV3 }, out)
 }

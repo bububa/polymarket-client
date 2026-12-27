@@ -41,18 +41,11 @@ func TestGetClobMarketInfoUsesV2EndpointAndFlexibleFields(t *testing.T) {
 func TestCLOBAdditionalMarketDataEndpoints(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/batch-prices-history":
-			if r.Method != http.MethodPost {
-				t.Fatalf("method = %s", r.Method)
-			}
-			_, _ = w.Write([]byte(`{"history":{"token-1":[{"t":"1713398400","p":"0.42"}]}}`))
 		case "/rebates/current":
 			if r.URL.Query().Get("date") != "2026-02-27" || r.URL.Query().Get("maker_address") != "0xmaker" {
 				t.Fatalf("rebate query = %s", r.URL.RawQuery)
 			}
 			_, _ = w.Write([]byte(`[{"date":"2026-02-27","condition_id":"0xcond","asset_address":"0xasset","maker_address":"0xmaker","rebated_fees_usdc":"0.237519"}]`))
-		case "/fee-rate/token-1":
-			_, _ = w.Write([]byte(`{"base_fee":30}`))
 		case "/tick-size/token-1":
 			_, _ = w.Write([]byte(`{"minimum_tick_size":0.01}`))
 		default:
@@ -62,23 +55,12 @@ func TestCLOBAdditionalMarketDataEndpoints(t *testing.T) {
 	defer srv.Close()
 
 	client := NewClient(srv.URL)
-	var history BatchPriceHistoryResponse
-	if err := client.GetBatchPricesHistory(context.Background(), BatchPriceHistoryParams{Markets: []string{"token-1"}}, &history); err != nil {
-		t.Fatal(err)
-	}
-	if len(history.History["token-1"]) != 1 || float64(history.History["token-1"][0].P) != 0.42 {
-		t.Fatalf("unexpected history: %+v", history)
-	}
 	rebates, err := client.GetCurrentRebates(context.Background(), RebateParams{Date: "2026-02-27", MakerAddress: "0xmaker"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(rebates) != 1 || float64(rebates[0].RebatedFeesUSDC) != 0.237519 {
 		t.Fatalf("unexpected rebates: %+v", rebates)
-	}
-	var fee FeeRateResponse
-	if err := client.GetFeeRateByTokenID(context.Background(), "token-1", &fee); err != nil || int(fee.BaseFee) != 30 {
-		t.Fatalf("fee=%+v err=%v", fee, err)
 	}
 	var tick TickSizeResponse
 	if err := client.GetTickSizeByTokenID(context.Background(), "token-1", &tick); err != nil || tick.MinimumTickSize != TickSizeHundredth {

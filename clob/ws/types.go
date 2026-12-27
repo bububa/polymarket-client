@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/bububa/polymarket-client/clob"
 )
@@ -94,6 +96,57 @@ func (*NewMarketEvent) isEvent()        {}
 func (*MarketResolvedEvent) isEvent()   {}
 func (*SportsResultUpdate) isEvent()    {}
 
+// OrderBookSequence identifies the position of an order book snapshot or level
+// update in its update stream. A different Epoch or a skipped Value means
+// updates were missed; resubscribe to receive a fresh snapshot.
+type OrderBookSequence struct {
+	// Epoch identifies the update stream; a new epoch restarts the counter.
+	Epoch string `json:"epoch"`
+	// Value is the number of level updates in the stream up to and including this event.
+	Value uint64 `json:"value"`
+}
+
+func parseOptionalBookEpoch(raw json.RawMessage) string {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return ""
+	}
+	var s string
+	if err := json.Unmarshal(trimmed, &s); err != nil {
+		return ""
+	}
+	return s
+}
+
+func parseOptionalBookSeq(raw json.RawMessage) *clob.Uint64 {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil
+	}
+	var digits string
+	if trimmed[0] == '"' {
+		if err := json.Unmarshal(trimmed, &digits); err != nil {
+			return nil
+		}
+	} else {
+		digits = string(trimmed)
+	}
+	if len(digits) == 0 {
+		return nil
+	}
+	for i := 0; i < len(digits); i++ {
+		if digits[i] < '0' || digits[i] > '9' {
+			return nil
+		}
+	}
+	v, err := strconv.ParseUint(digits, 10, 64)
+	if err != nil {
+		return nil
+	}
+	u := clob.Uint64(v)
+	return &u
+}
+
 // BookEvent carries an order book update.
 type BookEvent struct {
 	BaseEvent
@@ -107,8 +160,13 @@ type BookEvent struct {
 	Asks []clob.OrderSummary `json:"asks"`
 	// Timestamp is the event time.
 	Timestamp clob.Time `json:"timestamp"`
-	// Hash of the orderbook content
-	Hash string `json:"hash"`
+	// Hash is the legacy orderbook hash. May be empty since Dec 18, 2026;
+	// prefer Sequence() (Epoch + Seq) to detect missed updates.
+	Hash string `json:"hash,omitempty"`
+	// Epoch identifies the order book update stream when provided by CLOB.
+	Epoch string `json:"epoch,omitempty"`
+	// Seq is the per-epoch sequence number when provided by CLOB.
+	Seq *clob.Uint64 `json:"seq,omitempty"`
 	// MinOrderSize is the minimum order size for the asset when provided by CLOB.
 	MinOrderSize clob.Float64 `json:"min_order_size,omitempty"`
 	// TickSize is the asset's minimum price increment when provided by CLOB.
@@ -117,6 +175,32 @@ type BookEvent struct {
 	NegRisk *bool `json:"neg_risk,omitempty"`
 	// LastTradePrice is the most recent trade price when provided by CLOB.
 	LastTradePrice clob.Float64 `json:"last_trade_price,omitempty"`
+}
+
+// UnmarshalJSON decodes BookEvent while ignoring malformed epoch/seq metadata
+// rather than failing the entire order book event.
+func (b *BookEvent) UnmarshalJSON(data []byte) error {
+	type alias BookEvent
+	var aux struct {
+		alias
+		RawEpoch json.RawMessage `json:"epoch"`
+		RawSeq   json.RawMessage `json:"seq"`
+	}
+	if err := json.Unmarshal(data, &aux); err != nil {
+		return err
+	}
+	*b = BookEvent(aux.alias)
+	b.Epoch = parseOptionalBookEpoch(aux.RawEpoch)
+	b.Seq = parseOptionalBookSeq(aux.RawSeq)
+	return nil
+}
+
+// Sequence returns the parsed OrderBookSequence when both Epoch and Seq are present.
+func (b *BookEvent) Sequence() (OrderBookSequence, bool) {
+	if b == nil || b.Epoch == "" || b.Seq == nil {
+		return OrderBookSequence{}, false
+	}
+	return OrderBookSequence{Epoch: b.Epoch, Value: uint64(*b.Seq)}, true
 }
 
 // PriceChangeBatchEvent carries batch trade price update.
@@ -149,8 +233,39 @@ type PriceChangeEvent struct {
 	Size clob.Float64 `json:"size"`
 	// Side is the trade direction.
 	Side clob.Side `json:"side"`
-	// Hash of the orderbook content
-	Hash string `json:"hash"`
+	// Hash is the legacy orderbook hash. May be empty since Dec 18, 2026;
+	// prefer Sequence() (Epoch + Seq) to detect missed updates.
+	Hash string `json:"hash,omitempty"`
+	// Epoch identifies the order book update stream when provided by CLOB.
+	Epoch string `json:"epoch,omitempty"`
+	// Seq is the per-epoch sequence number when provided by CLOB.
+	Seq *clob.Uint64 `json:"seq,omitempty"`
+}
+
+// UnmarshalJSON decodes PriceChangeEvent while ignoring malformed epoch/seq metadata
+// rather than failing the price change event.
+func (p *PriceChangeEvent) UnmarshalJSON(data []byte) error {
+	type alias PriceChangeEvent
+	var aux struct {
+		alias
+		RawEpoch json.RawMessage `json:"epoch"`
+		RawSeq   json.RawMessage `json:"seq"`
+	}
+	if err := json.Unmarshal(data, &aux); err != nil {
+		return err
+	}
+	*p = PriceChangeEvent(aux.alias)
+	p.Epoch = parseOptionalBookEpoch(aux.RawEpoch)
+	p.Seq = parseOptionalBookSeq(aux.RawSeq)
+	return nil
+}
+
+// Sequence returns the parsed OrderBookSequence when both Epoch and Seq are present.
+func (p *PriceChangeEvent) Sequence() (OrderBookSequence, bool) {
+	if p == nil || p.Epoch == "" || p.Seq == nil {
+		return OrderBookSequence{}, false
+	}
+	return OrderBookSequence{Epoch: p.Epoch, Value: uint64(*p.Seq)}, true
 }
 
 // TickSizeChangeEvent carries a tick size update notification.
@@ -277,6 +392,8 @@ type TradeEvent struct {
 	Status TradeStatus `json:"status"`
 	// MatchTime is when the trade matched. Accepts both match_time and matchtime.
 	MatchTime clob.Time `json:"match_time"`
+	// MatchTimeMicro is the microsecond-precision Unix match timestamp, when provided.
+	MatchTimeMicro clob.String `json:"match_time_micro,omitempty"`
 	// LastUpdate is the last status update time.
 	LastUpdate clob.Time `json:"last_update"`
 	// Outcome is the outcome label.
@@ -313,6 +430,18 @@ func (t *TradeEvent) UnmarshalJSON(data []byte) error {
 		t.MatchTime = aux.MatchTimeLegacy
 	}
 	return nil
+}
+
+// MatchedAt returns the trade match timestamp with microsecond precision when
+// MatchTimeMicro is present, falling back to MatchTime.
+func (t *TradeEvent) MatchedAt() time.Time {
+	if t == nil {
+		return time.Time{}
+	}
+	if parsed, ok := clob.ParseMatchTimeMicro(string(t.MatchTimeMicro)); ok {
+		return parsed
+	}
+	return t.MatchTime.Time()
 }
 
 // BestBidAskEvent carries top-of-book bid/ask update.

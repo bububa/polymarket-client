@@ -494,9 +494,6 @@ err = client.UpdateBalanceAllowance(ctx, clob.BalanceAllowanceParams{
 | `GetTickSize`                  | `/tick-size`                   | Min price increment by token                |
 | `GetTickSizeByTokenID`         | `/tick-size/:id`               | Min price increment by token ID             |
 | `GetNegRisk` / `GetNegRiskByTokenID` | `/neg-risk`, `/neg-risk/:id` | Neg-risk flag for token                   |
-| `GetFeeRate`                   | `/fee-rate`                    | Fee rate for token                          |
-| `GetFeeRateByTokenID`          | `/fee-rate/:id`                | Fee rate by token ID                        |
-| `GetBatchPricesHistory`        | `/batch-prices-history`        | Batch price history (POST, 1..20 markets)   |
 | `GetMarketTradesEvents`        | `/markets/live-activity/:id`   | Live trade activity for market              |
 | `GetMarketsLiveActivity`       | `/markets/live-activity`       | Batch live trade activity (POST)            |
 
@@ -504,8 +501,8 @@ err = client.UpdateBalanceAllowance(ctx, clob.BalanceAllowanceParams{
 
 | Method                   | Endpoint                     | Description                                                   |
 | ------------------------ | ---------------------------- | ------------------------------------------------------------- |
-| `GetRateLimitTier`       | `/v1/user/rate-limit-tier`   | Current API key rate-limit tier                               |
-| `PostOrder`              | `/order`                     | Submit single order (supports `postOnly`, `deferExec`)        |
+| `GetRateLimitTier`       | `/v1/user/rate-limit-tier`   | Current API key rate-limit tier (incl. `RateLimitMultiplier` & `EffectiveLimits`) |
+| `PostOrder`              | `/order`                     | Submit single order (supports `postOnly`, `deferExec`, `PostOrderResponse.IsAccepted()`) |
 | `PostOrders`             | `/orders`                    | Submit batch orders (1..15 orders; per-order JSON flags)      |
 | `CancelOrder`            | `/order`                     | Cancel by order ID                                            |
 | `CancelOrders`           | `/orders`                    | Cancel multiple orders (1..1000 IDs)                          |

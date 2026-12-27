@@ -114,3 +114,151 @@ func TestCollateralReturnClientPlanAndSubmit(t *testing.T) {
 		t.Fatal("expected unauthenticated Submit to fail")
 	}
 }
+
+func TestCollateralReturnDirectionalPlanSplitAndSubmit(t *testing.T) {
+	const (
+		walletAddr = "0x1111111111111111111111111111111111111111"
+		eventHex   = "0x044f3ac2e5a585735d4292855e9eb6b238000600000000000000000000"
+		condHex    = eventHex + "8001"
+	)
+
+	var seenRequests []map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Fatalf("decode %s: %v", r.URL.Path, err)
+		}
+		body["_path"] = r.URL.Path
+		seenRequests = append(seenRequests, body)
+		switch r.URL.Path {
+		case "/v1/positions/plan":
+			if body["operation"] == "split" {
+				_, _ = w.Write([]byte(`{
+					"plan_hash":"0xsplitplan",
+					"chain_id":137,
+					"wallet":"0x1111111111111111111111111111111111111111",
+					"scope":"directional_split",
+					"block_number":"70000010",
+					"starting_pusd":"10.000000",
+					"net_pusd_out":"-2.500000",
+					"final_pusd":"7.500000",
+					"operations":[{
+						"kind":"split_directional",
+						"event_id":"0x044f3ac2e5a585735d4292855e9eb6b238000600000000000000000000",
+						"low_line":1,
+						"high_line":3,
+						"amount":"2500000",
+						"pusd_out":"0",
+						"pusd_in":"2500000",
+						"source_merge":{
+							"transaction_hash":"0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+							"log_index":4,
+							"original_amount":"5000000",
+							"outstanding_amount":"2500000"
+						}
+					}],
+					"operation_count":1,
+					"truncated":false,
+					"estimated_cost":0.02,
+					"required_pusd_input":"2.500000",
+					"required_positions":[],
+					"position_summary":{"consumed":[],"created":[{"position_id":"200","amount":"2500000"}]},
+					"candidate_position_ids":["200"],
+					"router_calls":[{"to":"0x12121212006e4CD160D18e3f00711DA5c3372600","data":"0xdeadbeef"},{"to":"0x12121212006e4CD160D18e3f00711DA5c3372600","data":"0xfeedface"}]
+				}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{
+				"plan_hash":"0xdirplan",
+				"chain_id":137,
+				"wallet":"0x1111111111111111111111111111111111111111",
+				"scope":"directional",
+				"block_number":"70000005",
+				"starting_pusd":"10.000000",
+				"net_pusd_out":"2.000000",
+				"final_pusd":"12.000000",
+				"operations":[{"kind":"merge_directional","event_id":"0x044f3ac2e5a585735d4292855e9eb6b238000600000000000000000000","low_line":1,"high_line":4,"amount":"2000000","pusd_out":"2000000"}],
+				"operation_count":1,
+				"truncated":false,
+				"estimated_cost":0.01,
+				"required_pusd_input":"0.000000",
+				"required_positions":[],
+				"position_summary":{"consumed":[],"created":[]},
+				"candidate_position_ids":[],
+				"router_calls":[{"to":"0x12121212006e4CD160D18e3f00711DA5c3372600","data":"0x12345678"}]
+			}`))
+		case "/v1/positions/plan/submit":
+			_, _ = w.Write([]byte(`{"transactionID":"tx-dir-plan-1","state":"STATE_NEW","transactionHash":"0xbbbb"}`))
+		default:
+			t.Fatalf("unexpected path %s", r.URL.Path)
+		}
+	}))
+	defer srv.Close()
+
+	client := NewCollateralReturnClient(CollateralReturnConfig{
+		Host:               srv.URL,
+		RelayerCredentials: &relayer.Credentials{APIKey: "rk-1", Address: walletAddr},
+	})
+
+	// 1. PlanDirectional
+	var dirPlan DirectionalPlanResponse
+	if err := client.PlanDirectional(context.Background(), walletAddr, &dirPlan); err != nil {
+		t.Fatalf("PlanDirectional: %v", err)
+	}
+	if dirPlan.Scope != CollateralReturnScopeDirectional || len(dirPlan.Operations) != 1 || dirPlan.Operations[0].Kind != CollateralReturnOpMergeDirectional {
+		t.Fatalf("unexpected dirPlan: %+v", dirPlan)
+	}
+	if dirPlan.Operations[0].LowLine == nil || *dirPlan.Operations[0].LowLine != 1 || dirPlan.Operations[0].HighLine == nil || *dirPlan.Operations[0].HighLine != 4 {
+		t.Fatalf("unexpected lines: %+v", dirPlan.Operations[0])
+	}
+
+	// 2. PlanDirectionalSplit with ConditionID -> bytes32 event_id & normalized max_pusd_input
+	var splitPlan DirectionalPlanResponse
+	if err := client.PlanDirectionalSplit(context.Background(), DirectionalSplitPlanRequest{
+		Wallet:      walletAddr,
+		MaxSpend:    "2.500",
+		ConditionID: condHex,
+	}, &splitPlan); err != nil {
+		t.Fatalf("PlanDirectionalSplit: %v", err)
+	}
+	if splitPlan.Scope != CollateralReturnScopeDirectionalSplit || len(splitPlan.RouterCalls) != 2 {
+		t.Fatalf("unexpected splitPlan: %+v", splitPlan)
+	}
+	if splitPlan.Operations[0].SourceMerge == nil || splitPlan.Operations[0].SourceMerge.LogIndex != 4 {
+		t.Fatalf("unexpected source_merge: %+v", splitPlan.Operations[0].SourceMerge)
+	}
+	if seenRequests[1]["max_pusd_input"] != "2.5" || seenRequests[1]["event_id"] != eventHex+"000000" {
+		t.Fatalf("unexpected split wire body: %+v", seenRequests[1])
+	}
+
+	// 3. SubmitDirectional -> POST /v1/positions/plan/submit
+	var submitResp relayer.SubmitTransactionResponse
+	err := client.SubmitDirectional(context.Background(), DirectionalPlanSubmitRequest{
+		PlanHash: splitPlan.PlanHash,
+		Scope:    splitPlan.Scope,
+		Envelope: relayer.SubmitTransactionRequest{Type: relayer.NonceTypeWallet, From: walletAddr},
+	}, &submitResp)
+	if err != nil {
+		t.Fatalf("SubmitDirectional: %v", err)
+	}
+	if submitResp.TransactionID != "tx-dir-plan-1" || seenRequests[2]["_path"] != "/v1/positions/plan/submit" || seenRequests[2]["scope"] != "directional_split" {
+		t.Fatalf("unexpected submit: resp=%+v req=%+v", submitResp, seenRequests[2])
+	}
+
+	// 4. Validation errors on MaxSpend & Scope
+	for _, badSpend := range []string{"", "0", "0.0000001", "1000000000.000001", "-1", "1e2", "abc"} {
+		if err := client.PlanDirectionalSplit(context.Background(), DirectionalSplitPlanRequest{
+			Wallet:   walletAddr,
+			MaxSpend: badSpend,
+		}, &splitPlan); err == nil {
+			t.Fatalf("expected error for invalid MaxSpend %q", badSpend)
+		}
+	}
+	if err := client.SubmitDirectional(context.Background(), DirectionalPlanSubmitRequest{
+		PlanHash: "0x1",
+		Scope:    CollateralReturnScope("invalid"),
+		Envelope: relayer.SubmitTransactionRequest{Type: relayer.NonceTypeWallet},
+	}, &submitResp); err == nil {
+		t.Fatal("expected error for invalid directional submit scope")
+	}
+}

@@ -224,11 +224,56 @@ func NewAPIError(resp *http.Response, body, requestBody []byte) *APIError {
 		case payload.Message != "":
 			err.Message = strings.TrimSpace(payload.Message)
 		}
+		if err.Code == "" && statusCode != http.StatusBadRequest && isSnakeCaseErrorCode(err.Message) {
+			err.Code = err.Message
+		}
 	}
 	if err.Message == "" {
 		err.Message = strings.TrimSpace(string(body))
 	}
 	return err
+}
+
+// isSnakeCaseErrorCode reports whether s is a pure lower-case or upper-case
+// snake_case identifier (matching ^(?:[a-z][a-z0-9]*(?:_[a-z0-9]+)*|[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*)$).
+func isSnakeCaseErrorCode(s string) bool {
+	if len(s) == 0 {
+		return false
+	}
+	var upper bool
+	switch {
+	case s[0] >= 'a' && s[0] <= 'z':
+		upper = false
+	case s[0] >= 'A' && s[0] <= 'Z':
+		upper = true
+	default:
+		return false
+	}
+	prevUnderscore := false
+	for i := 1; i < len(s); i++ {
+		c := s[i]
+		if c == '_' {
+			if prevUnderscore || i == len(s)-1 {
+				return false
+			}
+			prevUnderscore = true
+			continue
+		}
+		prevUnderscore = false
+		if c >= '0' && c <= '9' {
+			continue
+		}
+		if upper {
+			if c < 'A' || c > 'Z' {
+				return false
+			}
+		} else {
+			if c < 'a' || c > 'z' {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func parseRetryAfter(value string, now time.Time) (time.Duration, int, bool) {
