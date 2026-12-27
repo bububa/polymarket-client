@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -41,6 +42,17 @@ type Client struct {
 	WriteHeaders     HeaderWriterFunc
 	OnResponse       func(*http.Response)
 	MaxResponseBytes int64
+}
+
+var errIncompleteSuccess = errors.New("incomplete successful HTTP response")
+
+// SubmissionError marks an unreadable 2xx receipt without hiding the read
+// error or reclassifying local validation errors and HTTP rejections.
+func SubmissionError(err, unknown error) error {
+	if errors.Is(err, errIncompleteSuccess) {
+		return fmt.Errorf("%w: %w", unknown, err)
+	}
+	return err
 }
 
 type APIError struct {
@@ -173,6 +185,9 @@ func (c *Client) DoJSONWithHeaders(ctx context.Context, method, path string, que
 	}
 	payload, err := ReadResponseBody(resp.Body, c.MaxResponseBytes)
 	if err != nil {
+		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+			return fmt.Errorf("%w: read response: %w", errIncompleteSuccess, err)
+		}
 		return fmt.Errorf("read response: %w", err)
 	}
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {

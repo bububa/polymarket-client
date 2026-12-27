@@ -121,7 +121,7 @@ func TestWaitForComboFillOnlyPolls(t *testing.T) {
 		case 1:
 			fmt.Fprint(w, `{"rfq_id":"id","status":"MATCHED"}`)
 		case 2:
-			fmt.Fprint(w, `{"rfq_id":"id","status":"CONFIRMED","tx_hash":"0x1"}`)
+			fmt.Fprint(w, `{"rfq_id":"id","status":"CONFIRMED","tx_hash":"0xabababababababababababababababababababababababababababababababab"}`)
 		case 3:
 			fmt.Fprint(w, `{"rfq_id":"id","status":"FAILED"}`)
 		case 4:
@@ -133,7 +133,7 @@ func TestWaitForComboFillOnlyPolls(t *testing.T) {
 	defer srv.Close()
 	c := NewBuilderRFQClient(BuilderRFQConfig{Host: srv.URL, Credentials: &clob.Credentials{Key: "k", Secret: "c2VjcmV0", Passphrase: "p"}, AuthAddress: "0x" + strings.Repeat("1", 40)})
 	var out BuilderRFQStatusResponse
-	if err := c.WaitForComboFill(t.Context(), "id", time.Millisecond, &out); err != nil || out.TxHash != "0x1" {
+	if err := c.WaitForComboFill(t.Context(), "id", time.Millisecond, &out); err != nil || out.TxHash != "0xabababababababababababababababababababababababababababababababab" {
 		t.Fatalf("%v %+v", err, out)
 	}
 	if err := c.WaitForComboFill(t.Context(), "id", 0, &out); err != nil || out.Status != "FAILED" || out.TxHash != "" {

@@ -10,6 +10,9 @@ import (
 	pmtypes "github.com/bububa/polymarket-client/shared"
 )
 
+// Decimal is the shared exact decimal JSON type.
+type Decimal = pmtypes.Decimal
+
 // Transaction status values returned on DepositTransaction.Status.
 const (
 	TransactionStatusDepositDetected   = "DEPOSIT_DETECTED"

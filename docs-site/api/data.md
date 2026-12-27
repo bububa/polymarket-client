@@ -42,7 +42,15 @@ client := data.New(data.Config{Host: "https://data-api.polymarket.com"})
 
 ## Query filters
 
-Pass one condition per slice element, with a `0x` prefix and 62 or 64 hex digits. Leave optional selectors nil to omit them. An explicit empty selector or an all-blank condition list fails locally. The client trims conditions, normalizes hex case and removes duplicates in input order before counting. Event IDs must be positive and also count once. The usual maximum is 20 distinct IDs. Token lookup has its own smaller condition limit.
+Pass one condition per slice element, with a `0x` prefix and 62 or 64 hex digits. Split existing CSV strings before assigning them to `Conditions`. The client joins the values for transmission. Supply a 0x-prefixed, 20-byte wallet address for `User`.
+
+| Routes | Condition handling before deduplication |
+|---|---|
+| positions, holders, oi, value, resolutions | Keep 32-byte IDs. Append the zero outcome byte only to 31-byte binary (01), NegRisk (02) and validated directional (04) market IDs. Reject unsupported short IDs, including Combo. |
+| trades, activity, tokens | Keep the supplied 31- or 32-byte form. |
+| positions/combos, activity/combos | Use a 31-byte Combo ID (03). A 32-byte Combo ID with outcome byte 00 or 01 maps to its 31-byte condition. |
+
+This matches the [official market ID conversion](https://github.com/Polymarket/ts-sdk/blob/4e6c363532876956054865efe5648f4b5e4e2f93/packages/bindings/src/data/common.ts#L88). Leave optional selectors nil to omit them. An explicit empty selector or an all-blank condition list fails locally. The client trims conditions, normalizes hex case and removes duplicates in input order before counting. Event IDs must be positive and also count once. The usual maximum is 20 distinct IDs. Token lookup has its own smaller condition limit.
 
 [Market-anchored positions](https://docs.polymarket.com/api-reference/wallet/list-positions-for-a-user-or-market) require one distinct condition. With `User`, select conditions or events. Only [user trades](https://docs.polymarket.com/api-reference/feeds/list-trades) honor `Start` and `End`. To avoid an unintended wider feed, `GetTrades` rejects a nonzero window without `User` before sending the request. Use nil parameters for the global feed.
 

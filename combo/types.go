@@ -9,6 +9,9 @@ import (
 	pmtypes "github.com/bububa/polymarket-client/shared"
 )
 
+// Decimal is the shared exact decimal JSON type.
+type Decimal = pmtypes.Decimal
+
 const (
 	DefaultHost = "https://combos-rfq-api.polymarket.com"
 	ZeroBytes32 = clob.ZeroBytes32

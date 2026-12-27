@@ -11,6 +11,9 @@ import (
 	"github.com/bububa/polymarket-client/clob"
 )
 
+// Decimal is the shared exact decimal JSON type.
+type Decimal = clob.Decimal
+
 // Channel identifies the WebSocket subscription target.
 type Channel string
 

@@ -85,6 +85,10 @@ func (b *OrderBuilder) resolveMarketOrder(ctx context.Context, args MarketOrderA
 	}
 	var condition string
 	if args.Price == "" {
+		if !args.AutoPrice {
+			return args, opts, errors.New("polymarket: price must not be empty unless AutoPrice is enabled")
+		}
+		args.priceEstimated = true
 		amount, err := positiveDecimal("amount", args.Amount)
 		if err != nil {
 			return args, opts, err
@@ -103,6 +107,13 @@ func (b *OrderBuilder) resolveMarketOrder(ctx context.Context, args MarketOrderA
 		condition = book.Market
 		opts.TickSize = string(book.TickSize)
 		opts.ProtocolV2 = IsV2PositionID(args.TokenID)
+		expectedVersion := "v1"
+		if opts.ProtocolV2 {
+			expectedVersion = "v2"
+		}
+		if book.Version != "" && book.Version != expectedVersion {
+			return args, opts, errors.New("polymarket: order book version conflicts with token protocol")
+		}
 		opts.NegRisk = *book.NegRisk && !opts.ProtocolV2
 	} else {
 		var market GetMarketOptionsResponse
@@ -129,6 +140,7 @@ type depthLevel struct {
 }
 
 type marketDepth struct {
+	Version  string       `json:"version,omitempty"`
 	Market   string       `json:"market"`
 	AssetID  String       `json:"asset_id"`
 	TickSize TickSize     `json:"tick_size"`

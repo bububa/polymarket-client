@@ -5,6 +5,8 @@ Go client for the Polymarket Gamma market-data API.
 **Default Host:** `https://gamma-api.polymarket.com`  
 **Auth:** None (all endpoints are public)
 
+The market list and keyset filters no longer expose `MarketMakerAddress`. The [official SDK](https://docs.polymarket.com/changelog/sdks) removed this legacy AMM filter. The HTTP service may still accept it.
+
 ## Creating a Client
 
 ```go

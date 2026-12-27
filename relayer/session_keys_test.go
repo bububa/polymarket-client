@@ -32,14 +32,14 @@ func TestSessionSignerRelayerEndpoints(t *testing.T) {
 			if body.WalletAddress != "0xdw" || body.SessionSignerAddress != "0xsess" || len(body.Scopes) != 2 {
 				t.Fatalf("unexpected auth body: %+v", body)
 			}
-			_, _ = w.Write([]byte(`{"operationId":"op-1","status":"SUBMITTED","transactionHash":"0xtx","transactionId":"tid-1"}`))
+			_, _ = w.Write([]byte(`{"operationId":"op-1","status":"SUBMITTED","transactionHash":"0x1212121212121212121212121212121212121212121212121212121212121212","transactionId":"tid-1"}`))
 		case "/v1/session-signers/revocations":
 			if r.Method != http.MethodPost || r.Header.Get("Idempotency-Key") != "idem-2" {
 				t.Fatalf("unexpected revoke request: %s idem=%q", r.Method, r.Header.Get("Idempotency-Key"))
 			}
 			_, _ = w.Write([]byte(`{"fenced":true,"operationId":"op-2","status":"FENCED","transactionId":"tid-2"}`))
 		case "/v1/account/transactions/tid-1":
-			_, _ = w.Write([]byte(`{"transaction_id":"tid-1","transaction_hash":"0xtx","state":"STATE_CONFIRMED","error_msg":null}`))
+			_, _ = w.Write([]byte(`{"transaction_id":"tid-1","transaction_hash":"0x1212121212121212121212121212121212121212121212121212121212121212","state":"STATE_CONFIRMED","error_msg":null}`))
 		default:
 			t.Fatalf("unexpected request: %s %s", r.Method, r.URL.String())
 		}

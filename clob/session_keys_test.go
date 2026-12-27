@@ -200,7 +200,8 @@ func TestSessionScopeAndOwnerBeforeSigning(t *testing.T) {
 	}
 	for _, status := range []string{"FAILED", "SUPERSEDED", "REPAIR_REQUIRED"} {
 		var out relayer.SessionSignerOperationResponse
-		if err := sessionOperationResult(relayer.SessionSignerOperationResponse{TransactionID: "tx", Status: status}, &out); err == nil || out.Status != status {
+		result := relayer.SessionSignerOperationResponse{TransactionID: "tx", Status: status}
+		if err := sessionOperationResult(result, &out, result.ValidateAuthorization()); err == nil || out.Status != status {
 			t.Fatal(status, err)
 		}
 	}

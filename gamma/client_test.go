@@ -166,7 +166,7 @@ func TestGammaKeysetEndpoints(t *testing.T) {
 			if got := q["condition_ids"]; len(got) != 2 || got[0] != "0x1" || got[1] != "0x2" {
 				t.Fatalf("condition ids = %v", got)
 			}
-			if got := q["market_maker_address"]; len(got) != 1 || got[0] != "0xmaker" {
+			if got := q["market_maker_address"]; len(got) != 0 {
 				t.Fatalf("market maker addresses = %v", got)
 			}
 			_, _ = w.Write([]byte(`{"markets":[{"id":"10","question":"Question?"}],"next_cursor":"mkt-next"}`))
@@ -206,7 +206,6 @@ func TestGammaKeysetEndpoints(t *testing.T) {
 		Ascending:           &yes,
 		Closed:              &no,
 		ConditionIDs:        []string{"0x1", "0x2"},
-		MarketMakerAddress:  []string{"0xmaker"},
 		VolumeNumMin:        &volumeMin,
 		IncludeTag:          &yes,
 		UMAResolutionStatus: "resolved",

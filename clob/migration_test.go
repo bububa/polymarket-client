@@ -52,7 +52,7 @@ func TestPostOrderReplacesResponseOnlyOnSuccess(t *testing.T) {
 		t.Fatal(err)
 	}
 	out := PostOrderResponse{ErrorMsg: "old", TradeIDs: []string{"first"}}
-	if err := c.PostOrder(t.Context(), &req, &out); err != nil || !out.IsAccepted() || out.TradeIDs != nil || out.OrderID != "second" {
+	if err := c.PostOrder(t.Context(), &req, &out); err != nil || !out.IsAccepted() || out.ErrorMsg != "" || out.TradeIDs != nil || out.OrderID != "second" {
 		t.Fatalf("order=%+v err=%v", out, err)
 	}
 	for range 4 {

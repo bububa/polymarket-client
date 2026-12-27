@@ -74,9 +74,21 @@ func (c *Client) GetAccountTransactionParams(ctx context.Context, out *NonceResp
 	return nil
 }
 
+func validTransactionHash(hash string) bool {
+	if len(hash) != 66 || !strings.HasPrefix(hash, "0x") {
+		return false
+	}
+	_, err := hex.DecodeString(hash[2:])
+	return err == nil
+}
+
 // GetAccountTransaction fetches the status of an account transaction via
 // GET /v1/account/transactions/{transaction_id}.
 func (c *Client) GetAccountTransaction(ctx context.Context, transactionID string, out *AccountTransactionStatus) error {
+	return c.getAccountTransaction(ctx, transactionID, "", out)
+}
+
+func (c *Client) getAccountTransaction(ctx context.Context, transactionID, submittedHash string, out *AccountTransactionStatus) error {
 	if out == nil {
 		return ErrNilOutput
 	}
@@ -90,6 +102,12 @@ func (c *Client) GetAccountTransaction(ctx context.Context, transactionID string
 	}
 	if tx.TransactionID != transactionID {
 		return fmt.Errorf("relayer: response does not identify account transaction %q", transactionID)
+	}
+	if tx.State == StateConfirmed && tx.TransactionHash == "" {
+		tx.TransactionHash = submittedHash
+	}
+	if (tx.State == StateConfirmed || tx.TransactionHash != "") && !validTransactionHash(tx.TransactionHash) {
+		return errors.New("relayer: invalid or missing account transaction hash")
 	}
 	switch tx.State {
 	case StateNew, StateExecuted, StateMined, StateConfirmed, StateFailed, StateInvalid:
@@ -113,8 +131,7 @@ func (c *Client) AuthorizeSessionSigner(ctx context.Context, idempotencyKey stri
 	if key == "" {
 		return errors.New("relayer: idempotency key is required")
 	}
-	return c.submitSessionOperation(ctx, "/v1/session-signers/authorizations", key, req, out,
-		"SUBMITTED", "REGISTRY_PENDING", "REGISTERED", "FAILED", "SUPERSEDED", "REPAIR_REQUIRED")
+	return c.submitSessionOperation(ctx, "/v1/session-signers/authorizations", key, req, out, SessionSignerOperationResponse.ValidateAuthorization)
 }
 
 // RevokeSessionSigner submits a Deposit Wallet owner-signed session signer revocation
@@ -130,22 +147,38 @@ func (c *Client) RevokeSessionSigner(ctx context.Context, idempotencyKey string,
 	if key == "" {
 		return errors.New("relayer: idempotency key is required")
 	}
-	return c.submitSessionOperation(ctx, "/v1/session-signers/revocations", key, req, out,
-		"PENDING", "FENCED", "SWEPT", "CHAIN_SUBMITTED", "CONFIRMED", "FAILED")
+	return c.submitSessionOperation(ctx, "/v1/session-signers/revocations", key, req, out, SessionSignerOperationResponse.ValidateRevocation)
 }
 
-func (c *Client) submitSessionOperation(ctx context.Context, path, key string, req any, out *SessionSignerOperationResponse, statuses ...string) error {
+// ValidateAuthorization checks the receipt, including responses from custom relayers.
+func (r SessionSignerOperationResponse) ValidateAuthorization() error {
+	return r.validate("SUBMITTED", "REGISTRY_PENDING", "REGISTERED", "FAILED", "SUPERSEDED", "REPAIR_REQUIRED")
+}
+
+// ValidateRevocation checks the receipt, including responses from custom relayers.
+func (r SessionSignerOperationResponse) ValidateRevocation() error {
+	return r.validate("PENDING", "FENCED", "SWEPT", "CHAIN_SUBMITTED", "CONFIRMED", "FAILED")
+}
+
+func (r SessionSignerOperationResponse) validate(statuses ...string) error {
+	if strings.TrimSpace(r.TransactionID) == "" || !slices.Contains(statuses, r.Status) || (r.TransactionHash != "" && !validTransactionHash(r.TransactionHash)) {
+		return fmt.Errorf("%w: invalid transaction ID, hash or session operation status", ErrSubmissionUnknown)
+	}
+	return nil
+}
+
+func (c *Client) submitSessionOperation(ctx context.Context, path, key string, req any, out *SessionSignerOperationResponse, validate func(SessionSignerOperationResponse) error) error {
 	var raw []byte
 	headers := map[string]string{"Idempotency-Key": key}
 	if err := c.sessionHTTP.DoJSONWithHeaders(ctx, http.MethodPost, path, nil, req, headers, polyhttp.AuthNone, nil, &raw); err != nil {
-		return err
+		return polyhttp.SubmissionError(err, ErrSubmissionUnknown)
 	}
 	var result SessionSignerOperationResponse
 	if err := json.Unmarshal(raw, &result); err != nil {
 		return fmt.Errorf("%w: %w", ErrSubmissionUnknown, err)
 	}
-	if strings.TrimSpace(result.TransactionID) == "" || !slices.Contains(statuses, result.Status) {
-		return fmt.Errorf("%w: invalid transactionId or status for %s", ErrSubmissionUnknown, path)
+	if err := validate(result); err != nil {
+		return err
 	}
 	*out = result
 	return nil
@@ -168,18 +201,11 @@ func (c *Client) WaitAccountTransaction(ctx context.Context, interval time.Durat
 	}
 	for {
 		var tx AccountTransactionStatus
-		if err := c.GetAccountTransaction(ctx, out.TransactionID, &tx); err != nil {
+		if err := c.getAccountTransaction(ctx, out.TransactionID, out.TransactionHash, &tx); err != nil {
 			return err
 		}
 		switch tx.State {
 		case StateConfirmed:
-			if tx.TransactionHash == "" {
-				tx.TransactionHash = out.TransactionHash
-			}
-			hash, err := hex.DecodeString(strings.TrimPrefix(tx.TransactionHash, "0x"))
-			if err != nil || !strings.HasPrefix(tx.TransactionHash, "0x") || len(hash) != 32 {
-				return errors.New("relayer: confirmed account transaction requires a transaction hash")
-			}
 			*out = tx
 			return nil
 		case StateFailed, StateInvalid:

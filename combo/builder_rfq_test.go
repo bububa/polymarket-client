@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -55,7 +56,8 @@ func TestBuilderRFQClientCreateSignAcceptAndStatus(t *testing.T) {
 					"rfq_id":"rfq-100",
 					"leg_position_ids":["101","202"],
 					"condition_id":"0x032def24bfb0c5c57fb236fac08b94236a0000000000000000000000000000",
-					"yes_position_id":"9001",
+					"created_at":1760000000000,
+                    "yes_position_id":"9001",
 					"no_position_id":"9002",
 					"direction":"BUY",
 					"side":"YES",
@@ -79,7 +81,7 @@ func TestBuilderRFQClientCreateSignAcceptAndStatus(t *testing.T) {
 			}
 			_, _ = w.Write([]byte(`{"rfq_id":"rfq-100","status":"EXECUTING","taker_order_hash":"0xorderhash"}`))
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/builder/rfq/requests/rfq-100":
-			_, _ = w.Write([]byte(`{"rfq_id":"rfq-100","status":"FILLED","taker_order_hash":"0xorderhash","tx_hash":"0xtxhash"}`))
+			_, _ = w.Write([]byte(`{"rfq_id":"rfq-100","status":"FILLED","taker_order_hash":"0xorderhash","tx_hash":"0xabababababababababababababababababababababababababababababababab"}`))
 		default:
 			t.Fatalf("unexpected request %s %s", r.Method, r.URL.Path)
 		}
@@ -110,7 +112,7 @@ func TestBuilderRFQClientCreateSignAcceptAndStatus(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateRequest: %v", err)
 	}
-	if createResp.Status != RFQStatusAwaitingRequesterAcceptance || createResp.Quote == nil || createResp.Quote.QuoteID != "quote-7" {
+	if createResp.Status != RFQStatusAwaitingRequesterAcceptance || createResp.Quote == nil || createResp.Quote.QuoteID != "quote-7" || createResp.Request.CreatedAt != 1760000000000 {
 		t.Fatalf("unexpected createResp: %+v", createResp)
 	}
 
@@ -126,6 +128,16 @@ func TestBuilderRFQClientCreateSignAcceptAndStatus(t *testing.T) {
 
 	for _, mutate := range []func(*BuilderRFQCreateResponse){
 		func(r *BuilderRFQCreateResponse) { r.Request.RFQID = "other" },
+		func(r *BuilderRFQCreateResponse) {
+			r.Quote.MakerAmountE6 = "50000000"
+			r.Quote.TotalRequiredE6 = "50000000"
+		},
+		func(r *BuilderRFQCreateResponse) { r.Quote.TakerAmountE6 = "10" },
+		func(r *BuilderRFQCreateResponse) { r.Request.RequestedSize.ValueE6 = "50000000" },
+		func(r *BuilderRFQCreateResponse) { r.Request.YesPositionID = "123" },
+		func(r *BuilderRFQCreateResponse) { r.Request.LegPositionIDs = []pmtypes.String{"101", "203"} },
+		func(r *BuilderRFQCreateResponse) { r.ExpiresAt++ },
+		func(r *BuilderRFQCreateResponse) { r.binding = nil },
 		func(r *BuilderRFQCreateResponse) { r.Request.Side = "" },
 		func(r *BuilderRFQCreateResponse) { r.Request.Side = SideNo },
 		func(r *BuilderRFQCreateResponse) { r.Status = RFQStatusCanceled },
@@ -160,7 +172,7 @@ func TestBuilderRFQClientCreateSignAcceptAndStatus(t *testing.T) {
 	if err := client.GetStatus(context.Background(), createResp.RFQID, &statusResp); err != nil {
 		t.Fatalf("GetStatus: %v", err)
 	}
-	if statusResp.Status != string(RFQStatusFilled) || statusResp.TxHash != "0xtxhash" {
+	if statusResp.Status != string(RFQStatusFilled) || statusResp.TxHash != "0xabababababababababababababababababababababababababababababababab" {
 		t.Fatalf("unexpected statusResp: %+v", statusResp)
 	}
 
@@ -240,6 +252,9 @@ func TestRFQEchoAndSubmissionResults(t *testing.T) {
         "request":{"rfq_id":"id","leg_position_ids":["1","2"],"condition_id":"0x03` + strings.Repeat("0", 60) + `","yes_position_id":"11","no_position_id":"12","direction":"BUY","side":"YES","requested_size":{"unit":"notional","value_e6":"10"}},
         "quote":{"quote_id":"q","maker_amount_e6":"10","taker_amount_e6":"20","blended_price_e6":"500000","total_required_e6":"10","net_receive_e6":"5"}}`
 	for _, body := range []string{ready, `{"rfq_id":"id","status":"EXPIRED"}`,
+		strings.Replace(ready, "AWAITING_REQUESTER_ACCEPTANCE", "FAILED", 1),
+		strings.Replace(ready, `"total_required_e6":"10"`, `"total_required_e6":"11"`, 1),
+		strings.Replace(ready, `"maker_amount_e6":"10"`, `"maker_amount_e6":"11"`, 1),
 		strings.Replace(ready, `["1","2"]`, `["3","4"]`, 1),
 		strings.Replace(ready, `"10"`, `"11"`, 1),
 		strings.NewReplacer("BUY", "SELL", "notional", "shares").Replace(ready),
@@ -283,5 +298,79 @@ func TestComboRequestTimeouts(t *testing.T) {
 		if client.Timeout != timeout || client.Transport.(*http.Transport).ResponseHeaderTimeout != timeout {
 			t.Fatal("incorrect timeout", timeout)
 		}
+	}
+}
+
+func TestQuoteBudgetAndTerminalState(t *testing.T) {
+	for _, direction := range []Direction{DirectionBuy, DirectionSell} {
+		unit := RequestedSizeNotional
+		if direction == DirectionSell {
+			unit = RequestedSizeShares
+		}
+		req := BuilderRFQResponseRequest{RFQID: "r", LegPositionIDs: []pmtypes.String{"1", "2"},
+			ConditionID: ComboConditionID("0x03" + strings.Repeat("0", 60)), YesPositionID: "42", NoPositionID: "43",
+			Direction: direction, Side: SideYes, RequestedSize: RequestedSize{Unit: unit, ValueE6: "1000000"}}
+		q := BuilderRFQQuote{QuoteID: "q", MakerAmountE6: "966191", TotalRequiredE6: "1000000", TakerAmountE6: "1932381", NetReceiveE6: "1932381", BlendedPriceE6: "500000"}
+		r := BuilderRFQCreateResponse{RFQID: "r", BuilderCode: ZeroBytes32, Request: &req, Quote: &q, Status: RFQStatusAwaitingRequesterAcceptance, ExpiresAt: 1999999999999}
+		if err := r.validateReady(); err != nil {
+			t.Fatal(err)
+		}
+		q.TotalRequiredE6 = "966191"
+		if err := r.validateReady(); err != nil {
+			t.Fatal(err)
+		}
+		for _, total := range []pmtypes.String{"966190", "1000001", "5000000"} {
+			q.TotalRequiredE6 = total
+			if err := r.validateReady(); err == nil {
+				t.Fatal(direction, total)
+			}
+		}
+		q.MakerAmountE6 = "5000000"
+		if err := r.validateReady(); err == nil {
+			t.Fatal("accepted 5x debit")
+		}
+		for _, status := range []RFQStatus{RFQStatusFailed, RFQStatusExpired, RFQStatusCanceled} {
+			r.Status = status
+			if err := r.validateEcho(&BuilderRFQCreateRequest{}); err == nil {
+				t.Fatal(status)
+			}
+		}
+	}
+	for _, hash := range []string{"", "bad", "0x01", "0x" + strings.Repeat("g", 64)} {
+		s := BuilderRFQStatusResponse{RFQID: "id", Status: "CONFIRMED", TxHash: hash}
+		if err := s.validate("id"); err == nil {
+			t.Fatal(hash)
+		}
+	}
+}
+
+func TestRFQConflictAndTruncatedReceipt(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/accept") {
+			w.Header().Set("Content-Length", "100")
+			_, _ = w.Write([]byte(`{"rfq_id":"id"`))
+			return
+		}
+		w.WriteHeader(400)
+		_, _ = w.Write([]byte(`{"code":"CONTRADICTORY_LEGS","conflict":{"legs":["1"],"conflicts_with":["2"]}}`))
+	}))
+	defer srv.Close()
+	addr := "0x" + strings.Repeat("a", 40)
+	c := NewBuilderRFQClient(BuilderRFQConfig{Host: srv.URL, AuthAddress: addr, Identity: Identity{MakerAddress: addr, SignerAddress: addr}, Credentials: &clob.Credentials{Key: "k", Secret: "c2VjcmV0", Passphrase: "p"}, BuilderCredentials: &relayer.BuilderCredentials{APIKey: "b", Secret: "c2VjcmV0", Passphrase: "p"}})
+	req := BuilderRFQCreateRequest{Direction: DirectionBuy, LegPositionIDs: []pmtypes.String{"1", "2"}, RequestedSize: RequestedSize{ValueE6: "10"}}
+	err := c.CreateRequest(t.Context(), &req, &BuilderRFQCreateResponse{})
+	conflict, ok := RFQConflict(err)
+	if !ok || conflict.Legs[0] != "1" || conflict.ConflictsWith[0] != "2" || errors.Is(err, ErrRFQResultUnknown) {
+		t.Fatal(err)
+	}
+	other := "0x" + strings.Repeat("b", 40)
+	req.Identity = Identity{MakerAddress: other, SignerAddress: other}
+	if err := c.CreateRequest(t.Context(), &req, &BuilderRFQCreateResponse{}); err == nil || !strings.Contains(err.Error(), "identity") {
+		t.Fatal(err)
+	}
+	out := BuilderRFQStatusResponse{RFQID: "old"}
+	err = c.AcceptQuote(t.Context(), "id", &BuilderRFQAcceptRequest{QuoteID: "q", SignedOrder: SignedOrder{Signature: "sig"}}, &out)
+	if !errors.Is(err, ErrRFQResultUnknown) || !errors.Is(err, io.ErrUnexpectedEOF) || out.RFQID != "old" {
+		t.Fatal(err, out)
 	}
 }

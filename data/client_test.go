@@ -10,6 +10,8 @@ import (
 )
 
 const (
+	testUser        = "0x1111111111111111111111111111111111111111"
+	missingUser     = "0x2222222222222222222222222222222222222222"
 	testCondition   = "0xc1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1"
 	secondCondition = "0xc2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2"
 	comboCondition  = "0x03abababababababababababababababababababababababababababababab"
@@ -31,7 +33,7 @@ func TestDataV2AllCoreEndpoints(t *testing.T) {
 			}
 			_, _ = w.Write([]byte(`{"data":[{"proxy_wallet":"0xu","condition_id":"0xc1","token_id":"111","status":"OPEN","current_size":10,"avg_price":0.45,"event_title":"Next CEO?","group_item_title":"Alice","first_entry_at":1760000000,"last_event_at":1760001000,"redeemable":false,"mergeable":true}],"pagination":{"limit":50,"has_more":true,"next_cursor":"cur-2"}}`))
 		case "/v2/positions/snapshot":
-			if r.URL.Query().Get("user") != "0xu" || (r.URL.Query().Get("date") != "2026-12-03" && r.URL.Query().Get("cursor") != "snap-cur-2") {
+			if r.URL.Query().Get("user") != testUser || (r.URL.Query().Get("date") != "2026-12-03" && r.URL.Query().Get("cursor") != "snap-cur-2") {
 				t.Fatalf("unexpected /v2/positions/snapshot query: %s", r.URL.RawQuery)
 			}
 			if r.URL.Query().Get("cursor") == "snap-cur-2" {
@@ -71,7 +73,7 @@ func TestDataV2AllCoreEndpoints(t *testing.T) {
 		case "/v2/user-pnl":
 			_, _ = w.Write([]byte(`{"data":{"proxy_wallet":"0xu","interval":"1m","fidelity":"1d","source_fidelity":"1d","points":[{"timestamp":1760000000,"source_block":80000000,"trade_count":5,"volume":100,"volume_usdc":50,"realized_pnl":10,"realized_market_pnl":10,"realized_combo_pnl":0,"realized_lp_pnl":0}]}}`))
 		case "/v2/user-stats":
-			if r.URL.Query().Get("user") == "0xmissing" {
+			if r.URL.Query().Get("user") == missingUser {
 				_, _ = w.Write([]byte(`{"data":null}`))
 				return
 			}
@@ -79,7 +81,7 @@ func TestDataV2AllCoreEndpoints(t *testing.T) {
 		case "/v2/user-volume":
 			_, _ = w.Write([]byte(`{"data":{"trade_count":12,"volume":200,"volume_usdc":100}}`))
 		case "/v2/leaderboard":
-			if r.URL.Query().Get("user") == "0xmissing" {
+			if r.URL.Query().Get("user") == missingUser {
 				_, _ = w.Write([]byte(`{"data":null}`))
 				return
 			}
@@ -111,7 +113,7 @@ func TestDataV2AllCoreEndpoints(t *testing.T) {
 	// Local validation: sort_by=AVG_PRICE rejected for user-scoped CLOSED and any REDEEMABLE_LOST,
 	// but allowed for market-anchored CLOSED (user=="").
 	var posPage Page[Position]
-	if err := client.GetPositions(ctx, &PositionParams{User: "0xu", Status: PositionStatusClosed, SortBy: "AVG_PRICE"}, &posPage); err == nil {
+	if err := client.GetPositions(ctx, &PositionParams{User: testUser, Status: PositionStatusClosed, SortBy: "AVG_PRICE"}, &posPage); err == nil {
 		t.Fatal("expected error for sort_by=AVG_PRICE with user-scoped status=CLOSED")
 	}
 	if err := client.GetPositions(ctx, &PositionParams{Status: PositionStatusRedeemableLost, SortBy: "AVG_PRICE"}, &posPage); err == nil {
@@ -122,33 +124,33 @@ func TestDataV2AllCoreEndpoints(t *testing.T) {
 	}
 
 	posPage = Page[Position]{}
-	if err := client.GetPositions(ctx, &PositionParams{User: "0xu", Status: PositionStatusOpen, Conditions: []string{testCondition}, SortBy: "AVG_PRICE"}, &posPage); err != nil || len(posPage.Data) != 1 || posPage.Data[0].EventTitle != "Next CEO?" || posPage.Data[0].GroupItemTitle != "Alice" || posPage.Pagination.NextCursor == nil || *posPage.Pagination.NextCursor != "cur-2" {
+	if err := client.GetPositions(ctx, &PositionParams{User: testUser, Status: PositionStatusOpen, Conditions: []string{testCondition}, SortBy: "AVG_PRICE"}, &posPage); err != nil || len(posPage.Data) != 1 || posPage.Data[0].EventTitle != "Next CEO?" || posPage.Data[0].GroupItemTitle != "Alice" || posPage.Pagination.NextCursor == nil || *posPage.Pagination.NextCursor != "cur-2" {
 		t.Fatalf("GetPositions = %+v, err=%v", posPage, err)
 	}
 
 	var snapPage PositionsSnapshotPage
-	if err := client.GetPositionsSnapshot(ctx, &PositionsSnapshotParams{User: "0xu"}, &snapPage); err == nil {
+	if err := client.GetPositionsSnapshot(ctx, &PositionsSnapshotParams{User: testUser}, &snapPage); err == nil {
 		t.Fatal("expected error when both date and cursor are empty")
 	}
-	if err := client.GetPositionsSnapshot(ctx, &PositionsSnapshotParams{User: "0xu", Date: "2026-12-03"}, &snapPage); err != nil || len(snapPage.Data) != 1 || snapPage.Summary == nil || snapPage.Summary.Value != 6.0 {
+	if err := client.GetPositionsSnapshot(ctx, &PositionsSnapshotParams{User: testUser, Date: "2026-12-03"}, &snapPage); err != nil || len(snapPage.Data) != 1 || snapPage.Summary == nil || snapPage.Summary.Value != 6.0 {
 		t.Fatalf("GetPositionsSnapshot = %+v, err=%v", snapPage, err)
 	}
-	if err := client.GetPositionsSnapshot(ctx, &PositionsSnapshotParams{User: "0xu", Cursor: "snap-cur-2"}, &snapPage); err != nil || snapPage.Summary != nil || len(snapPage.Data) != 0 {
+	if err := client.GetPositionsSnapshot(ctx, &PositionsSnapshotParams{User: testUser, Cursor: "snap-cur-2"}, &snapPage); err != nil || snapPage.Summary != nil || len(snapPage.Data) != 0 {
 		t.Fatalf("GetPositionsSnapshot(cursor-only) err = %v", err)
 	}
 
 	var val PortfolioValue
-	if err := client.GetValue(ctx, "0xu", []string{testCondition}, &val); err != nil || val.Value != 123.45 {
+	if err := client.GetValue(ctx, testUser, []string{testCondition}, &val); err != nil || val.Value != 123.45 {
 		t.Fatalf("GetValue = %+v, err=%v", val, err)
 	}
 
 	var trades Page[Trade]
-	if err := client.GetTrades(ctx, &TradeParams{User: "0xu"}, &trades); err != nil || len(trades.Data) != 1 {
+	if err := client.GetTrades(ctx, &TradeParams{User: testUser}, &trades); err != nil || len(trades.Data) != 1 {
 		t.Fatalf("GetTrades = %+v, err=%v", trades, err)
 	}
 
 	var activity Page[Activity]
-	if err := client.GetActivity(ctx, &ActivityParams{User: "0xu"}, &activity); err != nil || len(activity.Data) != 1 || activity.Data[0].Type != "REDEEM" {
+	if err := client.GetActivity(ctx, &ActivityParams{User: testUser}, &activity); err != nil || len(activity.Data) != 1 || activity.Data[0].Type != "REDEEM" {
 		t.Fatalf("GetActivity = %+v, err=%v", activity, err)
 	}
 
@@ -175,7 +177,7 @@ func TestDataV2AllCoreEndpoints(t *testing.T) {
 	}
 
 	var appr Approvals
-	if err := client.GetApprovals(ctx, "0xu", &appr); err != nil || len(appr.Contracts) != 1 || !appr.Contracts[0].Approved {
+	if err := client.GetApprovals(ctx, testUser, &appr); err != nil || len(appr.Contracts) != 1 || !appr.Contracts[0].Approved {
 		t.Fatalf("GetApprovals = %+v, err=%v", appr, err)
 	}
 
@@ -214,21 +216,21 @@ func TestDataV2AllCoreEndpoints(t *testing.T) {
 	}
 
 	var pnl UserPnlSeries
-	if err := client.GetUserPnL(ctx, &UserPnlParams{User: "0xu", Interval: "1m"}, &pnl); err != nil || len(pnl.Points) != 1 {
+	if err := client.GetUserPnL(ctx, &UserPnlParams{User: testUser, Interval: "1m"}, &pnl); err != nil || len(pnl.Points) != 1 {
 		t.Fatalf("GetUserPnL = %+v, err=%v", pnl, err)
 	}
 
 	var stats UserStats
-	if err := client.GetUserStats(ctx, "0xu", &stats); err != nil || stats.Trades != 42 || stats.AllTimePnL == nil {
+	if err := client.GetUserStats(ctx, testUser, &stats); err != nil || stats.Trades != 42 || stats.AllTimePnL == nil {
 		t.Fatalf("GetUserStats = %+v, err=%v", stats, err)
 	}
 	var missingStats UserStats
-	if err := client.GetUserStats(ctx, "0xmissing", &missingStats); !errors.Is(err, ErrNotFound) {
+	if err := client.GetUserStats(ctx, missingUser, &missingStats); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("GetUserStats(missing) = %+v, err=%v, want ErrNotFound", missingStats, err)
 	}
 
 	var uvol UserVolume
-	if err := client.GetUserVolume(ctx, &UserVolumeParams{User: "0xu"}, &uvol); err != nil || uvol.VolumeUSDC != 100 {
+	if err := client.GetUserVolume(ctx, &UserVolumeParams{User: testUser}, &uvol); err != nil || uvol.VolumeUSDC != 100 {
 		t.Fatalf("GetUserVolume = %+v, err=%v", uvol, err)
 	}
 
@@ -237,11 +239,11 @@ func TestDataV2AllCoreEndpoints(t *testing.T) {
 		t.Fatalf("GetLeaderboard = %+v, err=%v", lb, err)
 	}
 	var ulb LeaderboardUserEntry
-	if err := client.GetUserLeaderboardRank(ctx, &UserLeaderboardParams{User: "0xu"}, &ulb); err != nil || ulb.RankPnL == nil || *ulb.RankPnL != 7 {
+	if err := client.GetUserLeaderboardRank(ctx, &UserLeaderboardParams{User: testUser}, &ulb); err != nil || ulb.RankPnL == nil || *ulb.RankPnL != 7 {
 		t.Fatalf("GetUserLeaderboardRank = %+v, err=%v", ulb, err)
 	}
 	var missingUlb LeaderboardUserEntry
-	if err := client.GetUserLeaderboardRank(ctx, &UserLeaderboardParams{User: "0xmissing"}, &missingUlb); !errors.Is(err, ErrNotFound) {
+	if err := client.GetUserLeaderboardRank(ctx, &UserLeaderboardParams{User: missingUser}, &missingUlb); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("GetUserLeaderboardRank(missing) = %+v, err=%v, want ErrNotFound", missingUlb, err)
 	}
 
@@ -270,10 +272,10 @@ func TestDataV2AllCoreEndpoints(t *testing.T) {
 	if err := client.GetPositions(ctx, &PositionParams{Conditions: []string{testCondition, secondCondition}}, &posPage); err == nil {
 		t.Fatal("expected error for market-anchored GetPositions with >1 condition")
 	}
-	if err := client.GetPositions(ctx, &PositionParams{User: "0xu", Conditions: []string{testCondition}, EventIDs: []int{1}}, &posPage); err == nil {
+	if err := client.GetPositions(ctx, &PositionParams{User: testUser, Conditions: []string{testCondition}, EventIDs: []int{1}}, &posPage); err == nil {
 		t.Fatal("expected error combining condition and event_id on GetPositions")
 	}
-	if err := client.GetPositions(ctx, &PositionParams{User: "0xu", EventIDs: []int{-1}}, &posPage); err == nil {
+	if err := client.GetPositions(ctx, &PositionParams{User: testUser, EventIDs: []int{-1}}, &posPage); err == nil {
 		t.Fatal("expected error for negative event_id on GetPositions")
 	}
 	if err := client.GetHolders(ctx, &HoldersParams{Conditions: []string{testCondition, secondCondition}, IncludePnL: &yes}, &holders); err == nil {
@@ -285,7 +287,7 @@ func TestDataV2AllCoreEndpoints(t *testing.T) {
 	if err := client.GetTrades(ctx, &TradeParams{Conditions: []string{testCondition}, EventIDs: []int{1}}, &trades); err == nil {
 		t.Fatal("expected error combining condition and event_id on GetTrades")
 	}
-	if err := client.GetActivity(ctx, &ActivityParams{User: "0xu", EventIDs: []int{0}}, &activity); err == nil {
+	if err := client.GetActivity(ctx, &ActivityParams{User: testUser, EventIDs: []int{0}}, &activity); err == nil {
 		t.Fatal("expected error for non-positive event_id on GetActivity")
 	}
 
@@ -322,11 +324,11 @@ func TestDataV2AllCoreEndpoints(t *testing.T) {
 	}
 	var comboPage Page[ComboPosition]
 	after, before := int64(200), int64(100)
-	if err := client.GetComboPositions(ctx, &ComboPositionParams{User: "0xu", UpdatedAfter: &after, UpdatedBefore: &before}, &comboPage); err == nil {
+	if err := client.GetComboPositions(ctx, &ComboPositionParams{User: testUser, UpdatedAfter: &after, UpdatedBefore: &before}, &comboPage); err == nil {
 		t.Fatal("expected error for inverted UpdatedAfter/UpdatedBefore on GetComboPositions")
 	}
 	neg := int64(-5)
-	if err := client.GetComboPositions(ctx, &ComboPositionParams{User: "0xu", UpdatedAfter: &neg}, &comboPage); err == nil {
+	if err := client.GetComboPositions(ctx, &ComboPositionParams{User: testUser, UpdatedAfter: &neg}, &comboPage); err == nil {
 		t.Fatal("expected error for negative UpdatedAfter on GetComboPositions")
 	}
 
@@ -334,10 +336,10 @@ func TestDataV2AllCoreEndpoints(t *testing.T) {
 	if err := client.GetStatus(ctx, nil); !errors.Is(err, ErrNilOutput) {
 		t.Fatalf("GetStatus(nil) = %v, want ErrNilOutput", err)
 	}
-	if err := client.GetPositions(ctx, &PositionParams{User: "0xu"}, nil); !errors.Is(err, ErrNilOutput) {
+	if err := client.GetPositions(ctx, &PositionParams{User: testUser}, nil); !errors.Is(err, ErrNilOutput) {
 		t.Fatalf("GetPositions(nil out) = %v, want ErrNilOutput", err)
 	}
-	if err := client.GetUserStats(ctx, "0xu", nil); !errors.Is(err, ErrNilOutput) {
+	if err := client.GetUserStats(ctx, testUser, nil); !errors.Is(err, ErrNilOutput) {
 		t.Fatalf("GetUserStats(nil out) = %v, want ErrNilOutput", err)
 	}
 }

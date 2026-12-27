@@ -12,6 +12,9 @@ import (
 	"github.com/coder/websocket"
 )
 
+// Decimal is the shared exact decimal JSON type.
+type Decimal = pmtypes.Decimal
+
 const (
 	// DefaultURL is the production PolyBolt WebSocket endpoint.
 	DefaultURL = "wss://ws-live-v2.polymarket.com/ws"

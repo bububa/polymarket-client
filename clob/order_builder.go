@@ -35,8 +35,10 @@ type OrderArgsV2 struct {
 }
 
 type MarketOrderArgsV2 struct {
-	// Price is the worst-price limit. The ForToken methods can estimate
-	// an omitted price from depth. Offline builds require an explicit price.
+	// AutoPrice opts into book pricing for ForToken methods only when Price is empty.
+	// Explicit prices always take precedence. Offline builds require Price.
+	AutoPrice      bool
+	priceEstimated bool // Only set on a private copy after reading the book.
 	// BUY: max price you're willing to pay. SELL: min price you'll accept.
 	Price   string
 	TokenID string
@@ -205,7 +207,7 @@ func (b *OrderBuilder) BuildMarketOrder(args *MarketOrderArgsV2, opts *CreateOrd
 			return err
 		}
 	}
-	makerAmount, takerAmount, err := computeMarketOrderAmountsRat(priceRat, args.Price, amount, args.Side, tickRat)
+	makerAmount, takerAmount, err := computeMarketOrderAmountsRat(priceRat, args.Price, amount, args.Side, tickRat, args.priceEstimated)
 	if err != nil {
 		return err
 	}
@@ -382,16 +384,20 @@ func (b *OrderBuilder) BuildOrderForToken(ctx context.Context, args *OrderArgsV2
 	}, out)
 }
 
-// BuildMarketOrderForToken fetches market options and estimates omitted
-// prices using FOK depth. CreateAndPostMarketOrderForToken also supports FAK.
+// BuildMarketOrderForToken uses FOK depth when AutoPrice is enabled.
 func (b *OrderBuilder) BuildMarketOrderForToken(ctx context.Context, args *MarketOrderArgsV2, out *SignedOrder) error {
+	return b.BuildMarketOrderForTokenWithType(ctx, args, FOK, out)
+}
+
+// BuildMarketOrderForTokenWithType selects FAK or FOK depth without submitting the order.
+func (b *OrderBuilder) BuildMarketOrderForTokenWithType(ctx context.Context, args *MarketOrderArgsV2, orderType OrderType, out *SignedOrder) error {
 	if args == nil {
 		return fmt.Errorf("polymarket: market order args are nil")
 	}
 	if out == nil {
 		return ErrNilOutput
 	}
-	resolved, opts, err := b.resolveMarketOrder(ctx, *args, FOK)
+	resolved, opts, err := b.resolveMarketOrder(ctx, *args, orderType)
 	if err != nil {
 		return err
 	}

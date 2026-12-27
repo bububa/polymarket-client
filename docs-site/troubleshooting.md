@@ -51,7 +51,7 @@ The `/time` endpoint response format changed. Update to the latest version.
 
 ### Float values are 0
 
-Polymarket returns prices as decimal strings (`"0.50"`). Use `shared.Float64` or `shared.String` instead of raw `float64`.
+Polymarket returns prices as decimal strings (`"0.50"`). Use `shared.Decimal` for exact amounts, `shared.Float64` for floating-point values or `shared.String` for text.
 
 ## WebSocket
 

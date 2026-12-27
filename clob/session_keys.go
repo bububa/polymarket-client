@@ -322,7 +322,7 @@ func (c *Client) AuthorizeSessionSigner(ctx context.Context, idempotencyKey stri
 	if err := rc.AuthorizeSessionSigner(ctx, idempotencyKey, &req, &result); err != nil {
 		return err
 	}
-	if err := sessionOperationResult(result, out); err != nil || !args.WaitForReady {
+	if err := sessionOperationResult(result, out, result.ValidateAuthorization()); err != nil || !args.WaitForReady {
 		return err
 	}
 	tx := relayer.AccountTransactionStatus{TransactionID: result.TransactionID, TransactionHash: result.TransactionHash}
@@ -353,7 +353,7 @@ func (c *Client) RevokeSessionSigner(ctx context.Context, idempotencyKey string,
 	if err := rc.RevokeSessionSigner(ctx, idempotencyKey, &req, &result); err != nil {
 		return err
 	}
-	if err := sessionOperationResult(result, out); err != nil || !args.WaitForReady {
+	if err := sessionOperationResult(result, out, result.ValidateRevocation()); err != nil || !args.WaitForReady {
 		return err
 	}
 	return c.waitSessionRegistry(ctx, req.WalletAddress, req.SessionSignerAddress, nil)
@@ -409,9 +409,9 @@ func (c *Client) waitSessionRegistry(ctx context.Context, wallet, address string
 	}
 }
 
-func sessionOperationResult(result relayer.SessionSignerOperationResponse, out *relayer.SessionSignerOperationResponse) error {
-	if strings.TrimSpace(result.TransactionID) == "" || strings.TrimSpace(result.Status) == "" {
-		return relayer.ErrSubmissionUnknown
+func sessionOperationResult(result relayer.SessionSignerOperationResponse, out *relayer.SessionSignerOperationResponse, validationErr error) error {
+	if validationErr != nil {
+		return validationErr
 	}
 	*out = result
 	switch result.Status {

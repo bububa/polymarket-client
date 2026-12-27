@@ -12,6 +12,9 @@ import (
 	pmtypes "github.com/bububa/polymarket-client/shared"
 )
 
+// Decimal is the shared exact decimal JSON type.
+type Decimal = pmtypes.Decimal
+
 // ImageOptimization describes Gamma's optimized image metadata object.
 type ImageOptimization struct {
 	ID                        pmtypes.String   `json:"id"`
@@ -1097,7 +1100,6 @@ type MarketFilterParams struct {
 	OnchainEventIDs     []string
 	Version             []string
 	ResolutionStatus    string
-	MarketMakerAddress  []string
 	LiquidityNumMin     *float64
 	LiquidityNumMax     *float64
 	VolumeNumMin        *float64
@@ -1146,7 +1148,6 @@ func (p *MarketFilterParams) appendQuery(q url.Values) {
 	setStringSlice(q, "onchain_event_ids", p.OnchainEventIDs)
 	setStringSlice(q, "version", p.Version)
 	setString(q, "resolution_status", p.ResolutionStatus)
-	setStringSlice(q, "market_maker_address", p.MarketMakerAddress)
 	setFloat(q, "liquidity_num_min", p.LiquidityNumMin)
 	setFloat(q, "liquidity_num_max", p.LiquidityNumMax)
 	setFloat(q, "volume_num_min", p.VolumeNumMin)
@@ -1280,8 +1281,6 @@ type MarketKeysetParams struct {
 	Version []string
 	// ResolutionStatus filters by Protocol V2 resolution status ("inactive", "active", "resolved").
 	ResolutionStatus string
-	// MarketMakerAddress filters by FPMM contract address.
-	MarketMakerAddress []string
 	// LiquidityNumMin filters by minimum numeric liquidity.
 	LiquidityNumMin *float64
 	// LiquidityNumMax filters by maximum numeric liquidity.
@@ -1343,7 +1342,6 @@ func (p *MarketKeysetParams) appendQuery(q url.Values) {
 	setStringSlice(q, "onchain_event_ids", p.OnchainEventIDs)
 	setStringSlice(q, "version", p.Version)
 	setString(q, "resolution_status", p.ResolutionStatus)
-	setStringSlice(q, "market_maker_address", p.MarketMakerAddress)
 	setFloat(q, "liquidity_num_min", p.LiquidityNumMin)
 	setFloat(q, "liquidity_num_max", p.LiquidityNumMax)
 	setFloat(q, "volume_num_min", p.VolumeNumMin)

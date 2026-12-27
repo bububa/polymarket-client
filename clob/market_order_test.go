@@ -64,7 +64,7 @@ func TestMarketOrderDepthAndFees(t *testing.T) {
 		}
 	})
 	b := NewOrderBuilder(client)
-	args := MarketOrderArgsV2{TokenID: "42", Amount: "100", Side: Buy, BuilderCode: code, MaxSpend: "100"}
+	args := MarketOrderArgsV2{TokenID: "42", Amount: "100", Side: Buy, AutoPrice: true, BuilderCode: code, MaxSpend: "100"}
 	var order SignedOrder
 	for _, price := range []string{"", "0.50"} {
 		args.Price = price
@@ -72,7 +72,7 @@ func TestMarketOrderDepthAndFees(t *testing.T) {
 			t.Fatalf("price %q: %v %+v", price, err, order)
 		}
 	}
-	args = MarketOrderArgsV2{TokenID: "42", Amount: "1", Side: Sell}
+	args = MarketOrderArgsV2{TokenID: "42", Amount: "1", Side: Sell, AutoPrice: true}
 	if err := b.BuildMarketOrderForToken(t.Context(), &args, &order); err != nil || order.TakerAmount != "350000" {
 		t.Fatal(err, order)
 	}
@@ -113,7 +113,7 @@ func TestBuilderOrderCredentialsAreScoped(t *testing.T) {
 			t.Error("invalid builder headers")
 		}
 		if r.URL.Path == "/data/order/a" {
-			fmt.Fprint(w, `{"id":"a"}`)
+			fmt.Fprint(w, `{"id":"a","status":"LIVE"}`)
 			return
 		}
 		if r.URL.Path != "/data/orders" || r.URL.Query().Get("market") != "market" {
@@ -134,5 +134,77 @@ func TestBuilderOrderCredentialsAreScoped(t *testing.T) {
 	}
 	if _, err := NewClient(srv.URL, WithBuilderOrderCredentials(Credentials{})).GetOpenOrders(t.Context(), nil); err == nil {
 		t.Fatal("accepted empty credentials")
+	}
+}
+
+func TestMarketOrderPriceOptIn(t *testing.T) {
+	b := NewOrderBuilder(migrationClient(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/book":
+			fmt.Fprint(w, `{"asset_id":"42","tick_size":"0.1","neg_risk":false,"asks":[{"price":"0.7","size":"100"}],"bids":[{"price":"0.1","size":"1"}]}`)
+		case "/tick-size/42":
+			fmt.Fprint(w, `{"minimum_tick_size":0.1}`)
+		case "/neg-risk":
+			fmt.Fprint(w, `{"neg_risk":false}`)
+		default:
+			t.Errorf("unexpected submission %s", r.URL)
+		}
+	}))
+	var order SignedOrder
+	for _, side := range []Side{Buy, Sell} {
+		args := MarketOrderArgsV2{TokenID: "42", Side: side, Amount: "1"}
+		for _, kind := range []OrderType{FAK, FOK} {
+			if err := b.CreateAndPostMarketOrderForToken(t.Context(), &args, kind, nil, &PostOrderResponse{}); err == nil || !strings.Contains(err.Error(), "AutoPrice") {
+				t.Fatal(side, kind, err)
+			}
+		}
+		args.AutoPrice = true
+		if err := b.BuildMarketOrder(&args, nil, &order); err == nil {
+			t.Fatal("offline price required")
+		}
+		if err := b.BuildMarketOrderForToken(t.Context(), &args, &order); err != nil {
+			t.Fatal(err)
+		}
+		if side == Buy && order.TakerAmount != "1428000" {
+			t.Fatal(order)
+		}
+		args.Price = "0.7"
+		err := b.BuildMarketOrderForToken(t.Context(), &args, &order)
+		if side == Buy && err == nil {
+			t.Fatal("bypassed explicit BUY cap")
+		}
+		if side == Sell && (err != nil || order.TakerAmount != "700000") {
+			t.Fatal("lost SELL floor", order, err)
+		}
+	}
+	args := MarketOrderArgsV2{TokenID: "42", Side: Sell, Amount: "2", AutoPrice: true}
+	if err := b.BuildMarketOrderForTokenWithType(t.Context(), &args, FAK, &order); err != nil || order.TakerAmount != "200000" {
+		t.Fatal(order, err)
+	}
+}
+
+func TestBookProtocolAndMissingPrice(t *testing.T) {
+	c := migrationClient(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/book" || r.URL.Query().Get("token_id") != "42" {
+			t.Error(r.URL)
+		}
+		fmt.Fprint(w, `{"asset_id":"42","version":"v1","tick_size":"0.1","neg_risk":false,"asks":[{"price":"0.5","size":"10"}]}`)
+	})
+	book := OrderBookSummary{AssetID: "42"}
+	if err := c.GetOrderBook(t.Context(), &book); err != nil || book.Version != "v1" {
+		t.Fatal(book, err)
+	}
+	// The reserved bits of 42 identify a V2 token. Do not sign on a V1 book.
+	args := MarketOrderArgsV2{AutoPrice: true, TokenID: "42", Side: Buy, Amount: "1"}
+	var out SignedOrder
+	if err := NewOrderBuilder(c).BuildMarketOrderForToken(t.Context(), &args, &out); err == nil || out.Signature != "" {
+		t.Fatal(out, err)
+	}
+	offline := NewOrderBuilder(migrationClient(t, func(w http.ResponseWriter, r *http.Request) {
+		t.Error("missing price caused I/O", r.URL)
+	}))
+	args.AutoPrice = false
+	if err := offline.BuildMarketOrderForToken(t.Context(), &args, &out); err == nil {
+		t.Fatal("accepted missing price")
 	}
 }

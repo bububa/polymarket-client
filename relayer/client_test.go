@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -205,5 +206,37 @@ func TestWaitAccountConfirmation(t *testing.T) {
 	out = AccountTransactionStatus{TransactionID: "id"}
 	if err := c.WaitAccountTransaction(t.Context(), time.Millisecond, &out); err == nil || out.State != "" {
 		t.Fatal("accepted confirmation without hash")
+	}
+}
+
+func TestInvalidAccountReceipts(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			fmt.Fprint(w, `{"transaction_id":"id","state":"STATE_CONFIRMED","transaction_hash":"bad"}`)
+			return
+		}
+		w.Header().Set("Content-Length", "100")
+		fmt.Fprint(w, `{"transactionId":"id"`)
+	}))
+	defer srv.Close()
+	c := New(Config{Host: srv.URL})
+	var tx AccountTransactionStatus
+	if err := c.GetAccountTransaction(t.Context(), "id", &tx); err == nil || tx.TransactionID != "" {
+		t.Fatal(err, tx)
+	}
+	out := SessionSignerOperationResponse{TransactionID: "old", Status: "bogus"}
+	for _, err := range []error{out.ValidateAuthorization(), out.ValidateRevocation()} {
+		if !errors.Is(err, ErrSubmissionUnknown) {
+			t.Fatal(err)
+		}
+	}
+	for _, err := range []error{
+		c.AuthorizeSessionSigner(t.Context(), "auth", &AuthorizeSessionSignerRequest{}, &out),
+		c.RevokeSessionSigner(t.Context(), "rev", &RevokeSessionSignerRequest{}, &out),
+		c.SubmitTransaction(t.Context(), &SubmitTransactionRequest{}, &SubmitTransactionResponse{}),
+	} {
+		if !errors.Is(err, ErrSubmissionUnknown) || !errors.Is(err, io.ErrUnexpectedEOF) || out.TransactionID != "old" {
+			t.Fatal(err, out)
+		}
 	}
 }

@@ -29,6 +29,27 @@ const DefaultBuilderGatewayHost = "https://combos-rfq-gateway-builder.polymarket
 // the request before retrying, since the gateway may have processed it.
 var ErrRFQResultUnknown = errors.New("combo: RFQ submission result unknown")
 
+// LegConflict identifies the incompatible positions reported by CONTRADICTORY_LEGS.
+type LegConflict struct {
+	Legs          []pmtypes.String `json:"legs"`
+	ConflictsWith []pmtypes.String `json:"conflicts_with"`
+}
+
+// RFQConflict extracts typed details while preserving the original API error.
+func RFQConflict(err error) (*LegConflict, bool) {
+	var apiErr *polyhttp.APIError
+	if !errors.As(err, &apiErr) || apiErr == nil || apiErr.Code != "CONTRADICTORY_LEGS" {
+		return nil, false
+	}
+	var body struct {
+		Conflict *LegConflict `json:"conflict"`
+	}
+	if json.Unmarshal(apiErr.Body, &body) != nil || body.Conflict == nil || len(body.Conflict.Legs) == 0 || len(body.Conflict.ConflictsWith) == 0 {
+		return nil, false
+	}
+	return body.Conflict, true
+}
+
 // BuilderRFQError is a structured error carried inside builder RFQ responses.
 type BuilderRFQError struct {
 	Code    string `json:"code"`
@@ -56,6 +77,7 @@ type BuilderRFQQuote struct {
 
 // BuilderRFQResponseRequest echoes the resolved request parameters on a quote-ready response.
 type BuilderRFQResponseRequest struct {
+	CreatedAt      pmtypes.Int64    `json:"created_at,omitempty"` // Unix milliseconds
 	RFQID          RFQID            `json:"rfq_id"`
 	LegPositionIDs []pmtypes.String `json:"leg_position_ids"`
 	ConditionID    ComboConditionID `json:"condition_id"`
@@ -70,6 +92,7 @@ type BuilderRFQResponseRequest struct {
 // When Status == RFQStatusAwaitingRequesterAcceptance, Request and Quote are populated.
 // When Status is a terminal state (FAILED, EXPIRED, CANCELED), Error may be populated.
 type BuilderRFQCreateResponse struct {
+	binding     *rfqBinding
 	RFQID       RFQID                      `json:"rfq_id"`
 	Status      RFQStatus                  `json:"status"`
 	ExpiresAt   pmtypes.Int64              `json:"expires_at,omitempty"`
@@ -77,6 +100,19 @@ type BuilderRFQCreateResponse struct {
 	Request     *BuilderRFQResponseRequest `json:"request,omitempty"`
 	Quote       *BuilderRFQQuote           `json:"quote,omitempty"`
 	Error       *BuilderRFQError           `json:"error,omitempty"`
+}
+
+// Keep the normalized intent and accepted pricing inputs separate from the
+// caller-owned response. Only a response verified by CreateRequest can be signed.
+type rfqBinding struct {
+	sent        BuilderRFQCreateRequest
+	chainID     int64
+	id          RFQID
+	expiresAt   pmtypes.Int64
+	builderCode string
+	condition   ComboConditionID
+	yes, no     pmtypes.String
+	quote       BuilderRFQQuote
 }
 
 // BuilderRFQAcceptRequest is the request body for POST /v1/builder/rfq/requests/{rfqId}/accept.
@@ -182,8 +218,15 @@ func (c *BuilderRFQClient) CreateRequest(ctx context.Context, req *BuilderRFQCre
 		return errors.New("combo: builder rfq create request is nil")
 	}
 	wireReq := *req
-	if wireReq.SignerAddress == "" && wireReq.MakerAddress == "" {
-		wireReq.Identity = c.identity
+	if wireReq.Identity != (Identity{}) && (!strings.EqualFold(wireReq.SignerAddress, c.identity.SignerAddress) ||
+		!strings.EqualFold(wireReq.MakerAddress, c.identity.MakerAddress) || wireReq.SignatureType != c.identity.SignatureType) {
+		return errors.New("combo: request identity must match the configured trading identity")
+	}
+	wireReq.Identity = c.identity
+	if c.signer != nil {
+		if err := validateOrderIdentity(c.identity, c.signer); err != nil {
+			return err
+		}
 	}
 	if !common.IsHexAddress(wireReq.SignerAddress) || !common.IsHexAddress(wireReq.MakerAddress) {
 		return errors.New("combo: signer and maker addresses must be valid evm addresses")
@@ -245,7 +288,7 @@ func (c *BuilderRFQClient) CreateRequest(ctx context.Context, req *BuilderRFQCre
 	wireReq.RequestedSize.ValueE6 = pmtypes.String(size.String())
 	var raw []byte
 	if err := c.http.PostJSON(ctx, "/v1/builder/rfq/requests", &wireReq, polyhttp.AuthL2, &raw); err != nil {
-		return err
+		return polyhttp.SubmissionError(err, ErrRFQResultUnknown)
 	}
 	var response BuilderRFQCreateResponse
 	if err := json.Unmarshal(raw, &response); err != nil {
@@ -253,6 +296,19 @@ func (c *BuilderRFQClient) CreateRequest(ctx context.Context, req *BuilderRFQCre
 	}
 	if err := response.validateEcho(&wireReq); err != nil {
 		return fmt.Errorf("%w: %w", ErrRFQResultUnknown, err)
+	}
+	if response.Quote != nil {
+		response.binding = &rfqBinding{
+			sent:        wireReq,
+			chainID:     c.chainID,
+			id:          response.RFQID,
+			expiresAt:   response.ExpiresAt,
+			builderCode: response.BuilderCode,
+			condition:   response.Request.ConditionID,
+			yes:         response.Request.YesPositionID,
+			no:          response.Request.NoPositionID,
+			quote:       *response.Quote,
+		}
 	}
 	*out = response
 	return nil
@@ -264,6 +320,9 @@ func (r *BuilderRFQCreateResponse) validateEcho(sent *BuilderRFQCreateRequest) e
 	}
 	switch r.Status {
 	case RFQStatusFailed, RFQStatusExpired, RFQStatusCanceled:
+		if r.Quote != nil {
+			return errors.New("combo: terminal RFQ response contains a quote")
+		}
 		return nil
 	}
 	if err := r.validateReady(); err != nil {
@@ -324,12 +383,28 @@ func (r *BuilderRFQCreateResponse) validateReady() error {
 		value pmtypes.String
 	}{
 		{"yes_position_id", req.YesPositionID}, {"no_position_id", req.NoPositionID},
-		{"requested_size.value_e6", req.RequestedSize.ValueE6}, {"blended_price_e6", q.BlendedPriceE6},
-		{"maker_amount_e6", q.MakerAmountE6}, {"taker_amount_e6", q.TakerAmountE6}, {"total_required_e6", q.TotalRequiredE6},
+		{"blended_price_e6", q.BlendedPriceE6}, {"taker_amount_e6", q.TakerAmountE6},
 	} {
 		if _, err := parseUint256Field(field.name, field.value, true); err != nil {
 			return err
 		}
+	}
+	limit, err := parseUint256Field("requested_size.value_e6", req.RequestedSize.ValueE6, true)
+	if err != nil {
+		return err
+	}
+	maker, err := parseUint256Field("maker_amount_e6", q.MakerAmountE6, true)
+	if err != nil {
+		return err
+	}
+	total, err := parseUint256Field("total_required_e6", q.TotalRequiredE6, true)
+	if err != nil {
+		return err
+	}
+	// BUY pays collateral including fees. SELL offers shares. A smaller fill
+	// is fine, but neither the signed offer nor the debit may exceed the cap.
+	if maker.Cmp(limit) > 0 || total.Cmp(limit) > 0 || maker.Cmp(total) > 0 {
+		return errors.New("combo: quote exceeds requested size or understates required balance")
 	}
 	return nil
 }
@@ -337,6 +412,13 @@ func (r *BuilderRFQCreateResponse) validateReady() error {
 func (r *BuilderRFQStatusResponse) validate(id string) error {
 	if string(r.RFQID) != id {
 		return fmt.Errorf("combo: expected rfq_id %q, got %q", id, r.RFQID)
+	}
+	if r.TxHash != "" {
+		if err := validateBytes32Field("tx_hash", r.TxHash); err != nil {
+			return err
+		}
+	} else if r.Status == string(RFQStatusFilled) || r.Status == string(ExecutionConfirmed) {
+		return fmt.Errorf("combo: RFQ %s reached %s without tx_hash", id, r.Status)
 	}
 	switch RFQStatus(r.Status) {
 	case RFQStatusCreated, RFQStatusCollectingQuotes, RFQStatusAwaitingRequesterAcceptance, RFQStatusAwaitingMakerConfirmation,
@@ -390,7 +472,7 @@ func (c *BuilderRFQClient) AcceptQuote(ctx context.Context, rfqID RFQID, req *Bu
 	}
 	var raw []byte
 	if err := c.http.PostJSON(ctx, "/v1/builder/rfq/requests/"+url.PathEscape(id)+"/accept", req, polyhttp.AuthL2, &raw); err != nil {
-		return err
+		return polyhttp.SubmissionError(err, ErrRFQResultUnknown)
 	}
 	var result BuilderRFQStatusResponse
 	if err := json.Unmarshal(raw, &result); err != nil {
@@ -404,7 +486,8 @@ func (c *BuilderRFQClient) AcceptQuote(ctx context.Context, rfqID RFQID, req *Bu
 }
 
 // SignTakerOrder constructs and signs the Exchange V3 taker order needed to accept
-// a quote-ready BuilderRFQCreateResponse, writing the signed order into out.
+// the unchanged quote returned by CreateRequest. A serialized and restored
+// response lacks its local request binding and cannot be signed.
 func (c *BuilderRFQClient) SignTakerOrder(quoteResp *BuilderRFQCreateResponse, opts *SignTakerOrderOptions, out *SignedOrder) error {
 	if out == nil {
 		return ErrNilOutput
@@ -412,8 +495,18 @@ func (c *BuilderRFQClient) SignTakerOrder(quoteResp *BuilderRFQCreateResponse, o
 	if c.signer == nil {
 		return errors.New("combo: signer is required")
 	}
-	if err := quoteResp.validateReady(); err != nil {
+	if quoteResp == nil || quoteResp.binding == nil || quoteResp.Status != RFQStatusAwaitingRequesterAcceptance {
+		return errors.New("combo: signing requires a quote-ready response from CreateRequest")
+	}
+	if err := quoteResp.validateEcho(&quoteResp.binding.sent); err != nil {
 		return err
+	}
+	bound := quoteResp.binding
+	if bound.sent.Identity != c.identity || bound.chainID != c.chainID || bound.id != quoteResp.RFQID ||
+		bound.expiresAt != quoteResp.ExpiresAt || bound.builderCode != quoteResp.BuilderCode ||
+		bound.condition != quoteResp.Request.ConditionID || bound.yes != quoteResp.Request.YesPositionID ||
+		bound.no != quoteResp.Request.NoPositionID || bound.quote != *quoteResp.Quote {
+		return errors.New("combo: signing requires an unchanged quote from CreateRequest for this wallet and chain")
 	}
 	if err := validateOrderIdentity(c.identity, c.signer); err != nil {
 		return err
@@ -550,9 +643,6 @@ func (c *BuilderRFQClient) WaitForComboFill(ctx context.Context, id RFQID, inter
 		*out = result
 		switch result.Status {
 		case string(RFQStatusFilled), string(ExecutionConfirmed):
-			if strings.TrimSpace(result.TxHash) == "" {
-				return fmt.Errorf("combo: RFQ %s reached %s without tx_hash", id, result.Status)
-			}
 			return nil
 		case string(RFQStatusFailed), string(RFQStatusExpired), string(RFQStatusCanceled), string(RFQStatusRejected):
 			return nil

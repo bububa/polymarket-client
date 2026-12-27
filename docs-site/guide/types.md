@@ -1,8 +1,20 @@
 # Working with Types
 
-## Float64 vs String
+## Numeric values and strings
 
-Polymarket's API returns decimal prices as strings (`"0.50"`) in some endpoints and raw numbers (`0.5`) in others. All shared scalar helpers are defined primitive types (no `.Value` wrapper field):
+Polymarket's API returns decimal prices as strings (`"0.50"`) in some endpoints and raw numbers (`0.5`) in others. Choose a type based on how you use the value.
+
+### Decimal
+
+Use [shared.Decimal](../api/types.md#decimal) for exact amounts. It embeds `decimal.Decimal` and supports methods such as `Equal`, `Mul` and `Shift`. The API packages export aliases, so `clob.Decimal` and `shared.Decimal` are interchangeable.
+
+```go
+if resp.MakingAmount != nil {
+    fmt.Println(resp.MakingAmount.Shift(-6))
+}
+```
+
+For rejection details, check [the placement error code](../api/clob.md#order-rejection-codes) and read `resp.ErrorMsg` directly.
 
 ### Float64
 

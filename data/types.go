@@ -8,6 +8,9 @@ import (
 	pmtypes "github.com/bububa/polymarket-client/shared"
 )
 
+// Decimal is the shared exact decimal JSON type.
+type Decimal = pmtypes.Decimal
+
 const (
 	// MaxConditionsPerQuery is the maximum number of distinct condition IDs accepted by Data API v2.
 	MaxConditionsPerQuery = 20

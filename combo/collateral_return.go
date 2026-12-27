@@ -276,7 +276,7 @@ func (c *CollateralReturnClient) Submit(ctx context.Context, req *CollateralRetu
 func (c *CollateralReturnClient) submitPlan(ctx context.Context, path string, req any, out *relayer.SubmitTransactionResponse) error {
 	var raw []byte
 	if err := c.http.PostJSON(ctx, path, req, polyhttp.AuthL2, &raw); err != nil {
-		return err
+		return polyhttp.SubmissionError(err, relayer.ErrSubmissionUnknown)
 	}
 	return out.DecodeReceipt(raw)
 }

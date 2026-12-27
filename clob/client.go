@@ -684,10 +684,18 @@ func (c *Client) GetOrder(ctx context.Context, out *OpenOrder) error {
 		return err
 	}
 	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+	if bytes.Equal(trimmed, []byte("null")) {
 		return ErrOrderNotFound
 	}
-	return polyhttp.Seeded(out, OpenOrder{ID: out.ID})(trimmed)
+	var order OpenOrder
+	if err := json.Unmarshal(trimmed, &order); err != nil {
+		return err
+	}
+	if order.ID != out.ID || strings.TrimSpace(order.Status) == "" {
+		return fmt.Errorf("polymarket: invalid order response for %q", out.ID)
+	}
+	*out = order
+	return nil
 }
 
 // GetOpenOrders returns open orders for the current page only.
@@ -714,6 +722,14 @@ func (c *Client) GetOpenOrdersPage(ctx context.Context, params *OpenOrderParams,
 	var raw openOrdersResponse
 	if err := c.do(ctx, http.MethodGet, "/data/orders", params.toQuery(), nil, c.orderReadAuthLevel(), &raw); err != nil {
 		return err
+	}
+	if raw.Orders == nil {
+		return errors.New("polymarket: missing open orders response")
+	}
+	for i, order := range raw.Orders {
+		if strings.TrimSpace(order.ID) == "" {
+			return fmt.Errorf("polymarket: missing ID for open order %d", i)
+		}
 	}
 	*out = Page[OpenOrder]{
 		Data:       raw.Orders,
@@ -836,7 +852,7 @@ func (c *Client) PostOrder(ctx context.Context, req *PostOrderRequest, out *Post
 	}
 	var raw []byte
 	if err := c.do(ctx, http.MethodPost, "/order", nil, req, 2, &raw); err != nil {
-		return err
+		return polyhttp.SubmissionError(err, ErrOrderResultUnknown)
 	}
 	response, err := decodeOrderReceipt(raw)
 	if err != nil {
@@ -848,7 +864,7 @@ func (c *Client) PostOrder(ctx context.Context, req *PostOrderRequest, out *Post
 
 func decodeOrderReceipt(raw []byte) (PostOrderResponse, error) {
 	var result PostOrderResponse
-	if err := result.decode(raw, true); err != nil {
+	if err := result.decode(raw); err != nil {
 		return PostOrderResponse{}, fmt.Errorf("%w: %w", ErrOrderResultUnknown, err)
 	}
 	if result.Success && strings.TrimSpace(result.ErrorMsg) == "" && !result.IsAccepted() {
@@ -881,7 +897,7 @@ func (c *Client) PostOrders(ctx context.Context, reqs []PostOrderRequest) ([]Pos
 	}
 	var raw []byte
 	if err := c.do(ctx, http.MethodPost, "/orders", nil, reqs, 2, &raw); err != nil {
-		return nil, err
+		return nil, polyhttp.SubmissionError(err, ErrOrderResultUnknown)
 	}
 	var receipts []json.RawMessage
 	if err := json.Unmarshal(raw, &receipts); err != nil {

@@ -7,6 +7,8 @@ import (
 	"math"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/bububa/polymarket-client/internal/protocol"
 )
 
 func validHexID(id string, digits int) bool {
@@ -17,12 +19,21 @@ func validHexID(id string, digits int) bool {
 	return err == nil
 }
 
+type lookupKind int
+
+const (
+	tokenLookup lookupKind = iota
+	feedCondition
+	marketCondition
+	comboConditionID
+)
+
 // normalizeLookupIDs works on the private copy returned by cleanStringSlice.
-func normalizeLookupIDs(ids []string, tokens bool) ([]string, error) {
+func normalizeLookupIDs(ids []string, kind lookupKind) ([]string, error) {
 	seen := make(map[string]bool, len(ids))
 	result := ids[:0]
 	for _, id := range ids {
-		if tokens {
+		if kind == tokenLookup {
 			if strings.Trim(id, "0123456789") != "" {
 				return nil, errors.New("data: token_id must be decimal")
 			}
@@ -34,10 +45,11 @@ func normalizeLookupIDs(ids []string, tokens bool) ([]string, error) {
 				return nil, errors.New("data: token_id exceeds 78 digits")
 			}
 		} else {
-			id = strings.ToLower(id)
-			if !validHexID(id, 62) && !validHexID(id, 64) {
-				return nil, errors.New("data: condition must be a 0x-prefixed 31- or 32-byte hex value")
+			normalized, err := normalizeCondition(id, kind)
+			if err != nil {
+				return nil, err
 			}
+			id = normalized
 		}
 		if !seen[id] {
 			result = append(result, id)
@@ -45,6 +57,46 @@ func normalizeLookupIDs(ids []string, tokens bool) ([]string, error) {
 		}
 	}
 	return result, nil
+}
+
+// Normalize before counting distinct IDs. The SDK uses CanonicalMarketConditionIdSchema
+// for market queries and keeps the original ID width on feeds and token lookups.
+func normalizeCondition(raw string, kind lookupKind) (string, error) {
+	id := strings.ToLower(raw)
+	if (len(id) != 64 && len(id) != 66) || !strings.HasPrefix(id, "0x") {
+		return "", errors.New("data: condition must be a 0x-prefixed 31- or 32-byte hex value")
+	}
+	decoded, err := hex.DecodeString(id[2:])
+	if err != nil {
+		return "", fmt.Errorf("data: invalid hex condition: %w", err)
+	}
+	if kind == comboConditionID {
+		if decoded[0] != 3 || (len(decoded) == 32 && decoded[31] > 1) {
+			return "", errors.New("data: invalid Combo condition")
+		}
+		return id[:64], nil
+	}
+	if kind == feedCondition || len(decoded) == 32 {
+		return id, nil
+	}
+	switch decoded[0] {
+	case 1, 2:
+		// Binary and negative-risk market conditions omit the outcome byte.
+	case 4:
+		if _, _, _, _, err := protocol.ParseDirectionalCondition([31]byte(decoded), id); err != nil {
+			return "", fmt.Errorf("data: %w", err)
+		}
+	default:
+		return "", errors.New("data: unsupported 31-byte market condition, use Combo endpoints for Combo positions and activity")
+	}
+	return id + "00", nil
+}
+
+func validateUser(user string) error {
+	if !validHexID(user, 40) {
+		return errors.New("data: user must be a 0x-prefixed 20-byte address")
+	}
+	return nil
 }
 
 func validateRange(start, end int64) error {
@@ -106,8 +158,10 @@ func validateSide(side string) error {
 }
 
 func (p *TradeParams) validateFilters() error {
-	if p.User != "" && strings.TrimSpace(p.User) == "" {
-		return errors.New("data: trades user filter is blank")
+	if p.User != "" {
+		if err := validateUser(strings.TrimSpace(p.User)); err != nil {
+			return err
+		}
 	}
 	if strings.TrimSpace(p.User) == "" && (p.Start != 0 || p.End != 0) {
 		return errors.New("data: trades start/end require user")
@@ -144,7 +198,7 @@ func (p *ActivityParams) validateFilters() error {
 
 // A missing filter is optional. An explicitly empty filter must never become
 // an unfiltered feed. Count distinct IDs before applying endpoint limits.
-func normalizeConditions(values []string) ([]string, error) {
+func normalizeConditions(values []string, kind lookupKind) ([]string, error) {
 	if values == nil {
 		return nil, nil
 	}
@@ -152,7 +206,7 @@ func normalizeConditions(values []string) ([]string, error) {
 	if len(ids) == 0 {
 		return nil, errors.New("data: condition filter is empty")
 	}
-	ids, err := normalizeLookupIDs(ids, false)
+	ids, err := normalizeLookupIDs(ids, kind)
 	if err != nil {
 		return nil, err
 	}

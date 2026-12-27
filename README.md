@@ -115,7 +115,7 @@ func main() {
         panic(err)
     }
     if !resp.IsAccepted() {
-        fmt.Printf("Order rejected (%s) %s\n", resp.Status, resp.ErrorMsg)
+        fmt.Printf("Order rejected (%s) %s\n", resp.ErrorCode(), resp.ErrorMsg)
         return
     }
     fmt.Printf("Order placed %s\n", resp.OrderID)
@@ -162,7 +162,9 @@ err := client.PostOrder(ctx, &clob.PostOrderRequest{
 
 Always check the returned error before inspecting a receipt. If `errors.Is(err, clob.ErrOrderResultUnknown)`, reconcile affected orders before retrying. When response and request counts match, valid receipts keep their indices even if another element is invalid. If counts differ, results are in server order only. Reconcile every order before retrying. For a valid receipt use `resp.IsAccepted()` to distinguish an accepted order from a placement rejection.
 
-`MakingAmount` and `TakingAmount` are `decimal.Decimal` values from the maker and taker sides. They preserve the wire units. Check `HasMakingAmount` and `HasTakingAmount` before using the amounts. A missing key leaves its flag false. An explicit empty string counts as present and decodes as zero. `HasErrorMsg` also distinguishes a missing message from an empty string. For six-decimal fixed-point values, `resp.MakingAmount.Shift(-6)` converts to display units. Read `OpenOrder.SizeMatched` for cumulative fills.
+`resp.ErrorCode()` classifies single and batch receipts without changing their JSON fields. It returns `clob.OrderErrorNone` for accepted orders and `clob.OrderErrorUnknown` for unrecognized rejections. Use the [typed rejection codes](docs-site/api/clob.md#order-rejection-codes) for branching. `resp.ErrorMsg` is a plain string containing the venue's text. It may be empty for a canceled or unmatched order.
+
+`MakingAmount` and `TakingAmount` are optional `*clob.Decimal` values. The alias points to `shared.Decimal`, which embeds `decimal.Decimal` and writes exact values as JSON strings in wire units. Check for `nil` before using them. A supplied empty string counts as zero. For six-decimal fixed-point values, `resp.MakingAmount.Shift(-6)` converts to display units. Read `OpenOrder.SizeMatched` for cumulative fills.
 
 `hashes, err := client.WaitForOrderFillSettlement(ctx, &resp)` waits only for trade IDs in the placement receipt. It skips failed fills, returns `clob.ErrOrderFillsFailed` when all fail and defaults to a 30-second timeout if the context has no deadline. A timeout leaves the placement unchanged.
 
@@ -300,7 +302,7 @@ Use `DepositWalletBatch` / `DepositWalletBatchRelayerRequest` only when you need
 | [`data`](#using-other-apis)                   | Data API v2 — positions, snapshots, trades, activity, PnL, prices | `https://data-api.polymarket.com`                        | None                 |
 | [`gamma`](#using-other-apis)                  | Market search, events, tags, clarifications, tiers, profiles      | `https://gamma-api.polymarket.com`                       | None                 |
 | [`bridge`](#using-other-apis)                 | Bridge API — deposit, withdraw, quotes, paginated status          | `https://bridge.polymarket.com`                          | None                 |
-| `shared`                                      | Shared scalar types (`String`, `Int`, `Float64`, `Time`)          | —                                                        | —                    |
+| `shared`                                      | Shared scalar types including `Decimal` and `String`          | —                                                        | —                    |
 
 ## Authentication
 
@@ -622,7 +624,7 @@ err = b.CreateAndPostMarketOrderForToken(ctx, &clob.MarketOrderArgsV2{
 }, clob.FOK, nil, &resp)
 ```
 
-`MaxSpend` on market BUYs estimates a fee-inclusive budget. Token-based builders can derive an omitted `Price` from order-book depth. Supply an explicit price to set a maximum BUY price or a minimum SELL price. See [market order pricing and fee inputs](docs-site/api/clob.md#market-orders).
+`MaxSpend` on market BUYs estimates a fee-inclusive budget. Token-based builders require `Price` by default. Set `AutoPrice: true` to derive an omitted price from order-book depth. An explicit `Price` always sets the maximum BUY price or minimum SELL price, even with `AutoPrice` enabled. See [market order pricing and fee inputs](docs-site/api/clob.md#market-orders).
 
 **Token-based builders** (auto-fetch market options, build + sign only):
 

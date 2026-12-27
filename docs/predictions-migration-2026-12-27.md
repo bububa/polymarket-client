@@ -6,11 +6,15 @@
 
 ## 复审补充（基于 `2c31dad`）
 
+- 单笔和批量下单先检查 Go 返回的错误。收到有效回执后，通过 [ErrorCode()](../docs-site/api/clob.md#order-rejection-codes) 读取本地推导的拒绝原因。已接受返回空码。`unmatched` 优先于具体消息，具体消息优先于 `canceled`。余额和授权不足沿用 Python 的 `not_enough_balance`，TypeScript 对应 `insufficient_balance_or_allowance`。保留服务端原始文本，不新增 JSON 字段。
+
 - Data API 对重复 condition 的两次拒绝来自本地计数。用同一个合法 ID 重复 21 次查成交、2 次查持仓，服务端均返回 200。修复后 Go 先规范化并去重，按不同 ID 检查上限与持仓锚点。非法 condition 在服务端返回 400，现在提前报错。显式空筛选项不能退化为全局请求。仅指定用户时成交时间范围才有效，详见[查询规则](../docs-site/api/data.md#query-filters)。
 - Gamma 的 `cryptoMarketConfigId` 在公开样本中是字符串。`Market.CryptoMarketConfigID.Value` 保留原值，`Market.CryptoMarketConfig` 单独描述币种、周期和 TWAP。体育元数据增加球员与球队 ID。空价格和 null 均保留位置，数字 0 仍表示已知价格。
 - RFQ 创建核对原请求，签名前检查状态、到期时间及金额。接受报价与会话操作遇到无效成功回执时保留旧输出并报告结果未知。默认响应头等待时间与长请求总超时一致。见 [Combo](../docs-site/api/combo.md)。
 - 授权和撤销校验钱包归属，显式空 scopes 拒绝，省略仍默认 ALL。可选 `WaitForReady` 核验登记结果。Relayer 按 ID 唯一匹配，新增 `WaitAccountTransaction` 等待确认并验证哈希，`WaitTransaction` 保留原有 MINED 终态。见 [Relayer](../docs-site/api/relayer.md)。
-- [市价单](../docs-site/api/clob.md#market-orders)支持 BUY `MaxSpend` 和可选盘口测价。匿名嵌入订单回执时保留外层字段。需要保留金额和错误信息缺省状态时显式调用 `MarshalReceiptJSON`。
+- [市价单](../docs-site/api/clob.md#market-orders)支持 BUY `MaxSpend`。仅在 `AutoPrice: true` 且省略 `Price` 时使用盘口测价。显式 BUY 最高价和 SELL 最低价始终优先。标准 JSON 可直接往返保存可选字段及匿名嵌入的同级字段。
+- Data 持仓、持有人、未平仓量、账户价值和结算查询按官方 SDK 转换可识别的短市场 ID，再去重计数。Combo、成交、活动和 token 查询各自保留其规则。用户地址必须是 20 字节十六进制。Gamma 两个市场查询移除了旧 AMM 过滤参数。
+- RFQ 签名要求保留创建时的内存回执，校验身份、网络、原请求、报价和含费预算。账户交易、RFQ 确认校验交易哈希。订单查询拒绝错单和缺失列表。成功响应正文中断时，提交方法同时保留读取错误和结果未知标记。
 
 ## 复审修复
 
@@ -18,7 +22,7 @@
 
 - `SignOrder`、`SignDepositWalletOrder` 和两个订单构建器按资产 ID 自动识别 V2。授权预检校验 maker 和本地签名域。`WithSessionWallet(wallet)` 绑定订单签名、提交、授权预检和钱包批量签名。`GetSessionSigners` 仅限所有者，并校验 Beacon 或 UUPS 地址。JSON 不携带签名域，跨进程预检仍须提供原始市场参数。订单的四个 `*ForToken` 方法在联网前检查输出指针。
 - `SendHeartbeat` 缺有效 ID 时保留旧输出并返回错误。单笔和批量订单返回 `ErrOrderResultUnknown` 时先查单，批次等长时有效回执保留原下标。数量不符时结果仅按响应顺序排列，须逐笔核对。Relayer 和 Combo 计划提交缺少交易 ID 或状态时返回 `ErrSubmissionUnknown`。成交分页重复游标报 `ErrTradeCursorRepeated`。
-- `MakingAmount`、`TakingAmount` 使用 [decimal.Decimal](https://pkg.go.dev/github.com/shopspring/decimal)，保留原单位，空字符串按零解析。`HasMakingAmount`、`HasTakingAmount`、`HasErrorMsg` 表示相应字段是否提供。沿用 OpenAPI 的三项必填规则，官方 SDK 还要求上述三个键。支持的 tick 下市价 BUY 按[官方金额逻辑](https://github.com/Polymarket/ts-sdk/blob/4e6c363532876956054865efe5648f4b5e4e2f93/packages/client/src/actions/orders/amounts.ts)向下取整，同时校验不能跨越最细报价档。SELL 按实际份额和 tick 对应精度向上取整，能精确表达时不抬高底价。手动省略 tick 时保留四位小数向上取整。自动查询必须返回有效 tick，V1 还必须明确提供 neg_risk。`WaitForOrderFillSettlement` 仅等待下单时产生的成交。
+- `MakingAmount`、`TakingAmount` 使用 [decimal.Decimal](https://pkg.go.dev/github.com/shopspring/decimal)，保留原单位，空字符串按零解析。金额使用 `*clob.Decimal`，对应共享类型 `*shared.Decimal`，读取前判空。`ErrorMsg` 使用普通 `string`，缺失、null 和空字符串统一读为空串，重新编码时省略。沿用 OpenAPI 的三项必填规则，官方 SDK 还要求上述三个键。支持的 tick 下市价 BUY 按[官方金额逻辑](https://github.com/Polymarket/ts-sdk/blob/4e6c363532876956054865efe5648f4b5e4e2f93/packages/client/src/actions/orders/amounts.ts)向下取整，显式指定最高价时校验不能跨越最细报价档。SELL 按实际份额和 tick 对应精度向上取整，能精确表达时不抬高底价。手动省略 tick 时保留四位小数向上取整。自动查询必须返回有效 tick，V1 还必须明确提供 neg_risk。`WaitForOrderFillSettlement` 仅等待下单时产生的成交。
 - Gamma 市场支持英文月份日期和带秒的时区偏移。`Market` 和 `RelatedMarket` 的 `OutcomePrices` 改为 `shared.MarketPrices`，读取前检查元素是否为 nil。补齐简化市场 version、球队 resolvedColor、事件 usId 和 maxMarketCount、市场 marketMetadata。补齐市场交易资格和结算方式、增强型 NegRisk、体育主标签、嵌套关系和 CLOB 采样市场版本。`OutcomeAssets()` 按版本校验并配对数组。已删除 `gamma.Market.SecondsDelay`，仅提供旧字段的响应没有 `TakerDelayMs`。保留 REST 的 `positionIds` 解码。
 - 默认 session 有效期沿用两套统一 SDK 的 4315 小时，显式值须在未来 180 天内。服务端是否接受所有更短时间未知。取回 nonce 后在签名前再次检查 deadline。
 - 第一轮 21 组公开样本离线解码通过，价格历史样本为空页。第二轮 16 组响应全部通过，包含 10 条价格历史和嵌套 2,500 条市场的事件页。交易、授权和心跳异常均用本地模拟验证。没有向线上发送写入请求。

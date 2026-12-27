@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/bububa/polymarket-client/relayer"
-	"github.com/shopspring/decimal"
 )
 
 const (
@@ -171,7 +170,7 @@ func (r *openOrdersResponse) UnmarshalJSON(data []byte) error {
 	case wrapped.Orders != nil:
 		r.Orders = wrapped.Orders
 	default:
-		r.Orders = nil
+		return errors.New("polymarket: response missing order list")
 	}
 	r.Limit = wrapped.Limit
 	r.Count = wrapped.Count
@@ -235,6 +234,7 @@ type OrderSummary struct {
 
 // OrderBookSummary is a snapshot of the order book for a single asset.
 type OrderBookSummary struct {
+	Version string `json:"version,omitempty"`
 	// Market is the condition ID.
 	Market string `json:"market"`
 	// AssetID is the token ID.
@@ -614,10 +614,8 @@ const (
 type PostOrderResponse struct {
 	// Success is the venue flag. Check IsAccepted for the placement outcome.
 	Success bool `json:"success"`
-	// ErrorMsg contains the error description on failure.
-	ErrorMsg string `json:"errorMsg"`
-	// HasErrorMsg reports whether the venue supplied a non-null errorMsg.
-	HasErrorMsg bool `json:"-"`
+	// ErrorMsg holds the original venue message. Missing and null messages are empty.
+	ErrorMsg string `json:"errorMsg,omitempty"`
 	// OrderID is the assigned order identifier.
 	OrderID string `json:"orderID"`
 	// TransactionHashes lists on-chain transaction hashes (omitted on async FAK/FOK fills; use TradeIDs).
@@ -625,102 +623,57 @@ type PostOrderResponse struct {
 	// Status is the order processing status ("live", "matched", "delayed", "canceled", or "unmatched").
 	Status string `json:"status"`
 	// TakingAmount is the amount provided by the taker, in six-decimal fixed-point units.
-	TakingAmount decimal.Decimal `json:"takingAmount"`
+	TakingAmount *Decimal `json:"takingAmount,omitempty"`
 	// MakingAmount is the amount provided by the maker, in six-decimal fixed-point units.
-	MakingAmount decimal.Decimal `json:"makingAmount"`
-	// HasMakingAmount and HasTakingAmount distinguish a supplied amount
-	// (including the venue's empty string for zero) from an omitted field.
-	HasMakingAmount bool `json:"-"`
-	HasTakingAmount bool `json:"-"`
+	MakingAmount *Decimal `json:"makingAmount,omitempty"`
 	// TradeIDs lists the resulting trade identifiers (official field name: tradeIDs).
 	TradeIDs []string `json:"tradeIDs"`
 }
 
-// UnmarshalJSON also supports partial records decoded outside the placement API.
-func (r *PostOrderResponse) UnmarshalJSON(data []byte) error {
-	return r.decode(data, false)
-}
+// The placement API rejects explicit null amounts while permitting absent ones.
+// Keep strict validation here so embedded receipts never take over an outer
+// type's JSON methods.
+type placementAmount struct{ value *Decimal }
 
-// Resting orders can return an empty string for an unset amount. Keep
-// the original units and parse all other values directly as decimals.
-type receiptAmount struct {
-	decimal.Decimal
-	present bool
-}
-
-func (a *receiptAmount) UnmarshalJSON(data []byte) error {
-	a.present = true
-	if string(data) == `""` {
-		a.Decimal = decimal.Zero
-		return nil
-	}
+func (a *placementAmount) UnmarshalJSON(data []byte) error {
 	if string(data) == "null" {
 		return errors.New("polymarket: null order amount")
 	}
-	return a.Decimal.UnmarshalJSON(data)
+	a.value = new(Decimal)
+	return a.value.UnmarshalJSON(data)
 }
 
-func (r *PostOrderResponse) decode(data []byte, requireReceipt bool) error {
-	// A rejection can have empty strings. Missing or null keys are different.
-	type fields PostOrderResponse
+func (r *PostOrderResponse) decode(data []byte) error {
 	var wire struct {
-		fields
-		ErrorMsg     *string       `json:"errorMsg"`
-		Success      *bool         `json:"success"`
-		OrderID      *string       `json:"orderID"`
-		Status       *string       `json:"status"`
-		MakingAmount receiptAmount `json:"makingAmount"`
-		TakingAmount receiptAmount `json:"takingAmount"`
+		PostOrderResponse
+		Success      *bool           `json:"success"`
+		OrderID      *string         `json:"orderID"`
+		Status       *string         `json:"status"`
+		MakingAmount placementAmount `json:"makingAmount"`
+		TakingAmount placementAmount `json:"takingAmount"`
 	}
 	if err := json.Unmarshal(data, &wire); err != nil {
 		return err
 	}
-	if requireReceipt && (wire.Success == nil || wire.OrderID == nil || wire.Status == nil) {
+	if wire.Success == nil || wire.OrderID == nil || wire.Status == nil {
 		return errors.New("polymarket: missing success, orderID or status")
 	}
-	result := PostOrderResponse(wire.fields)
-	if wire.ErrorMsg != nil {
-		result.HasErrorMsg = true
-		result.ErrorMsg = *wire.ErrorMsg
-	}
-	if wire.Success != nil {
-		result.Success = *wire.Success
-	}
-	if wire.OrderID != nil {
-		result.OrderID = *wire.OrderID
-	}
-	if wire.Status != nil {
-		result.Status = *wire.Status
-	}
-	result.HasMakingAmount = wire.MakingAmount.present
-	result.HasTakingAmount = wire.TakingAmount.present
-	result.MakingAmount = wire.MakingAmount.Decimal
-	result.TakingAmount = wire.TakingAmount.Decimal
-	*r = result
+	*r = wire.PostOrderResponse
+	r.Success = *wire.Success
+	r.OrderID = *wire.OrderID
+	r.Status = *wire.Status
+	r.MakingAmount = wire.MakingAmount.value
+	r.TakingAmount = wire.TakingAmount.value
 	return nil
 }
 
-// MarshalReceiptJSON preserves omitted optional fields for standalone receipts.
-// Deliberately avoid json.Marshaler so embedding a receipt keeps sibling fields.
-func (r PostOrderResponse) MarshalReceiptJSON() ([]byte, error) {
-	type fields PostOrderResponse
-	wire := struct {
-		fields
-		ErrorMsg     *string          `json:"errorMsg,omitempty"`
-		MakingAmount *decimal.Decimal `json:"makingAmount,omitempty"`
-		TakingAmount *decimal.Decimal `json:"takingAmount,omitempty"`
-	}{fields: fields(r)}
-	if r.HasErrorMsg || r.ErrorMsg != "" {
-		wire.ErrorMsg = &r.ErrorMsg
-	}
-	if r.HasMakingAmount || !r.MakingAmount.IsZero() {
-		wire.MakingAmount = &r.MakingAmount
-	}
-	if r.HasTakingAmount || !r.TakingAmount.IsZero() {
-		wire.TakingAmount = &r.TakingAmount
-	}
-	return json.Marshal(wire)
+// ErrorMessage returns the rejection text, or an empty string if omitted.
+func (r PostOrderResponse) ErrorMessage() string {
+	return r.ErrorMsg
 }
+
+// MarshalReceiptJSON encodes a receipt using the normal JSON representation.
+func (r PostOrderResponse) MarshalReceiptJSON() ([]byte, error) { return json.Marshal(r) }
 
 // IsAccepted reports whether the venue accepted the order at placement.
 // Orders canceled at placement without filling (e.g. self-trade prevention with

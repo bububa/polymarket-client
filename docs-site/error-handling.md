@@ -18,7 +18,13 @@ if errors.As(err, &apiErr) {
 
 When a `/v1/heartbeats` request fails due to a stale `heartbeat_id`, `apiErr.ExpectedHeartbeatID` carries the server's expected ID. For non-400 JSON error responses that omit `code` but return a pure lower-case or upper-case `snake_case` `error` identifier (e.g. `403 {"error":"NOT_ALLOWED"}`), `NewAPIError` automatically promotes that identifier to `apiErr.Code`.
 
+## Order placement
+
+Check the returned Go error before reading the output. For a valid receipt, `resp.IsAccepted()` reports acceptance and `resp.ErrorCode()` returns a [typed placement code](./api/clob.md#order-rejection-codes). Keep `resp.ErrorMsg` for diagnostics. A missing message alone cannot establish acceptance. For a successful batch call, inspect each item separately.
+
 ## Sentinel Errors
+
+- `clob.ErrOrderResultUnknown` indicates an unusable placement receipt. Reconcile the affected orders before retrying.
 
 - `clob.ErrOrderNotFound`: returned by `clob.Client.GetOrder` when the server responds with HTTP `200 null`.
 - `data.ErrNotFound`: returned by `data.Client.GetUserStats` and `data.Client.GetUserLeaderboardRank` when the server responds with `{"data":null}`.

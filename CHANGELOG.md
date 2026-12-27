@@ -12,9 +12,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Gamma `Market.OutcomePrices` and `RelatedMarket.OutcomePrices` now use `shared.MarketPrices` with nullable elements. Check each price for `nil` before dereferencing.
 - Session wallets bind order signing, placement and WALLET batches. `GetSessionSigners` requires an owner and verifies the response wallet. Unsupported nonempty ticks and incomplete automatic market settings now return errors.
 
-- `PostOrderResponse.MakingAmount` and `TakingAmount` use `github.com/shopspring/decimal.Decimal` in the original wire units. Use `Equal` and `Cmp` for numeric comparisons.
+- Market orders require a price by default. Set `MarketOrderArgsV2.AutoPrice` to enable order-book pricing for token helpers. Explicit BUY caps and SELL floors take precedence.
+- `PostOrderResponse.MakingAmount` and `TakingAmount` now use `*clob.Decimal`, an alias of `*shared.Decimal` embedding `decimal.Decimal` in wire units. Check for nil before reading amounts. `ErrorMsg` is a plain string. Missing, null and empty messages all read as `""`.
+- Builder RFQ signing requires the original verified response from `CreateRequest` for the configured wallet and chain. Both the maker amount and the total required balance must fit the requested budget.
+- Removed Gamma `MarketMakerAddress` from both market filters. Data queries validate wallet addresses and normalize protocol IDs by endpoint. Split CSV input into one ID per slice element.
 - Removed `gamma.Market.SecondsDelay`. Use `TakerDelayMs` when present. Gamma event and series relations and tag templates now use typed slices. `EventMetadata` is a map of raw JSON values.
-- Structured V2 IDs select ExchangeV3 automatically. Session-key approval checks require `WithSessionWallet`. Tick-aware market BUY orders round shares down and reject amounts that can cross the next executable price.
+- Structured V2 IDs select ExchangeV3 automatically. Session-key approval checks require `WithSessionWallet`. Tick-aware market BUY orders with explicit prices round shares down and reject amounts that can cross the next executable price.
 
 - Removed the 14 legacy market and trade fee fields. Read `ClobMarketInfo.FeeDetails` or `gamma.Market.FeeSchedule`. Builder rates remain separate.
 - Removed `ws.BookEvent.Hash` and `ws.PriceChangeEvent.Hash`. Use `Sequence()` per asset. Removed `relayer.SubmitTransactionResponse.TransactionHash`. Call `WaitTransaction` with `TransactionID` for the broadcast hash.
@@ -28,8 +31,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added and fixed
 
+- `clob.PostOrderResponse.ErrorCode()` classifies eleven placement rejection reasons for individual and batch orders. It preserves venue text and keeps HTTP errors separate. Accepted receipts return `clob.OrderErrorNone`.
+
 - `SignDepositWalletOrder` shares protocol detection, domain recording and client session signing with `SignOrder`. Market SELL orders use the tick's amount precision and round proceeds up when needed to preserve the minimum price.
-- Order receipts expose `HasMakingAmount`, `HasTakingAmount` and `HasErrorMsg`. Combo plan submissions validate relayer tracking receipts.
+- Order receipts preserve missing and zero values through JSON encoding, including embedded receipts and slices. Order reads reject mismatched IDs and missing lists. CLOB, RFQ and relayer submissions report unreadable 2xx receipts as unknown outcomes.
+- Order books expose `Version`. RFQ creation decodes `request.created_at` and `RFQConflict` exposes contradictory legs. Confirmed account and RFQ results require valid transaction hashes.
 - Decode Gamma time offsets with seconds, sports line metadata, resolved team colors, event US IDs and market counts. Simplified CLOB markets expose `Version`.
 
 - Added `WaitForOrderFillSettlement` and `Market.OutcomeAssets`. Added sampling market protocol versions, Gamma primary tag IDs, trading eligibility, resolution metadata and augmented NegRisk flags.

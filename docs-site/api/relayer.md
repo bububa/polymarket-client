@@ -20,7 +20,7 @@ client := relayer.New(relayer.Config{
 
 `GetTransaction` accepts a single object or a list and requires exactly one match for the requested transaction ID. An empty list still returns `ErrTransactionNotFound`. `WaitTransaction` still returns on mined or confirmed transactions. For strict settlement, seed `AccountTransactionStatus.TransactionID` and optionally `TransactionHash` from submission, then call `WaitAccountTransaction(ctx, interval, &status)`. It requires a confirmed state and a 32-byte hash.
 
-Session authorization and revocation require a transaction ID and an operation-specific status. An unusable receipt wraps `ErrSubmissionUnknown`. Check the registry and transaction before retrying. The default session submission timeout is five minutes. Custom HTTP clients and context deadlines remain in effect.
+Session authorization and revocation require a transaction ID and an operation-specific status, including for custom relayers. Supplied transaction hashes must be 32-byte hex. A truncated 2xx submission retains the read error and wraps `ErrSubmissionUnknown`. An unusable receipt wraps `ErrSubmissionUnknown`. Check the registry and transaction before retrying. The default session submission timeout is five minutes. Custom HTTP clients and context deadlines remain in effect.
 
 ## Endpoints
 

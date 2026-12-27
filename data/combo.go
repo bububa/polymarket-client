@@ -245,10 +245,10 @@ func (c *Client) GetComboPositions(ctx context.Context, params *ComboPositionPar
 		return ErrNilOutput
 	}
 	user := strings.TrimSpace(params.User)
-	if user == "" {
-		return errors.New("data: user is required")
+	if err := validateUser(user); err != nil {
+		return err
 	}
-	conditions, err := normalizeConditions(params.Conditions)
+	conditions, err := normalizeConditions(params.Conditions, comboConditionID)
 	if err != nil {
 		return err
 	}
@@ -302,10 +302,10 @@ func (c *Client) GetComboActivity(ctx context.Context, params *ComboActivityPara
 		return ErrNilOutput
 	}
 	user := strings.TrimSpace(params.User)
-	if user == "" {
-		return errors.New("data: user is required")
+	if err := validateUser(user); err != nil {
+		return err
 	}
-	conditions, err := normalizeConditions(params.Conditions)
+	conditions, err := normalizeConditions(params.Conditions, comboConditionID)
 	if err != nil {
 		return err
 	}

@@ -2,6 +2,9 @@ package relayer
 
 import pmtypes "github.com/bububa/polymarket-client/shared"
 
+// Decimal is the shared exact decimal JSON type.
+type Decimal = pmtypes.Decimal
+
 // NonceType identifies the relayer nonce domain to query.
 type NonceType string
 

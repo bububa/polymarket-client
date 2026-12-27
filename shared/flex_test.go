@@ -5,7 +5,78 @@ import (
 	"math"
 	"testing"
 	"time"
+
+	"github.com/shopspring/decimal"
 )
+
+func TestDecimalJSON(t *testing.T) {
+	for _, tc := range []struct{ raw, want string }{
+		{`9007199254740993.01234567890123456789`, "9007199254740993.01234567890123456789"},
+		{`"9007199254740993.01234567890123456789"`, "9007199254740993.01234567890123456789"},
+		{`-4.2e-7`, "-0.00000042"},
+		{`" 1.2300 "`, "1.23"},
+		{`"\u0031.25"`, "1.25"},
+		{`0`, "0"},
+		{`"0"`, "0"},
+		{`""`, "0"},
+		{`"  "`, "0"},
+		{`null`, "0"},
+	} {
+		var got Decimal
+		got.Decimal = decimal.NewFromInt(9)
+		if err := json.Unmarshal([]byte(tc.raw), &got); err != nil {
+			t.Fatalf("%s: %v", tc.raw, err)
+		}
+		if !got.Equal(decimal.RequireFromString(tc.want)) {
+			t.Errorf("%s: got %s, want %s", tc.raw, got, tc.want)
+		}
+		encoded, err := json.Marshal(got)
+		if err != nil || string(encoded) != `"`+tc.want+`"` {
+			t.Errorf("%s encoded as %s: %v", tc.raw, encoded, err)
+		}
+	}
+}
+
+func TestDecimalRejectsInvalidInput(t *testing.T) {
+	got := Decimal{Decimal: decimal.NewFromInt(7)}
+	for _, raw := range []string{`true`, `{}`, `[]`, `"NaN"`, `"Inf"`, `"12.3.4"`, `"1/3"`, `"null"`} {
+		if err := json.Unmarshal([]byte(raw), &got); err == nil || got.String() != "7" {
+			t.Errorf("invalid input %s: got %s, err %v", raw, got, err)
+		}
+	}
+}
+
+func TestDecimalOptionalFields(t *testing.T) {
+	var fields struct {
+		Missing *Decimal `json:"missing,omitempty"`
+		Null    *Decimal `json:"null"`
+		Empty   *Decimal `json:"empty,omitempty"`
+	}
+	if err := json.Unmarshal([]byte(`{"null":null,"empty":""}`), &fields); err != nil {
+		t.Fatal(err)
+	}
+	if fields.Missing != nil || fields.Null != nil || fields.Empty == nil || !fields.Empty.IsZero() {
+		t.Fatal(fields)
+	}
+	data, err := json.Marshal(fields)
+	if err != nil || string(data) != `{"null":null,"empty":"0"}` {
+		t.Fatal(string(data), err)
+	}
+}
+
+func TestDecimalAlwaysMarshalsAsString(t *testing.T) {
+	previous := decimal.MarshalJSONWithoutQuotes
+	t.Cleanup(func() { decimal.MarshalJSONWithoutQuotes = previous })
+	decimal.MarshalJSONWithoutQuotes = true
+	value := Decimal{Decimal: decimal.RequireFromString("1.25")}
+	if !value.Mul(decimal.NewFromInt(4)).Equal(decimal.NewFromInt(5)) {
+		t.Fatal(value)
+	}
+	data, err := json.Marshal(&value)
+	if err != nil || string(data) != `"1.25"` {
+		t.Fatal(string(data), err)
+	}
+}
 
 func TestFlexibleNumericTypes(t *testing.T) {
 	var got struct {

@@ -37,9 +37,11 @@ Go clients for Polymarket Combinatorial RFQ (multi-leg parlays), Builder Gateway
 | `SignTakerOrder` | Local | Sign an Exchange V3 taker acceptance order (supports `SignTakerOrderOptions{SessionSigner: true}` for ERC-6492) |
 | `AcceptQuote` | L2 + Builder | Submit signed taker acceptance (`POST /v1/builder/rfq/requests/{rfqId}/accept`) |
 
-`CreateRequest` checks the returned request ID, direction, YES side, sorted leg IDs, size unit and amount against the normalized request. A failed, expired or canceled RFQ can still be returned without a quote. `SignTakerOrder` requires an unexpired quote ready for acceptance, including net proceeds for SELL. Sign only the unchanged response from `CreateRequest`.
+`CreateRequest` uses the configured trading identity. If supplied, the request identity must match it. The response must echo the direction, YES side, sorted legs, size unit and amount. `Request.CreatedAt` is Unix milliseconds. Use `conflict, ok := combo.RFQConflict(err)` to inspect `Legs` and `ConflictsWith` on CONTRADICTORY_LEGS. The original API error remains available.
 
-`GetStatus` and `AcceptQuote` require the requested RFQ ID and a recognized status. If a create or accept response is unusable, `errors.Is(err, combo.ErrRFQResultUnknown)` is true and the prior output remains intact. Check the RFQ before retrying. Default response-header and total timeouts are 35 seconds for Builder RFQ and two minutes for collateral return.
+For BUY the requested notional caps the offer and the fee-inclusive `total_required_e6`. For SELL it caps shares. Smaller fills are allowed. `SignTakerOrder` requires the unexpired, unchanged in-memory result from `CreateRequest` for the same identity and chain. JSON serialization discards this local binding. Request a fresh quote after restoring persisted data. Failed, expired and canceled responses cannot carry a quote. See [Combos for Builders](https://docs.polymarket.com/trading/combos/builders).
+
+`GetStatus` and `AcceptQuote` require the requested RFQ ID and a recognized status. A supplied transaction hash must be 32 bytes of hex. FILLED and CONFIRMED require it. A truncated 2xx submission receipt retains the read error and wraps `ErrRFQResultUnknown`. If a create or accept response is unusable, `errors.Is(err, combo.ErrRFQResultUnknown)` is true and the prior output remains intact. Check the RFQ before retrying. Default response-header and total timeouts are 35 seconds for Builder RFQ and two minutes for collateral return.
 
 ## `combo.CollateralReturnClient`
 

@@ -64,7 +64,7 @@ graph TB
             DATAPKG["data/\nData API v2 Client (22 routes)"]
             GAMMAPKG["gamma/\nGamma API Client"]
             BRIDGEPKG["bridge/\nBridge API Client (5 routes)"]
-            TYPESPKG["shared/\nShared scalar types\nString, Int, Float64, Time"]
+            TYPESPKG["shared/\nShared scalar types\nString, Int, Float64, Decimal, Time"]
         end
 
         subgraph "Internal Packages"
@@ -212,10 +212,16 @@ flowchart LR
 
 ## Key Type System
 
-Polymarket returns numeric values as both raw JSON numbers **and** decimal strings. The SDK handles this via defined primitive types in `shared/`:
+Polymarket returns numeric values as both raw JSON numbers **and** decimal strings. The SDK uses shared scalar types from `shared/` to handle these encodings.
 
 ```mermaid
 classDiagram
+    class Decimal {
+        +decimal.Decimal
+        +UnmarshalJSON(data) error
+        +MarshalJSON() []byte, error
+    }
+
     class Float64 {
         <<float64>>
         +UnmarshalJSON(data) error
@@ -236,11 +242,13 @@ classDiagram
         +Int Count
     }
 
+    Decimal --|> json.Marshaler
     Float64 --|> json.Marshaler
     String --|> json.Marshaler
     Page : Generic CLOB pagination
 ```
 
+- **`shared.Decimal`** embeds `decimal.Decimal`, reads quoted and native numbers, and writes exact decimal strings.
 - **`shared.Float64`** — defined `float64` type accepting both `"0.50"` and `0.50` (rejects `NaN`/`Inf`)
 - **`shared.String`** — defined `string` type normalizing strings, numbers, and booleans
 - **`shared.Page[T]`** — generic CLOB pagination with `NextCursor`, `Limit`, and `Count` (`data/` uses `data.Page[T]` with nested `Pagination`)

@@ -79,7 +79,12 @@ func (c *Client) GetPositions(ctx context.Context, params *PositionParams, out *
 		return ErrNilOutput
 	}
 	user := strings.TrimSpace(params.User)
-	conditions, err := normalizeConditions(params.Conditions)
+	if params.User != "" {
+		if err := validateUser(user); err != nil {
+			return err
+		}
+	}
+	conditions, err := normalizeConditions(params.Conditions, marketCondition)
 	if err != nil {
 		return err
 	}
@@ -129,8 +134,8 @@ func (c *Client) GetPositionsSnapshot(ctx context.Context, params *PositionsSnap
 	user := strings.TrimSpace(params.User)
 	date := strings.TrimSpace(params.Date)
 	cursor := strings.TrimSpace(params.Cursor)
-	if user == "" {
-		return errors.New("data: user is required")
+	if err := validateUser(user); err != nil {
+		return err
 	}
 	if date == "" && cursor == "" {
 		return errors.New("data: date (YYYY-MM-DD) is required when cursor is empty")
@@ -154,13 +159,13 @@ func (c *Client) GetPositionsSnapshot(ctx context.Context, params *PositionsSnap
 // GetValue returns a wallet's total portfolio value via GET /v2/value.
 func (c *Client) GetValue(ctx context.Context, user string, conditions []string, out *PortfolioValue) error {
 	user = strings.TrimSpace(user)
-	if user == "" {
-		return errors.New("data: user is required")
-	}
 	if out == nil {
 		return ErrNilOutput
 	}
-	conditions, err := normalizeConditions(conditions)
+	if err := validateUser(user); err != nil {
+		return err
+	}
+	conditions, err := normalizeConditions(conditions, marketCondition)
 	if err != nil {
 		return err
 	}
@@ -181,7 +186,7 @@ func (c *Client) GetTrades(ctx context.Context, params *TradeParams, out *Page[T
 	}
 	var q url.Values
 	if params != nil {
-		conditions, err := normalizeConditions(params.Conditions)
+		conditions, err := normalizeConditions(params.Conditions, feedCondition)
 		if err != nil {
 			return err
 		}
@@ -212,10 +217,10 @@ func (c *Client) GetActivity(ctx context.Context, params *ActivityParams, out *P
 		return ErrNilOutput
 	}
 	user := strings.TrimSpace(params.User)
-	if user == "" {
-		return errors.New("data: user is required")
+	if err := validateUser(user); err != nil {
+		return err
 	}
-	conditions, err := normalizeConditions(params.Conditions)
+	conditions, err := normalizeConditions(params.Conditions, feedCondition)
 	if err != nil {
 		return err
 	}
@@ -243,7 +248,7 @@ func (c *Client) GetHolders(ctx context.Context, params *HoldersParams, out *Pag
 	if out == nil {
 		return ErrNilOutput
 	}
-	conditions, err := normalizeConditions(params.Conditions)
+	conditions, err := normalizeConditions(params.Conditions, marketCondition)
 	if err != nil {
 		return err
 	}
@@ -265,7 +270,7 @@ func (c *Client) GetHolders(ctx context.Context, params *HoldersParams, out *Pag
 
 // GetOpenInterest returns priced gross open interest per market via GET /v2/oi.
 func (c *Client) GetOpenInterest(ctx context.Context, conditions []string) ([]OpenInterest, error) {
-	conditions, err := normalizeConditions(conditions)
+	conditions, err := normalizeConditions(conditions, marketCondition)
 	if err != nil {
 		return nil, err
 	}
@@ -311,11 +316,11 @@ func (c *Client) GetLiveVolumes(ctx context.Context, eventIDs []int, out *LiveVo
 // GetApprovals returns Polygon token/operator approval state for a wallet via GET /v2/approvals.
 func (c *Client) GetApprovals(ctx context.Context, user string, out *Approvals) error {
 	user = strings.TrimSpace(user)
-	if user == "" {
-		return errors.New("data: user is required")
-	}
 	if out == nil {
 		return ErrNilOutput
+	}
+	if err := validateUser(user); err != nil {
+		return err
 	}
 	var env Envelope[Approvals]
 	if err := c.http.GetJSON(ctx, "/v2/approvals", url.Values{"user": []string{user}}, polyhttp.AuthNone, &env); err != nil {
@@ -332,7 +337,7 @@ func (c *Client) GetResolutions(ctx context.Context, params *ResolutionsParams) 
 	}
 	questionID := strings.TrimSpace(params.QuestionID)
 	questionIDs := cleanStringSlice(params.QuestionIDs)
-	conditions, err := normalizeConditions(params.Conditions)
+	conditions, err := normalizeConditions(params.Conditions, marketCondition)
 	if err != nil {
 		return nil, err
 	}
@@ -384,9 +389,9 @@ func (c *Client) GetTokens(ctx context.Context, params *TokensParams) ([]TokenRe
 	}
 	var err error
 	if hasTokens {
-		tokenIDs, err = normalizeLookupIDs(tokenIDs, true)
+		tokenIDs, err = normalizeLookupIDs(tokenIDs, tokenLookup)
 	} else {
-		conditions, err = normalizeLookupIDs(conditions, false)
+		conditions, err = normalizeLookupIDs(conditions, feedCondition)
 	}
 	if err != nil {
 		return nil, err
@@ -481,11 +486,11 @@ func (c *Client) GetUserPnL(ctx context.Context, params *UserPnlParams, out *Use
 		return errors.New("data: user pnl params are nil")
 	}
 	user := strings.TrimSpace(params.User)
-	if user == "" {
-		return errors.New("data: user is required")
-	}
 	if out == nil {
 		return ErrNilOutput
+	}
+	if err := validateUser(user); err != nil {
+		return err
 	}
 	var env Envelope[UserPnlSeries]
 	if err := c.http.GetJSON(ctx, "/v2/user-pnl", params.valuesWith(user), polyhttp.AuthNone, &env); err != nil {
@@ -499,11 +504,11 @@ func (c *Client) GetUserPnL(ctx context.Context, params *UserPnlParams, out *Use
 // Returns ErrNotFound when the user is unknown (data: null).
 func (c *Client) GetUserStats(ctx context.Context, user string, out *UserStats) error {
 	user = strings.TrimSpace(user)
-	if user == "" {
-		return errors.New("data: user is required")
-	}
 	if out == nil {
 		return ErrNilOutput
+	}
+	if err := validateUser(user); err != nil {
+		return err
 	}
 	var env Envelope[*UserStats]
 	if err := c.http.GetJSON(ctx, "/v2/user-stats", url.Values{"user": []string{user}}, polyhttp.AuthNone, &env); err != nil {
@@ -522,11 +527,11 @@ func (c *Client) GetUserVolume(ctx context.Context, params *UserVolumeParams, ou
 		return errors.New("data: user volume params are nil")
 	}
 	user := strings.TrimSpace(params.User)
-	if user == "" {
-		return errors.New("data: user is required")
-	}
 	if out == nil {
 		return ErrNilOutput
+	}
+	if err := validateUser(user); err != nil {
+		return err
 	}
 	var env Envelope[UserVolume]
 	if err := c.http.GetJSON(ctx, "/v2/user-volume", params.valuesWith(user), polyhttp.AuthNone, &env); err != nil {
@@ -561,8 +566,8 @@ func (c *Client) GetUserLeaderboardRank(ctx context.Context, params *UserLeaderb
 		return ErrNilOutput
 	}
 	user := strings.TrimSpace(params.User)
-	if user == "" {
-		return errors.New("data: user is required")
+	if err := validateUser(user); err != nil {
+		return err
 	}
 	var env Envelope[*LeaderboardUserEntry]
 	if err := c.http.GetJSON(ctx, "/v2/leaderboard", params.valuesWith(user), polyhttp.AuthNone, &env); err != nil {

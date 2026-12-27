@@ -195,10 +195,10 @@ func computeMarketOrderAmounts(price, amount string, side Side) (makerAmount, ta
 	if err != nil {
 		return "", "", err
 	}
-	return computeMarketOrderAmountsRat(p, price, amount, side, nil)
+	return computeMarketOrderAmountsRat(p, price, amount, side, nil, false)
 }
 
-func computeMarketOrderAmountsRat(p *big.Rat, priceRaw, amount string, side Side, tick *big.Rat) (makerAmount, takerAmount string, err error) {
+func computeMarketOrderAmountsRat(p *big.Rat, priceRaw, amount string, side Side, tick *big.Rat, bookPrice bool) (makerAmount, takerAmount string, err error) {
 	a, err := parseRat(amount, "amount")
 	if err != nil {
 		return "", "", err
@@ -223,14 +223,18 @@ func computeMarketOrderAmountsRat(p *big.Rat, priceRaw, amount string, side Side
 		takerScaled := actualMakerAmount.Quo(actualMakerAmount, p)
 		takerScaled.Mul(takerScaled, orderScaleRat)
 		if cfg, ok := roundingConfigForTickRat(tick); ok {
-			// Rounding up shares can miss the exact limit price. Floor shares
-			// only when the next executable price remains unreachable even at
-			// the venue's finest supported tick.
+			// Round shares down to reach the selected ask. Only an explicit
+			// maximum must also exclude the next ask on the finest tick grid.
 			shares := truncRatToQuantumBI(takerScaled, cfg.amountQuantum)
-			nextPrice := new(big.Rat).Add(p, ratTickTenthM)
-			nextCost := new(big.Rat).Mul(nextPrice, new(big.Rat).SetInt(shares))
-			if shares.Sign() == 0 || nextCost.Cmp(new(big.Rat).SetInt(makerInt)) <= 0 {
-				return "", "", fmt.Errorf("polymarket: cannot preserve BUY price limit at this amount and tick size")
+			if shares.Sign() == 0 {
+				return "", "", fmt.Errorf("polymarket: BUY shares round to zero")
+			}
+			if !bookPrice {
+				nextPrice := new(big.Rat).Add(p, ratTickTenthM)
+				nextCost := new(big.Rat).Mul(nextPrice, new(big.Rat).SetInt(shares))
+				if nextCost.Cmp(new(big.Rat).SetInt(makerInt)) <= 0 {
+					return "", "", fmt.Errorf("polymarket: cannot preserve BUY price limit at this amount and tick size")
+				}
 			}
 			return makerInt.String(), shares.String(), nil
 		}

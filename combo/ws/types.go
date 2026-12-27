@@ -10,6 +10,9 @@ import (
 	pmtypes "github.com/bububa/polymarket-client/shared"
 )
 
+// Decimal is the shared exact decimal JSON type.
+type Decimal = pmtypes.Decimal
+
 var (
 	// ErrNilOutput is returned when a caller passes a nil output pointer.
 	ErrNilOutput = errors.New("combo ws: output parameter must not be nil")

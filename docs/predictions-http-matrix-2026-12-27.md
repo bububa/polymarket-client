@@ -221,11 +221,11 @@
 
 按 appendQuery 中实际写入的键比较。单项请求的 locale、include_best_lines 等属于额外能力。keyset 的 offset 虽出现在规范参数表，正文明确拒绝，已从应实现集合排除。多出的键不等于废弃。
 
-- [`/markets`](../gamma/types.go#L979)  Go 还可发送 `accepting_orders`、`active`、`archived`、`event_id`、`locale`、`market_maker_address`、`negative_risk`、`onchain_event_ids`、`position_ids`、`request_ids`、`resolution_status`、`resolved`、`version`。
+- [`/markets`](../gamma/types.go#L979)  Go 还可发送 `accepting_orders`、`active`、`archived`、`event_id`、`locale`、`negative_risk`、`onchain_event_ids`、`position_ids`、`request_ids`、`resolution_status`、`resolved`、`version`。
 
 - [`/events`](../gamma/types.go#L1063)  Go 还可发送 `ended`、`locale`、`version`。
 
-- [`/markets/keyset`](../gamma/types.go#L1186)  Go 还可发送 `market_maker_address`、`onchain_event_ids`、`position_ids`、`request_ids`、`resolution_status`、`rewards_min_size`、`version`。
+- [`/markets/keyset`](../gamma/types.go#L1186)  Go 还可发送 `onchain_event_ids`、`position_ids`、`request_ids`、`resolution_status`、`rewards_min_size`、`version`。
 
 - [`/events/keyset`](../gamma/types.go#L1325)  Go 还可发送 `ended`、`version`。
 

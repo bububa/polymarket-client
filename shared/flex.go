@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/shopspring/decimal"
 )
 
 // String accepts JSON strings, numbers, and booleans while preserving a stable string form.
@@ -202,6 +204,46 @@ type Int64 int64
 
 // Uint64 accepts either a JSON number or a quoted base-10 unsigned integer.
 type Uint64 uint64
+
+// Decimal accepts JSON numbers and decimal strings without a float64 conversion.
+// Empty strings and null decode to zero. Use *Decimal for nullable fields.
+type Decimal struct {
+	decimal.Decimal
+}
+
+func (d *Decimal) UnmarshalJSON(data []byte) error {
+	data = bytes.TrimSpace(data)
+	if bytes.Equal(data, []byte("null")) {
+		d.Decimal = decimal.Zero
+		return nil
+	}
+
+	var text string
+	if len(data) > 0 && data[0] == '"' {
+		if err := json.Unmarshal(data, &text); err != nil {
+			return err
+		}
+		text = strings.TrimSpace(text)
+		if text == "" {
+			d.Decimal = decimal.Zero
+			return nil
+		}
+	} else {
+		text = string(data)
+	}
+
+	value, err := decimal.NewFromString(text)
+	if err != nil {
+		return fmt.Errorf("polymarket: invalid decimal: %w", err)
+	}
+	d.Decimal = value
+	return nil
+}
+
+// MarshalJSON always emits a string, regardless of decimal.MarshalJSONWithoutQuotes.
+func (d Decimal) MarshalJSON() ([]byte, error) {
+	return json.Marshal(d.String())
+}
 
 // Float64 accepts either a JSON number or a quoted floating-point number.
 type Float64 float64

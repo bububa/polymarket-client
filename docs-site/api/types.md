@@ -4,7 +4,22 @@ Shared JSON scalar helpers used across all Polymarket client packages.
 
 ## Custom Types
 
-Polymarket's API returns numeric values as both raw JSON numbers **and** decimal strings (e.g. `"0.50"` vs `0.5`). All scalar helpers are defined primitive types (no `.Value` wrapper field):
+Polymarket's API returns numeric values as both raw JSON numbers **and** decimal strings (e.g. `"0.50"` vs `0.5`). The HTTP packages and WebSocket clients expose `Decimal` as an alias of `shared.Decimal`.
+
+### Decimal
+
+`shared.Decimal` embeds `github.com/shopspring/decimal.Decimal`. It parses JSON strings and numbers directly, including values beyond the exact range of `float64`. Output is always a decimal string. Trailing fractional zeros are normalized.
+
+```go
+var amount shared.Decimal
+if err := json.Unmarshal([]byte(`9007199254740993.012345`), &amount); err != nil {
+    return err
+}
+fmt.Println(amount.String()) // 9007199254740993.012345
+fmt.Println(amount.Mul(decimal.NewFromInt(2))) // 18014398509481986.02469
+```
+
+An empty or whitespace-only string decodes to zero. A JSON null sets a value field to zero and a pointer field to nil. Use `*shared.Decimal` with `omitempty` for optional amounts. CLOB placement methods additionally reject null amounts.
 
 ### Float64
 

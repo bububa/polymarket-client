@@ -73,7 +73,20 @@ Session authorization and revocation require a Beacon or UUPS wallet derived fro
 
 ### Market orders
 
-`BuildMarketOrderForToken` estimates a missing `Price` using FOK depth. `CreateAndPostMarketOrderForToken` uses the requested FOK or FAK policy. The client walks asks by increasing price for BUY and bids by decreasing price for SELL. FOK requires sufficient depth. FAK permits a partial fill down to the worst available level. Always supply `Price` for an explicit limit or an offline build.
+Supply `Price` for a maximum BUY price or minimum SELL price. A missing price fails locally by default. Set `AutoPrice: true` only when you want to accept the price selected from current depth. A supplied price takes precedence even then. Offline builds always require `Price`.
+
+```go
+args := clob.MarketOrderArgsV2{
+    TokenID: tokenID,
+    Side: clob.Buy,
+    Amount: "10",
+    AutoPrice: true,
+}
+var order clob.SignedOrder
+err := builder.BuildMarketOrderForTokenWithType(ctx, &args, clob.FAK, &order)
+```
+
+`BuildMarketOrderForToken` defaults to FOK depth. `BuildMarketOrderForTokenWithType` and `CreateAndPostMarketOrderForToken` use the requested FOK or FAK policy. FOK requires sufficient depth. FAK can reach the last available price for a partial fill. Estimated BUY shares round down to the supported precision. Explicit BUY limits also guard against reaching the next executable price on the finest tick grid. SELL proceeds round up only as needed to preserve the price floor. `OrderBookSummary.Version` contains the protocol version when supplied. Automatic pricing rejects a book whose version conflicts with the token protocol.
 
 Optional `MarketOrderArgsV2.MaxSpend` estimates the total BUY budget. The token helpers fetch platform fees and, for a nonzero builder code, the builder taker rate. For an offline build pass `CreateOrderOptions.BuyFees` with fractional rates. A verified fee-free market uses `&clob.MarketBuyFees{}`. The builder divides the budget by the cost per unit of principal and rounds down to cents. Actual fees depend on execution. The older `AdjustBuyAmountForFees` helper retains its conservative formula.
 
@@ -81,9 +94,47 @@ Optional `MarketOrderArgsV2.MaxSpend` estimates the total BUY budget. The token 
 
 Check `err` first. `ErrOrderResultUnknown` means the placement receipt is incomplete. A malformed element leaves a gap at its zero-based response index. Only use request indices when the counts agree. On a count mismatch, results follow server order and all placements need reconciliation. Confirm the venue state before resubmitting. A valid rejection returns a receipt with `IsAccepted() == false`.
 
-The maker and taker amounts are `decimal.Decimal` in the original response units. Use `HasMakingAmount`, `HasTakingAmount` and `HasErrorMsg` to detect omitted fields. An explicit empty amount string counts as present and decodes to zero. The three-key OpenAPI receipt remains valid. A zero amount alone cannot establish fill status. Decimal comparisons use `Equal` or `Cmp`. Use `WaitForOrderFillSettlement(ctx, &resp)` for fills at placement. Later fills on a resting order are outside that call. If all reported fills fail, the error wraps `ErrOrderFillsFailed`. With no trade IDs, the method returns the receipt's hashes without polling.
+`MakingAmount` and `TakingAmount` are `*clob.Decimal` values in the original response units. Both use [shared.Decimal](./types.md#decimal). Check for nil before reading them. The placement API rejects explicit null amounts. An explicit empty amount string counts as present and decodes to zero. The three-key OpenAPI receipt remains valid. A zero amount alone cannot establish fill status. Decimal comparisons use `Equal` or `Cmp`. Use `WaitForOrderFillSettlement(ctx, &resp)` for fills at placement. Later fills on a resting order are outside that call. If all reported fills fail, the error wraps `ErrOrderFillsFailed`. With no trade IDs, the method returns the receipt's hashes without polling.
 
-Use `receipt.MarshalReceiptJSON()` to preserve omitted amounts and error messages. Standard `json.Marshal` includes the zero values of those fields and keeps adjacent fields when the receipt is anonymously embedded. For decoding an enclosing record, use a named receipt field or an explicit decoder since `PostOrderResponse` implements `UnmarshalJSON`.
+Standard `json.Marshal` preserves absent amounts, explicit zeros and adjacent fields in embedded records. When decoding stored JSON, use a fresh destination because the standard decoder keeps existing values for omitted fields. The HTTP methods decode into fresh values. `GetOrder` checks the returned ID and status. Order lists require a real array, either directly or under `data` or `orders`. A truncated 2xx placement response wraps `ErrOrderResultUnknown` and the underlying read error.
+
+### Order rejection codes
+
+After a successful HTTP call, use `ErrorCode()` on the single receipt or on each valid batch item. The method returns a `clob.OrderResponseErrorCode` computed from the receipt. It leaves `success`, `status`, `orderID`, `errorMsg` and amounts unchanged. No code is added to the JSON. `ErrorMsg` is a plain string. Absent, null and empty messages read as `""` and are omitted on encoding.
+
+```go
+if err := client.PostOrder(ctx, &req, &resp); err != nil {
+    return err
+}
+switch resp.ErrorCode() {
+case clob.OrderErrorNone:
+    fmt.Println("Accepted", resp.OrderID)
+case clob.OrderErrorInsufficientBalance:
+    fmt.Println("Check balance and allowance", resp.ErrorMsg)
+default:
+    fmt.Println(resp.ErrorCode(), resp.Status, resp.ErrorMsg)
+}
+```
+
+| Constant in `clob` | Value | Meaning |
+|---|---|---|
+| `OrderErrorNone` | `""` | Accepted, including delayed orders |
+| `OrderErrorUnmatched` | `unmatched` | Unmatched at placement |
+| `OrderErrorMarketNotReady` | `market_not_ready` | Market cannot process new orders yet |
+| `OrderErrorInsufficientBalance` | `not_enough_balance` | Insufficient balance or allowance |
+| `OrderErrorInvalidNonce` | `invalid_nonce` | Invalid nonce |
+| `OrderErrorInvalidExpiration` | `invalid_expiration` | Invalid expiration |
+| `OrderErrorPostOnlyWouldCross` | `post_only_would_cross` | Post-only order would cross the book |
+| `OrderErrorPostOnlyMode` | `post_only_mode` | Market restricted to post-only orders and cancellations |
+| `OrderErrorFOKNotFilled` | `fok_not_filled` | FOK order could not fill completely |
+| `OrderErrorFAKNotFilled` | `fak_not_filled` | FAK order found no matching orders |
+| `OrderErrorCanceled` | `canceled` | Canceled at placement without a more specific reason |
+| `OrderErrorUnknown` | `unknown` | Unrecognized rejection or nil receipt |
+
+`IsAccepted()` determines acceptance. For other receipts, `unmatched` takes precedence. Specific venue messages, including a balance or allowance message with extra detail, take precedence over `canceled`. The [Python SDK](https://github.com/Polymarket/py-sdk/blob/8d7f6a75524375a5fcbf08cea9d137c0d262021a/src/polymarket/models/clob/order_response.py#L152) supplies the code names used here. The [TypeScript SDK](https://github.com/Polymarket/ts-sdk/blob/4e6c363532876956054865efe5648f4b5e4e2f93/packages/bindings/src/clob/order-response.ts#L184) calls the combined balance and allowance reason `insufficient_balance_or_allowance`. Go retains its existing handling of case and surrounding whitespace in status values.
+
+`OrderErrorUnknown` describes a receipt whose rejection reason could not be classified. `ErrOrderResultUnknown` is a submission error that requires reconciliation. Check the returned Go error before using the receipt. HTTP failures use `APIError.Code` when available.
+
 
 A successful `SendHeartbeat` requires a nonblank `heartbeat_id`. An invalid acknowledgment leaves the prior output intact. A repeated trade cursor returns `ErrTradeCursorRepeated` and no partial history.
 

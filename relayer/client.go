@@ -105,7 +105,7 @@ func (c *Client) SubmitTransaction(ctx context.Context, req *SubmitTransactionRe
 	}
 	var raw []byte
 	if err := c.do(ctx, http.MethodPost, "/submit", nil, req, &raw); err != nil {
-		return err
+		return polyhttp.SubmissionError(err, ErrSubmissionUnknown)
 	}
 	return out.DecodeReceipt(raw)
 }
