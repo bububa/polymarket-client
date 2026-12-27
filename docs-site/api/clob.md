@@ -65,11 +65,25 @@ Go client for Polymarket CLOB v2 & Protocol V2 API.
 | `SendHeartbeat` | Send rotating heartbeat (`POST /v1/heartbeats`) |
 | `GetNotifications` / `DropNotifications` | Fetch or drop notifications (`Notification.DecodePayload()` supports typed `NotificationType` 1..11) |
 
+### Order reads and session keys
+
+Order reads default to L2. For a separate Builder client, pass `clob.WithBuilderOrderCredentials(builderCreds)` with `clob.Credentials` from `CreateBuilderAPIKey`. Only `GetOrder`, `GetOpenOrders` and `GetOpenOrdersPage` use the four Builder HMAC headers. The [order list reference](https://docs.polymarket.com/api-reference/trade/get-user-orders) describes Builder access, but its listed security scheme only specifies L2. The Builder-only header combination has been tested against a mock server.
+
+Session authorization and revocation require a Beacon or UUPS wallet derived from the owner. Omitted scopes default to `ALL`. An explicit empty slice is rejected. By default these methods return the submission receipt. Set `WaitForReady: true` with L2 credentials to wait for authorization confirmation and matching active scopes and expiry, or for removal after revocation. Each polling stage defaults to 200 seconds without a context deadline. A failed operation or later polling error leaves a valid submission receipt available for reconciliation.
+
+### Market orders
+
+`BuildMarketOrderForToken` estimates a missing `Price` using FOK depth. `CreateAndPostMarketOrderForToken` uses the requested FOK or FAK policy. The client walks asks by increasing price for BUY and bids by decreasing price for SELL. FOK requires sufficient depth. FAK permits a partial fill down to the worst available level. Always supply `Price` for an explicit limit or an offline build.
+
+Optional `MarketOrderArgsV2.MaxSpend` estimates the total BUY budget. The token helpers fetch platform fees and, for a nonzero builder code, the builder taker rate. For an offline build pass `CreateOrderOptions.BuyFees` with fractional rates. A verified fee-free market uses `&clob.MarketBuyFees{}`. The builder divides the budget by the cost per unit of principal and rounds down to cents. Actual fees depend on execution. The older `AdjustBuyAmountForFees` helper retains its conservative formula.
+
 ### Response handling
 
 Check `err` first. `ErrOrderResultUnknown` means the placement receipt is incomplete. A malformed element leaves a gap at its zero-based response index. Only use request indices when the counts agree. On a count mismatch, results follow server order and all placements need reconciliation. Confirm the venue state before resubmitting. A valid rejection returns a receipt with `IsAccepted() == false`.
 
 The maker and taker amounts are `decimal.Decimal` in the original response units. Use `HasMakingAmount`, `HasTakingAmount` and `HasErrorMsg` to detect omitted fields. An explicit empty amount string counts as present and decodes to zero. The three-key OpenAPI receipt remains valid. A zero amount alone cannot establish fill status. Decimal comparisons use `Equal` or `Cmp`. Use `WaitForOrderFillSettlement(ctx, &resp)` for fills at placement. Later fills on a resting order are outside that call. If all reported fills fail, the error wraps `ErrOrderFillsFailed`. With no trade IDs, the method returns the receipt's hashes without polling.
+
+Use `receipt.MarshalReceiptJSON()` to preserve omitted amounts and error messages. Standard `json.Marshal` includes the zero values of those fields and keeps adjacent fields when the receipt is anonymously embedded. For decoding an enclosing record, use a named receipt field or an explicit decoder since `PostOrderResponse` implements `UnmarshalJSON`.
 
 A successful `SendHeartbeat` requires a nonblank `heartbeat_id`. An invalid acknowledgment leaves the prior output intact. A repeated trade cursor returns `ErrTradeCursorRepeated` and no partial history.
 

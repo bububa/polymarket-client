@@ -37,6 +37,10 @@ Go clients for Polymarket Combinatorial RFQ (multi-leg parlays), Builder Gateway
 | `SignTakerOrder` | Local | Sign an Exchange V3 taker acceptance order (supports `SignTakerOrderOptions{SessionSigner: true}` for ERC-6492) |
 | `AcceptQuote` | L2 + Builder | Submit signed taker acceptance (`POST /v1/builder/rfq/requests/{rfqId}/accept`) |
 
+`CreateRequest` checks the returned request ID, direction, YES side, sorted leg IDs, size unit and amount against the normalized request. A failed, expired or canceled RFQ can still be returned without a quote. `SignTakerOrder` requires an unexpired quote ready for acceptance, including net proceeds for SELL. Sign only the unchanged response from `CreateRequest`.
+
+`GetStatus` and `AcceptQuote` require the requested RFQ ID and a recognized status. If a create or accept response is unusable, `errors.Is(err, combo.ErrRFQResultUnknown)` is true and the prior output remains intact. Check the RFQ before retrying. Default response-header and total timeouts are 35 seconds for Builder RFQ and two minutes for collateral return.
+
 ## `combo.CollateralReturnClient`
 
 | Method | Auth | Description |

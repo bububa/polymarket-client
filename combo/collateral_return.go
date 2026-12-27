@@ -214,8 +214,7 @@ func NewCollateralReturnClient(cfg CollateralReturnConfig) *CollateralReturnClie
 	httpClient := cfg.HTTPClient
 	if httpClient == nil {
 		// Server-side wallet state planning/revalidation can exceed standard 15s timeout.
-		httpClient = polyhttp.NewDefaultHTTPClient()
-		httpClient.Timeout = 2 * time.Minute
+		httpClient = polyhttp.NewLongRequestClient(2 * time.Minute)
 	}
 	ua := strings.TrimSpace(cfg.UserAgent)
 	if ua == "" {

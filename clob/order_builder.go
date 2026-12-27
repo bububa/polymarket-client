@@ -35,11 +35,15 @@ type OrderArgsV2 struct {
 }
 
 type MarketOrderArgsV2 struct {
-	// Price is the worst-price limit (required for amount→shares conversion).
+	// Price is the worst-price limit. The ForToken methods can estimate
+	// an omitted price from depth. Offline builds require an explicit price.
 	// BUY: max price you're willing to pay. SELL: min price you'll accept.
-	Price         string
-	TokenID       string
-	Amount        string // BUY: USDC (pUSD) to spend, SELL: shares to sell
+	Price   string
+	TokenID string
+	Amount  string // BUY: USDC (pUSD) to spend, SELL: shares to sell
+	// MaxSpend estimates a BUY budget including platform and builder fees.
+	// Leave empty to use Amount directly.
+	MaxSpend      string
 	Side          Side
 	SignatureType *SignatureType
 
@@ -61,6 +65,9 @@ type MarketOrderArgsV2 struct {
 }
 
 type CreateOrderOptions struct {
+	// BuyFees is required for offline market BUYs with MaxSpend.
+	// Supply a zero-valued schedule for a verified fee-free market.
+	BuyFees *MarketBuyFees
 	// TickSize is the market's minimum price increment (e.g. "0.01").
 	// If empty, tick alignment validation is skipped.
 	// Use BuildOrderForToken to fetch this automatically from the CLOB API.
@@ -188,7 +195,17 @@ func (b *OrderBuilder) BuildMarketOrder(args *MarketOrderArgsV2, opts *CreateOrd
 		return err
 	}
 
-	makerAmount, takerAmount, err := computeMarketOrderAmountsRat(priceRat, args.Price, args.Amount, args.Side, tickRat)
+	amount := args.Amount
+	if args.MaxSpend != "" {
+		if args.Side != Buy {
+			return fmt.Errorf("polymarket: maxSpend is only valid for market BUY")
+		}
+		amount, err = createOpts.BuyFees.budgetedAmount(args)
+		if err != nil {
+			return err
+		}
+	}
+	makerAmount, takerAmount, err := computeMarketOrderAmountsRat(priceRat, args.Price, amount, args.Side, tickRat)
 	if err != nil {
 		return err
 	}
@@ -365,8 +382,8 @@ func (b *OrderBuilder) BuildOrderForToken(ctx context.Context, args *OrderArgsV2
 	}, out)
 }
 
-// BuildMarketOrderForToken fetches tickSize and negRisk for the given TokenID,
-// then builds and signs a market order using args.BuilderCode and args.Metadata.
+// BuildMarketOrderForToken fetches market options and estimates omitted
+// prices using FOK depth. CreateAndPostMarketOrderForToken also supports FAK.
 func (b *OrderBuilder) BuildMarketOrderForToken(ctx context.Context, args *MarketOrderArgsV2, out *SignedOrder) error {
 	if args == nil {
 		return fmt.Errorf("polymarket: market order args are nil")
@@ -374,16 +391,11 @@ func (b *OrderBuilder) BuildMarketOrderForToken(ctx context.Context, args *Marke
 	if out == nil {
 		return ErrNilOutput
 	}
-	var opts GetMarketOptionsResponse
-	if err := b.GetMarketOptions(ctx, args.TokenID, &opts); err != nil {
+	resolved, opts, err := b.resolveMarketOrder(ctx, *args, FOK)
+	if err != nil {
 		return err
 	}
-	return b.BuildMarketOrder(args, &CreateOrderOptions{
-		TickSize:      opts.TickSize,
-		NegRisk:       opts.NegRisk,
-		ProtocolV2:    opts.ProtocolV2,
-		SessionSigner: b.sessionSigner,
-	}, out)
+	return b.BuildMarketOrder(&resolved, &opts, out)
 }
 
 // CreateAndPostOrderForToken auto-fetches market options, builds, signs, and posts.
@@ -414,16 +426,11 @@ func (b *OrderBuilder) CreateAndPostMarketOrderForToken(ctx context.Context, arg
 	if out == nil {
 		return ErrNilOutput
 	}
-	var opts GetMarketOptionsResponse
-	if err := b.GetMarketOptions(ctx, args.TokenID, &opts); err != nil {
+	resolved, opts, err := b.resolveMarketOrder(ctx, *args, orderType)
+	if err != nil {
 		return err
 	}
-	return b.CreateAndPostMarketOrder(ctx, args, &CreateOrderOptions{
-		TickSize:      opts.TickSize,
-		NegRisk:       opts.NegRisk,
-		ProtocolV2:    opts.ProtocolV2,
-		SessionSigner: b.sessionSigner,
-	}, orderType, postOpts, out)
+	return b.CreateAndPostMarketOrder(ctx, &resolved, &opts, orderType, postOpts, out)
 }
 
 func validatePostOnly(orderType OrderType, postOnly *bool) error {

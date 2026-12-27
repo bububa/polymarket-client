@@ -248,8 +248,8 @@ func (c *Client) GetComboPositions(ctx context.Context, params *ComboPositionPar
 	if user == "" {
 		return errors.New("data: user is required")
 	}
-	conditions := cleanStringSlice(params.Conditions)
-	if err := validateConditionsLimit(conditions, MaxConditionsPerQuery); err != nil {
+	conditions, err := normalizeConditions(params.Conditions)
+	if err != nil {
 		return err
 	}
 	if err := validatePageLimit("combo positions", params.Limit, 1000); err != nil {
@@ -305,8 +305,8 @@ func (c *Client) GetComboActivity(ctx context.Context, params *ComboActivityPara
 	if user == "" {
 		return errors.New("data: user is required")
 	}
-	conditions := cleanStringSlice(params.Conditions)
-	if err := validateConditionsLimit(conditions, MaxConditionsPerQuery); err != nil {
+	conditions, err := normalizeConditions(params.Conditions)
+	if err != nil {
 		return err
 	}
 	if err := validatePageLimit("combo activity", params.Limit, 1000); err != nil {

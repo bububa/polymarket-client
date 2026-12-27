@@ -40,6 +40,12 @@ client := data.New(data.Config{Host: "https://data-api.polymarket.com"})
 | `GetBuilderLeaderboard` | `GET /v2/builders/leaderboard` | Builder rankings |
 | `GetBuilderVolume` | `GET /v2/builders/volume` | Builder volume time series |
 
+## Query filters
+
+Pass one condition per slice element, with a `0x` prefix and 62 or 64 hex digits. Leave optional selectors nil to omit them. An explicit empty selector or an all-blank condition list fails locally. The client trims conditions, normalizes hex case and removes duplicates in input order before counting. Event IDs must be positive and also count once. The usual maximum is 20 distinct IDs. Token lookup has its own smaller condition limit.
+
+[Market-anchored positions](https://docs.polymarket.com/api-reference/wallet/list-positions-for-a-user-or-market) require one distinct condition. With `User`, select conditions or events. Only [user trades](https://docs.polymarket.com/api-reference/feeds/list-trades) honor `Start` and `End`. To avoid an unintended wider feed, `GetTrades` rejects a nonzero window without `User` before sending the request. Use nil parameters for the global feed.
+
 ## Usage Example
 
 ```go

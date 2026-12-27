@@ -4,6 +4,14 @@
 
 **P0、P1、P2 已实施，尚未发布。** 第 1–6 节记录 v1.4.0 的迁移前基线与当时的计划，保留用于追溯。以下实施结果优先，已废弃的 API 和字段没有兼容入口。
 
+## 复审补充（基于 `2c31dad`）
+
+- Data API 对重复 condition 的两次拒绝来自本地计数。用同一个合法 ID 重复 21 次查成交、2 次查持仓，服务端均返回 200。修复后 Go 先规范化并去重，按不同 ID 检查上限与持仓锚点。非法 condition 在服务端返回 400，现在提前报错。显式空筛选项不能退化为全局请求。仅指定用户时成交时间范围才有效，详见[查询规则](../docs-site/api/data.md#query-filters)。
+- Gamma 的 `cryptoMarketConfigId` 在公开样本中是字符串。`Market.CryptoMarketConfigID.Value` 保留原值，`Market.CryptoMarketConfig` 单独描述币种、周期和 TWAP。体育元数据增加球员与球队 ID。空价格和 null 均保留位置，数字 0 仍表示已知价格。
+- RFQ 创建核对原请求，签名前检查状态、到期时间及金额。接受报价与会话操作遇到无效成功回执时保留旧输出并报告结果未知。默认响应头等待时间与长请求总超时一致。见 [Combo](../docs-site/api/combo.md)。
+- 授权和撤销校验钱包归属，显式空 scopes 拒绝，省略仍默认 ALL。可选 `WaitForReady` 核验登记结果。Relayer 按 ID 唯一匹配，新增 `WaitAccountTransaction` 等待确认并验证哈希，`WaitTransaction` 保留原有 MINED 终态。见 [Relayer](../docs-site/api/relayer.md)。
+- [市价单](../docs-site/api/clob.md#market-orders)支持 BUY `MaxSpend` 和可选盘口测价。匿名嵌入订单回执时保留外层字段。需要保留金额和错误信息缺省状态时显式调用 `MarshalReceiptJSON`。
+
 ## 复审修复
 
 以下内容更新 `38b24d6` 之后的行为。原始清单和迁移前矩阵保留用于追溯。
@@ -40,7 +48,7 @@
 ### 仍存在的上游差异与边界
 
 - 两套统一 SDK 未封装公开市场公告，按参考页补齐。第 5 节的 15 个仅规范候选仍无公开方法。Gamma 仅见于 TS、样本不足的键见附表。保留 SDK 支持的 keyset 过滤键，offset 仅在旧列表中可用。closed=any 的 request_ids 与 onchain_event_ids 参考 Python。Data 的 AVG_PRICE 沿用 Go 和正文，保留严格 end > start 和 cursor 单独续页。
-- 保留单选择器撤单、成交 maker_address 可选、CONDITIONAL-V2、GET 刷新以及 Go 的 ErrOrderNotFound。Builder 订单读取的页面提到 Builder 身份，两套 SDK 仍走用户订单读路径，本次维持 L2。Builder 成交的 maker_address 仍不能作为过滤保证。签名数量计算、Bridge 两种 recipient 拼写、Relayer WALLET 分支、低层可选 nonce type、PolyBolt provider 规则沿用 Go。统一 SDK 会保留部分旧 fee/hash 输入，本次按官方明确的退役说明删除。
+- 保留单选择器撤单、成交 maker_address 可选、CONDITIONAL-V2、GET 刷新以及 Go 的 ErrOrderNotFound。Builder 订单读取的页面提到 Builder 身份，两套 SDK 仍走用户订单读路径。Go 默认 L2，可用 `WithBuilderOrderCredentials` 单独启用 Builder HMAC。此组合仅用模拟服务验证。Builder 成交的 maker_address 仍不能作为过滤保证。签名数量计算、Bridge 两种 recipient 拼写、Relayer WALLET 分支、低层可选 nonce type、PolyBolt provider 规则沿用 Go。统一 SDK 会保留部分旧 fee/hash 输入，本次按官方明确的退役说明删除。
 - [Session Keys 指南](https://docs.polymarket.com/trading/session-keys) 写 180 天，[TS 实现](https://github.com/Polymarket/ts-sdk/blob/4e6c363532876956054865efe5648f4b5e4e2f93/packages/client/src/actions/session-keys.ts#L138) 和 Go 默认 4315 小时。保留默认值，显式 validUntil 只在本地确认未来时间，服务端容差未实测。Combo 不复刻官方 SDK 自动重试，SAFE 和 PROXY 按确定性地址匹配，方向拆分只允许 owner。
 - 验证使用 Go 1.27.5、httptest 与本地模拟 WebSocket。`go test -v -count=1 ./...` 共 12 包、325 个顶层测试和示例通过，无跳过。全仓 `-race`、`go build ./...`、`go vet ./...`、`git diff --check` 通过。首次全仓竞态运行发现订阅与重连交错时会提前返回，修复后对应测试在竞态模式连续通过 20 次。小型订单 JSON 基准在 Apple M2 Max 上测得原地解码 0 B/op，替换解码 64 B/op、2 allocs/op，仅反映该样本。
 - 用[生成脚本](../scripts/generate_golden_vectors/generate_unified_sdk.py)和官方 Python 发行包 0.24.0 独立生成[七组签名](../testdata/golden/polymarket-client/protocol_v2.json)。Exchange V3 四种签名、session 订单、owner/session WALLET 批次逐字节通过。不涉及生产下单、链上授权、真实收费订阅或发布。Go 模块路径未变更。

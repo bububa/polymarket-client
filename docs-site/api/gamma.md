@@ -36,7 +36,9 @@ client := gamma.New(gamma.Config{})
 
 Gamma may send both `positionIds` and `clobTokenIds`. Use `market.OutcomeAssetIDs()` to select by version, or `market.OutcomeAssets()` to pair each label, asset ID and optional price. The latter returns an error for inconsistent array lengths.
 
-`Market.OutcomePrices` and `RelatedMarket.OutcomePrices` use `shared.MarketPrices`. Check each pointer before dereferencing. An individual `null` becomes `nil` and a quoted or numeric zero stays a known price. `OutcomeAssets()` preserves this distinction.
+`Market.OutcomePrices` and `RelatedMarket.OutcomePrices` use `shared.MarketPrices`. Check each pointer before dereferencing. An individual `null` or blank string becomes `nil` and a quoted or numeric zero stays a known price. `OutcomeAssets()` preserves this distinction.
+
+`Market.CryptoMarketConfigID` is an optional structure whose `Value` holds the original string, such as `btc-5m-twap-60`. JSON round trips preserve that scalar. `Market.CryptoMarketConfig` independently exposes `ID`, `Asset`, `Duration`, `TWAPEnabled` and optional `TWAPLookbackSeconds`. Either field can be absent. `MarketMetadata.OpticOddsPlayerID` and `GammaTeamID` are optional sports identifiers.
 
 `Event.USID`, `Event.MaxMarketCount`, `Team.ResolvedColor` and `Market.MarketMetadata` expose sports identifiers, light and dark team colors, line attributes and external odds identifiers. `Market.UMAEndDate` accepts offsets with seconds and historical English dates.
 

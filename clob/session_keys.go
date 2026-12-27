@@ -2,10 +2,12 @@ package clob
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math/big"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -44,6 +46,35 @@ type SessionSigner struct {
 	ValidUntil Int64             `json:"valid_until"`
 }
 
+// UnmarshalJSON checks required fields before assigning an active signer.
+func (s *SessionSigner) UnmarshalJSON(data []byte) error {
+	var row struct {
+		Address    string            `json:"address"`
+		Scopes     []SessionKeyScope `json:"scopes"`
+		ValidUntil json.Number       `json:"valid_until"`
+	}
+	if err := json.Unmarshal(data, &row); err != nil {
+		return err
+	}
+	if _, err := validateNonZeroAddress("session signer", row.Address); err != nil {
+		return err
+	}
+	if len(row.Scopes) == 0 {
+		return errors.New("polymarket: missing signer scopes")
+	}
+	for _, scope := range row.Scopes {
+		if strings.TrimSpace(string(scope)) == "" {
+			return errors.New("polymarket: empty signer scope")
+		}
+	}
+	until, err := row.ValidUntil.Int64()
+	if err != nil || until < 0 {
+		return errors.New("polymarket: missing or invalid signer valid_until")
+	}
+	*s = SessionSigner{Address: row.Address, Scopes: row.Scopes, ValidUntil: Int64(until)}
+	return nil
+}
+
 // SessionSignersResponse is returned by GET /v1/user/session-signers.
 type SessionSignersResponse struct {
 	Wallet  string          `json:"wallet"`
@@ -52,14 +83,16 @@ type SessionSignersResponse struct {
 
 // AuthorizeSessionSignerArgs configures signing and submitting a Session Key authorization.
 type AuthorizeSessionSignerArgs struct {
+	// WaitForReady waits for account confirmation and exact registry membership.
+	WaitForReady bool
 	// DepositWallet is the Deposit Wallet address. Required.
 	DepositWallet string
 	// SessionSigner is the EOA address of the Session Key to authorize. Required.
 	SessionSigner string
 	// Scopes specifies trading venue scopes (e.g. CLOB, COMBOSRFQ) or ALL by itself.
-	// Defaults to [SessionKeyScopeAll] when empty.
+	// Only nil defaults to [SessionKeyScopeAll]. An empty list is invalid.
 	Scopes []SessionKeyScope
-	// ValidUntil is the Unix timestamp in seconds (must be ~180 days from now).
+	// ValidUntil is a future Unix timestamp within 180 days.
 	// If empty, defaults to now + SessionKeyDefaultTTL.
 	ValidUntil string
 	// Nonce is the WALLET nonce. If empty, fetched via the configured relayer client.
@@ -70,6 +103,8 @@ type AuthorizeSessionSignerArgs struct {
 
 // RevokeSessionSignerArgs configures signing and submitting a Session Key revocation.
 type RevokeSessionSignerArgs struct {
+	// WaitForReady waits until the signer disappears from the active registry.
+	WaitForReady bool
 	// DepositWallet is the Deposit Wallet address. Required.
 	DepositWallet string
 	// SessionSigner is the EOA address of the Session Key to revoke. Required.
@@ -153,6 +188,9 @@ func (c *Client) BuildAuthorizeSessionSignerRequest(ctx context.Context, args *A
 	if err != nil {
 		return err
 	}
+	if err := c.checkOwnerWallet(depositWallet); err != nil {
+		return err
+	}
 	sessionSigner, err := validateNonZeroAddress("session signer", args.SessionSigner)
 	if err != nil {
 		return err
@@ -196,7 +234,7 @@ func (c *Client) BuildAuthorizeSessionSignerRequest(ctx context.Context, args *A
 		WalletAddress:        depositWallet.Hex(),
 		SessionSignerAddress: sessionSigner.Hex(),
 		Scopes:               scopes,
-		ValidUntil:           validUntilStr,
+		ValidUntil:           validUntil.String(),
 		Nonce:                nonce,
 		Deadline:             deadline,
 		Signature:            sig,
@@ -222,6 +260,9 @@ func (c *Client) BuildRevokeSessionSignerRequest(ctx context.Context, args *Revo
 
 	depositWallet, err := validateNonZeroAddress("deposit wallet", args.DepositWallet)
 	if err != nil {
+		return err
+	}
+	if err := c.checkOwnerWallet(depositWallet); err != nil {
 		return err
 	}
 	sessionSigner, err := validateNonZeroAddress("session signer", args.SessionSigner)
@@ -267,11 +308,29 @@ func (c *Client) AuthorizeSessionSigner(ctx context.Context, idempotencyKey stri
 	if !ok || rc == nil {
 		return errors.New("polymarket: relayer client with session-signer support is required")
 	}
+	waiter, canWait := rc.(interface {
+		WaitAccountTransaction(context.Context, time.Duration, *relayer.AccountTransactionStatus) error
+	})
+	if args != nil && args.WaitForReady && (!canWait || c.auth.Credentials == nil) {
+		return errors.New("polymarket: waiting for authorization requires L2 credentials and an account transaction waiter")
+	}
 	var req relayer.AuthorizeSessionSignerRequest
 	if err := c.BuildAuthorizeSessionSignerRequest(ctx, args, &req); err != nil {
 		return err
 	}
-	return rc.AuthorizeSessionSigner(ctx, idempotencyKey, &req, out)
+	var result relayer.SessionSignerOperationResponse
+	if err := rc.AuthorizeSessionSigner(ctx, idempotencyKey, &req, &result); err != nil {
+		return err
+	}
+	if err := sessionOperationResult(result, out); err != nil || !args.WaitForReady {
+		return err
+	}
+	tx := relayer.AccountTransactionStatus{TransactionID: result.TransactionID, TransactionHash: result.TransactionHash}
+	if err := waiter.WaitAccountTransaction(ctx, 0, &tx); err != nil {
+		return err
+	}
+	out.TransactionHash = tx.TransactionHash
+	return c.waitSessionRegistry(ctx, req.WalletAddress, req.SessionSignerAddress, &req)
 }
 
 // RevokeSessionSigner builds, signs, and submits a Session Key revocation through the configured relayer.
@@ -283,11 +342,83 @@ func (c *Client) RevokeSessionSigner(ctx context.Context, idempotencyKey string,
 	if !ok || rc == nil {
 		return errors.New("polymarket: relayer client with session-signer support is required")
 	}
+	if args != nil && args.WaitForReady && c.auth.Credentials == nil {
+		return errors.New("polymarket: waiting for revocation requires L2 credentials")
+	}
 	var req relayer.RevokeSessionSignerRequest
 	if err := c.BuildRevokeSessionSignerRequest(ctx, args, &req); err != nil {
 		return err
 	}
-	return rc.RevokeSessionSigner(ctx, idempotencyKey, &req, out)
+	var result relayer.SessionSignerOperationResponse
+	if err := rc.RevokeSessionSigner(ctx, idempotencyKey, &req, &result); err != nil {
+		return err
+	}
+	if err := sessionOperationResult(result, out); err != nil || !args.WaitForReady {
+		return err
+	}
+	return c.waitSessionRegistry(ctx, req.WalletAddress, req.SessionSignerAddress, nil)
+}
+
+// A nil authorization means we are waiting for removal. Never resubmit
+// a mutation when its registry entry has not caught up yet.
+func (c *Client) waitSessionRegistry(ctx context.Context, wallet, address string, auth *relayer.AuthorizeSessionSignerRequest) error {
+	var expected []string
+	if auth != nil {
+		expected = slices.Clone(auth.Scopes)
+		slices.Sort(expected)
+	}
+	if _, ok := ctx.Deadline(); !ok {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 200*time.Second)
+		defer cancel()
+	}
+	for {
+		var active SessionSignersResponse
+		if err := c.GetSessionSigners(ctx, &active); err != nil {
+			return err
+		}
+		if !strings.EqualFold(active.Wallet, wallet) {
+			return errors.New("polymarket: registry returned a different deposit wallet")
+		}
+		found := false
+		for _, row := range active.Signers {
+			if !strings.EqualFold(address, row.Address) {
+				continue
+			}
+			found = true
+			if auth == nil || strconv.FormatInt(int64(row.ValidUntil), 10) != auth.ValidUntil {
+				continue
+			}
+			scopes, err := normalizeSessionKeyScopes(row.Scopes)
+			if err != nil {
+				return err
+			}
+			slices.Sort(scopes)
+			if slices.Equal(expected, scopes) {
+				return nil
+			}
+		}
+		if auth == nil && !found {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(2 * time.Second):
+		}
+	}
+}
+
+func sessionOperationResult(result relayer.SessionSignerOperationResponse, out *relayer.SessionSignerOperationResponse) error {
+	if strings.TrimSpace(result.TransactionID) == "" || strings.TrimSpace(result.Status) == "" {
+		return relayer.ErrSubmissionUnknown
+	}
+	*out = result
+	switch result.Status {
+	case "FAILED", "SUPERSEDED", "REPAIR_REQUIRED":
+		return fmt.Errorf("polymarket: session signer transaction %s ended in %s", result.TransactionID, result.Status)
+	}
+	return nil
 }
 
 func validateSessionDeadline(value string) error {
@@ -356,7 +487,10 @@ func validateNonZeroAddress(label, raw string) (common.Address, error) {
 }
 
 func normalizeSessionKeyScopes(scopes []SessionKeyScope) ([]string, error) {
-	if len(scopes) == 0 {
+	if scopes != nil && len(scopes) == 0 {
+		return nil, errors.New("polymarket: session key scopes must not be empty")
+	}
+	if scopes == nil {
 		return []string{string(SessionKeyScopeAll)}, nil
 	}
 	seen := make(map[string]struct{}, len(scopes))

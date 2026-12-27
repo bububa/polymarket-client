@@ -2,11 +2,17 @@ package relayer
 
 import (
 	"context"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
-	"github.com/bububa/polymarket-client/internal/polyhttp"
+	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
+	"time"
+
+	"github.com/bububa/polymarket-client/internal/polyhttp"
 )
 
 // AuthorizeSessionSignerRequest is the request body for POST /v1/session-signers/authorizations.
@@ -78,7 +84,20 @@ func (c *Client) GetAccountTransaction(ctx context.Context, transactionID string
 	if transactionID == "" {
 		return errMissingIdentifier
 	}
-	return c.do(ctx, http.MethodGet, "/v1/account/transactions/"+url.PathEscape(transactionID), nil, nil, polyhttp.Fresh(out))
+	var tx AccountTransactionStatus
+	if err := c.do(ctx, http.MethodGet, "/v1/account/transactions/"+url.PathEscape(transactionID), nil, nil, &tx); err != nil {
+		return err
+	}
+	if tx.TransactionID != transactionID {
+		return fmt.Errorf("relayer: response does not identify account transaction %q", transactionID)
+	}
+	switch tx.State {
+	case StateNew, StateExecuted, StateMined, StateConfirmed, StateFailed, StateInvalid:
+		*out = tx
+		return nil
+	default:
+		return fmt.Errorf("relayer: unexpected account transaction state %q", tx.State)
+	}
 }
 
 // AuthorizeSessionSigner submits a Deposit Wallet owner-signed session signer authorization
@@ -94,9 +113,8 @@ func (c *Client) AuthorizeSessionSigner(ctx context.Context, idempotencyKey stri
 	if key == "" {
 		return errors.New("relayer: idempotency key is required")
 	}
-	return c.doWithHeaders(ctx, http.MethodPost, "/v1/session-signers/authorizations", nil, req, map[string]string{
-		"Idempotency-Key": key,
-	}, polyhttp.Fresh(out))
+	return c.submitSessionOperation(ctx, "/v1/session-signers/authorizations", key, req, out,
+		"SUBMITTED", "REGISTRY_PENDING", "REGISTERED", "FAILED", "SUPERSEDED", "REPAIR_REQUIRED")
 }
 
 // RevokeSessionSigner submits a Deposit Wallet owner-signed session signer revocation
@@ -112,7 +130,66 @@ func (c *Client) RevokeSessionSigner(ctx context.Context, idempotencyKey string,
 	if key == "" {
 		return errors.New("relayer: idempotency key is required")
 	}
-	return c.doWithHeaders(ctx, http.MethodPost, "/v1/session-signers/revocations", nil, req, map[string]string{
-		"Idempotency-Key": key,
-	}, polyhttp.Fresh(out))
+	return c.submitSessionOperation(ctx, "/v1/session-signers/revocations", key, req, out,
+		"PENDING", "FENCED", "SWEPT", "CHAIN_SUBMITTED", "CONFIRMED", "FAILED")
+}
+
+func (c *Client) submitSessionOperation(ctx context.Context, path, key string, req any, out *SessionSignerOperationResponse, statuses ...string) error {
+	var raw []byte
+	headers := map[string]string{"Idempotency-Key": key}
+	if err := c.sessionHTTP.DoJSONWithHeaders(ctx, http.MethodPost, path, nil, req, headers, polyhttp.AuthNone, nil, &raw); err != nil {
+		return err
+	}
+	var result SessionSignerOperationResponse
+	if err := json.Unmarshal(raw, &result); err != nil {
+		return fmt.Errorf("%w: %w", ErrSubmissionUnknown, err)
+	}
+	if strings.TrimSpace(result.TransactionID) == "" || !slices.Contains(statuses, result.Status) {
+		return fmt.Errorf("%w: invalid transactionId or status for %s", ErrSubmissionUnknown, path)
+	}
+	*out = result
+	return nil
+}
+
+// WaitAccountTransaction waits for STATE_CONFIRMED via the account route.
+// Seed out.TransactionID and optionally out.TransactionHash from submission.
+// A confirmed result needs a usable hash. An unbounded context gets 200s.
+func (c *Client) WaitAccountTransaction(ctx context.Context, interval time.Duration, out *AccountTransactionStatus) error {
+	if out == nil {
+		return ErrNilOutput
+	}
+	if interval <= 0 {
+		interval = 2 * time.Second
+	}
+	if _, ok := ctx.Deadline(); !ok {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 200*time.Second)
+		defer cancel()
+	}
+	for {
+		var tx AccountTransactionStatus
+		if err := c.GetAccountTransaction(ctx, out.TransactionID, &tx); err != nil {
+			return err
+		}
+		switch tx.State {
+		case StateConfirmed:
+			if tx.TransactionHash == "" {
+				tx.TransactionHash = out.TransactionHash
+			}
+			hash, err := hex.DecodeString(strings.TrimPrefix(tx.TransactionHash, "0x"))
+			if err != nil || !strings.HasPrefix(tx.TransactionHash, "0x") || len(hash) != 32 {
+				return errors.New("relayer: confirmed account transaction requires a transaction hash")
+			}
+			*out = tx
+			return nil
+		case StateFailed, StateInvalid:
+			*out = tx
+			return fmt.Errorf("relayer: transaction %s ended in %s", tx.TransactionID, tx.State)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(interval):
+		}
+	}
 }

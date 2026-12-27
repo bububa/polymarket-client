@@ -124,6 +124,27 @@ func TestBuilderRFQClientCreateSignAcceptAndStatus(t *testing.T) {
 		t.Fatalf("unexpected signedOrder: %+v", signedOrder)
 	}
 
+	for _, mutate := range []func(*BuilderRFQCreateResponse){
+		func(r *BuilderRFQCreateResponse) { r.Request.RFQID = "other" },
+		func(r *BuilderRFQCreateResponse) { r.Request.Side = "" },
+		func(r *BuilderRFQCreateResponse) { r.Request.Side = SideNo },
+		func(r *BuilderRFQCreateResponse) { r.Status = RFQStatusCanceled },
+		func(r *BuilderRFQCreateResponse) { r.ExpiresAt = 1760000000000 },
+		func(r *BuilderRFQCreateResponse) { r.Quote.MakerAmountE6 = "0" },
+		func(r *BuilderRFQCreateResponse) {
+			r.Request.Direction = DirectionSell
+			r.Request.RequestedSize.Unit = RequestedSizeShares
+		},
+	} {
+		bad := createResp
+		req, q := *bad.Request, *bad.Quote
+		bad.Request, bad.Quote = &req, &q
+		mutate(&bad)
+		var order SignedOrder
+		if err := client.SignTakerOrder(&bad, &SignTakerOrderOptions{Now: func() time.Time { return time.Unix(1760000000, 0) }}, &order); err == nil || order.Signature != "" {
+			t.Fatal("signed invalid quote")
+		}
+	}
 	var acceptResp BuilderRFQStatusResponse
 	if err := client.AcceptQuote(context.Background(), createResp.RFQID, &BuilderRFQAcceptRequest{
 		QuoteID:     createResp.Quote.QuoteID,
@@ -209,5 +230,58 @@ func TestBuilderRFQClientCreateSignAcceptAndStatus(t *testing.T) {
 	const erc6492Magic = "6492649264926492649264926492649264926492649264926492649264926492"
 	if !strings.HasSuffix(strings.ToLower(sessOrder.Signature), erc6492Magic) {
 		t.Fatalf("expected ERC-6492 suffix on taker order, got %q", sessOrder.Signature)
+	}
+}
+
+func TestRFQEchoAndSubmissionResults(t *testing.T) {
+	addr := "0x" + strings.Repeat("1", 40)
+	req := BuilderRFQCreateRequest{Direction: DirectionBuy, LegPositionIDs: []pmtypes.String{"2", "01"}, RequestedSize: RequestedSize{ValueE6: "0010"}}
+	ready := `{"rfq_id":"id","status":"AWAITING_REQUESTER_ACCEPTANCE","expires_at":1999999999999,"builder_code":"` + ZeroBytes32 + `",
+        "request":{"rfq_id":"id","leg_position_ids":["1","2"],"condition_id":"0x03` + strings.Repeat("0", 60) + `","yes_position_id":"11","no_position_id":"12","direction":"BUY","side":"YES","requested_size":{"unit":"notional","value_e6":"10"}},
+        "quote":{"quote_id":"q","maker_amount_e6":"10","taker_amount_e6":"20","blended_price_e6":"500000","total_required_e6":"10","net_receive_e6":"5"}}`
+	for _, body := range []string{ready, `{"rfq_id":"id","status":"EXPIRED"}`,
+		strings.Replace(ready, `["1","2"]`, `["3","4"]`, 1),
+		strings.Replace(ready, `"10"`, `"11"`, 1),
+		strings.NewReplacer("BUY", "SELL", "notional", "shares").Replace(ready),
+		"", `{"rfq_id":"other","status":"FILLED"}`, `{"rfq_id":"id","status":"bogus"}`} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if body == "" {
+				w.WriteHeader(204)
+				return
+			}
+			_, _ = w.Write([]byte(body))
+		}))
+		c := NewBuilderRFQClient(BuilderRFQConfig{Host: srv.URL, AuthAddress: addr, Identity: Identity{SignerAddress: addr, MakerAddress: addr}, Credentials: &clob.Credentials{Key: "k", Secret: "c2VjcmV0", Passphrase: "p"}, BuilderCredentials: &relayer.BuilderCredentials{APIKey: "b", Secret: "c2VjcmV0", Passphrase: "p"}})
+		out := BuilderRFQCreateResponse{RFQID: "old"}
+		err := c.CreateRequest(t.Context(), &req, &out)
+		if body == ready || strings.Contains(body, "EXPIRED") {
+			if err != nil || out.RFQID != "id" {
+				t.Error(err, out)
+			}
+		} else if !errors.Is(err, ErrRFQResultUnknown) || out.RFQID != "old" {
+			t.Errorf("accepted mismatch %v %+v", err, out)
+		}
+		if !strings.Contains(body, `"rfq_id":"id"`) || strings.Contains(body, "bogus") {
+			status := BuilderRFQStatusResponse{RFQID: "old"}
+			err = c.AcceptQuote(t.Context(), "id", &BuilderRFQAcceptRequest{QuoteID: "q", SignedOrder: SignedOrder{Signature: "s"}}, &status)
+			if !errors.Is(err, ErrRFQResultUnknown) || status.RFQID != "old" {
+				t.Error(err, status)
+			}
+			if err := c.GetStatus(t.Context(), "id", &status); err == nil || status.RFQID != "old" {
+				t.Error("invalid status", status)
+			}
+		}
+		srv.Close()
+	}
+}
+
+func TestComboRequestTimeouts(t *testing.T) {
+	for client, timeout := range map[*http.Client]time.Duration{
+		NewBuilderRFQClient(BuilderRFQConfig{}).http.HTTPClient:             35 * time.Second,
+		NewCollateralReturnClient(CollateralReturnConfig{}).http.HTTPClient: 2 * time.Minute,
+	} {
+		if client.Timeout != timeout || client.Transport.(*http.Transport).ResponseHeaderTimeout != timeout {
+			t.Fatal("incorrect timeout", timeout)
+		}
 	}
 }

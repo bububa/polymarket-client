@@ -46,6 +46,7 @@ type Client struct {
 	readonlyAddress      string
 	userAgent            string
 	relayerClient        RelayerSubmitter
+	builderOrderCreds    *Credentials
 	defaultSignatureType *SignatureType
 	rateLimitHandler     func(*RateLimitInfo)
 	sessionSigner        bool
@@ -133,6 +134,13 @@ func WithSessionWallet(wallet common.Address) Option {
 		c.sessionWallet = &wallet
 		c.sessionSigner = true
 	}
+}
+
+// WithBuilderOrderCredentials opts into Builder HMAC authentication for
+// GetOrder, GetOpenOrders and GetOpenOrdersPage only. Other endpoints retain
+// their usual authentication. Use a separate client for owner order reads.
+func WithBuilderOrderCredentials(creds Credentials) Option {
+	return func(c *Client) { c.builderOrderCreds = &creds }
 }
 
 // WithCredentials sets Polymarket API credentials for L2-authenticated requests.
@@ -410,7 +418,11 @@ func (c *Client) GetClobMarketInfo(ctx context.Context, out *ClobMarketInfo) err
 	if out.ConditionID == "" {
 		return errMissingIdentifier
 	}
-	return c.do(ctx, http.MethodGet, "/clob-markets/"+url.PathEscape(out.ConditionID), nil, nil, 0, polyhttp.Seeded(out, ClobMarketInfo{ConditionID: out.ConditionID}))
+	return c.getMarketInfo(ctx, out.ConditionID, polyhttp.Seeded(out, ClobMarketInfo{ConditionID: out.ConditionID}))
+}
+
+func (c *Client) getMarketInfo(ctx context.Context, conditionID string, out any) error {
+	return c.do(ctx, http.MethodGet, "/clob-markets/"+url.PathEscape(conditionID), nil, nil, 0, out)
 }
 
 // GetOrderBook fetches the order book for a single token.
@@ -422,8 +434,12 @@ func (c *Client) GetOrderBook(ctx context.Context, out *OrderBookSummary) error 
 	if out.AssetID == "" {
 		return errMissingIdentifier
 	}
-	q := url.Values{"token_id": []string{out.AssetID.String()}}
-	return c.do(ctx, http.MethodGet, "/book", q, nil, 0, polyhttp.Seeded(out, OrderBookSummary{AssetID: out.AssetID}))
+	return c.getBook(ctx, out.AssetID, polyhttp.Seeded(out, OrderBookSummary{AssetID: out.AssetID}))
+}
+
+func (c *Client) getBook(ctx context.Context, assetID String, out any) error {
+	q := url.Values{"token_id": []string{assetID.String()}}
+	return c.do(ctx, http.MethodGet, "/book", q, nil, 0, out)
 }
 
 // GetOrderBooks fetches order books for multiple tokens in a single batch POST request.
@@ -655,7 +671,7 @@ func (c *Client) GetClosedOnlyMode(ctx context.Context, out *BanStatus) error {
 var ErrOrderNotFound = errors.New("polymarket: order not found")
 
 // GetOrder fetches a single order by its ID.
-// The out parameter must have ID set. Requires L2 auth.
+// The out parameter must have ID set. Uses L2 or the configured Builder order credentials.
 func (c *Client) GetOrder(ctx context.Context, out *OpenOrder) error {
 	if out == nil {
 		return ErrNilOutput
@@ -664,7 +680,7 @@ func (c *Client) GetOrder(ctx context.Context, out *OpenOrder) error {
 		return errMissingIdentifier
 	}
 	var raw json.RawMessage
-	if err := c.do(ctx, http.MethodGet, "/data/order/"+url.PathEscape(out.ID), nil, nil, 2, &raw); err != nil {
+	if err := c.do(ctx, http.MethodGet, "/data/order/"+url.PathEscape(out.ID), nil, nil, c.orderReadAuthLevel(), &raw); err != nil {
 		return err
 	}
 	trimmed := bytes.TrimSpace(raw)
@@ -676,7 +692,7 @@ func (c *Client) GetOrder(ctx context.Context, out *OpenOrder) error {
 
 // GetOpenOrders returns open orders for the current page only.
 // Use GetOpenOrdersPage when you need next_cursor pagination metadata.
-// Requires L2 auth.
+// Uses L2 or the configured Builder order credentials.
 func (c *Client) GetOpenOrders(ctx context.Context, params *OpenOrderParams) ([]OpenOrder, error) {
 	var page Page[OpenOrder]
 	if err := c.GetOpenOrdersPage(ctx, params, &page); err != nil {
@@ -687,7 +703,7 @@ func (c *Client) GetOpenOrders(ctx context.Context, params *OpenOrderParams) ([]
 
 // GetOpenOrdersPage returns open orders with next_cursor pagination metadata.
 // When filtering by AssetID, Market (condition ID) must also be provided.
-// Requires L2 auth.
+// Uses L2 or the configured Builder order credentials.
 func (c *Client) GetOpenOrdersPage(ctx context.Context, params *OpenOrderParams, out *Page[OpenOrder]) error {
 	if out == nil {
 		return ErrNilOutput
@@ -696,7 +712,7 @@ func (c *Client) GetOpenOrdersPage(ctx context.Context, params *OpenOrderParams,
 		return errors.New("polymarket: asset_id filter requires market (condition ID)")
 	}
 	var raw openOrdersResponse
-	if err := c.do(ctx, http.MethodGet, "/data/orders", params.toQuery(), nil, 2, &raw); err != nil {
+	if err := c.do(ctx, http.MethodGet, "/data/orders", params.toQuery(), nil, c.orderReadAuthLevel(), &raw); err != nil {
 		return err
 	}
 	*out = Page[OpenOrder]{
@@ -1279,7 +1295,11 @@ func (c *Client) GetBuilderFees(ctx context.Context, builderCode string, out *Bu
 	if out == nil {
 		return ErrNilOutput
 	}
-	return c.do(ctx, http.MethodGet, "/fees/builder-fees/"+url.PathEscape(code), nil, nil, 0, polyhttp.Fresh(out))
+	return c.getBuilderFees(ctx, code, polyhttp.Fresh(out))
+}
+
+func (c *Client) getBuilderFees(ctx context.Context, code string, out any) error {
+	return c.do(ctx, http.MethodGet, "/fees/builder-fees/"+url.PathEscape(code), nil, nil, 0, out)
 }
 
 // GetBuilderTrades retrieves trade history for a builder's attribution code, paginated.
@@ -1377,7 +1397,17 @@ func (c *Client) getPage(ctx context.Context, path, cursor string, out any) erro
 	return c.do(ctx, http.MethodGet, path, q, nil, 0, out)
 }
 
-const authLevelReadonly = 3
+const (
+	authLevelReadonly      = 3
+	authLevelBuilderOrders = 4
+)
+
+func (c *Client) orderReadAuthLevel() int {
+	if c.builderOrderCreds != nil {
+		return authLevelBuilderOrders
+	}
+	return int(polyhttp.AuthL2)
+}
 
 func (c *Client) do(ctx context.Context, method, path string, query url.Values, body any, authLevel int, out any, nonceOpt ...int64) error {
 	return c.doFullURL(ctx, method, c.host+path, path, query, body, authLevel, out, nonceOpt...)
@@ -1457,6 +1487,17 @@ func (c *Client) currentAuthTimestamp(ctx context.Context) (int64, error) {
 func (c *Client) writeAuthHeaders(ctx context.Context, dst http.Header, method, path string, body []byte, level int, noncePtr *int64) error {
 	if level == 0 {
 		return nil
+	}
+	if level == authLevelBuilderOrders {
+		creds := c.builderOrderCreds
+		if creds == nil || strings.TrimSpace(creds.Key) == "" || strings.TrimSpace(creds.Secret) == "" || strings.TrimSpace(creds.Passphrase) == "" {
+			return errors.New("polymarket: incomplete builder order credentials")
+		}
+		ts, err := c.currentAuthTimestamp(ctx)
+		if err != nil {
+			return err
+		}
+		return polyauth.WriteBuilderHeaders(dst, creds.Key, creds.Secret, creds.Passphrase, ts, method, path, body)
 	}
 	if level == authLevelReadonly {
 		if c.readonlyAPIKey == "" {

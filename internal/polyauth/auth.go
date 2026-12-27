@@ -106,6 +106,20 @@ func WriteL1Headers(dst http.Header, signer *Signer, chainID, timestamp, nonce i
 	return nil
 }
 
+// WriteBuilderHeaders signs the path without query parameters, using the
+// same Builder HMAC convention for CLOB reads, Combo and Relayer requests.
+func WriteBuilderHeaders(dst http.Header, key, secret, passphrase string, timestamp int64, method, path string, body []byte) error {
+	signature, err := HMACSignature(secret, timestamp, method, path, body)
+	if err != nil {
+		return err
+	}
+	dst.Set("POLY_BUILDER_API_KEY", key)
+	dst.Set("POLY_BUILDER_TIMESTAMP", strconv.FormatInt(timestamp, 10))
+	dst.Set("POLY_BUILDER_PASSPHRASE", passphrase)
+	dst.Set("POLY_BUILDER_SIGNATURE", signature)
+	return nil
+}
+
 // WriteL2Headers writes Polymarket L2 authentication headers directly into dst.
 func WriteL2Headers(dst http.Header, signer *Signer, key string, secret []byte, passphrase string, timestamp int64, method, path string, body []byte) error {
 	if signer == nil || signer.key == nil {

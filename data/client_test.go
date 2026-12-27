@@ -9,6 +9,12 @@ import (
 	"testing"
 )
 
+const (
+	testCondition   = "0xc1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1"
+	secondCondition = "0xc2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2"
+	comboCondition  = "0x03abababababababababababababababababababababababababababababab"
+)
+
 func TestDataV2AllCoreEndpoints(t *testing.T) {
 	t.Parallel()
 
@@ -20,7 +26,7 @@ func TestDataV2AllCoreEndpoints(t *testing.T) {
 		case "/v2/status":
 			_, _ = w.Write([]byte(`{"data":{"age_seconds":2,"computed_at":"2026-12-07T00:00:00Z","ingestion":{"chain_id":137,"cursors":4,"lagging":[]},"serving":{"mechanisms":[]}}}`))
 		case "/v2/positions":
-			if r.URL.Query().Get("condition") != "0xc1" || r.URL.Query().Get("sort_by") != "AVG_PRICE" {
+			if r.URL.Query().Get("condition") != testCondition || r.URL.Query().Get("sort_by") != "AVG_PRICE" {
 				t.Fatalf("unexpected /v2/positions query: %s", r.URL.RawQuery)
 			}
 			_, _ = w.Write([]byte(`{"data":[{"proxy_wallet":"0xu","condition_id":"0xc1","token_id":"111","status":"OPEN","current_size":10,"avg_price":0.45,"event_title":"Next CEO?","group_item_title":"Alice","first_entry_at":1760000000,"last_event_at":1760001000,"redeemable":false,"mergeable":true}],"pagination":{"limit":50,"has_more":true,"next_cursor":"cur-2"}}`))
@@ -111,12 +117,12 @@ func TestDataV2AllCoreEndpoints(t *testing.T) {
 	if err := client.GetPositions(ctx, &PositionParams{Status: PositionStatusRedeemableLost, SortBy: "AVG_PRICE"}, &posPage); err == nil {
 		t.Fatal("expected error for sort_by=AVG_PRICE with status=REDEEMABLE_LOST")
 	}
-	if err := client.GetPositions(ctx, &PositionParams{Conditions: []string{"0xc1"}, Status: PositionStatusClosed, SortBy: "AVG_PRICE"}, &posPage); err != nil {
+	if err := client.GetPositions(ctx, &PositionParams{Conditions: []string{testCondition}, Status: PositionStatusClosed, SortBy: "AVG_PRICE"}, &posPage); err != nil {
 		t.Fatalf("expected market-anchored CLOSED + AVG_PRICE to succeed, got %v", err)
 	}
 
 	posPage = Page[Position]{}
-	if err := client.GetPositions(ctx, &PositionParams{User: "0xu", Status: PositionStatusOpen, Conditions: []string{"0xc1"}, SortBy: "AVG_PRICE"}, &posPage); err != nil || len(posPage.Data) != 1 || posPage.Data[0].EventTitle != "Next CEO?" || posPage.Data[0].GroupItemTitle != "Alice" || posPage.Pagination.NextCursor == nil || *posPage.Pagination.NextCursor != "cur-2" {
+	if err := client.GetPositions(ctx, &PositionParams{User: "0xu", Status: PositionStatusOpen, Conditions: []string{testCondition}, SortBy: "AVG_PRICE"}, &posPage); err != nil || len(posPage.Data) != 1 || posPage.Data[0].EventTitle != "Next CEO?" || posPage.Data[0].GroupItemTitle != "Alice" || posPage.Pagination.NextCursor == nil || *posPage.Pagination.NextCursor != "cur-2" {
 		t.Fatalf("GetPositions = %+v, err=%v", posPage, err)
 	}
 
@@ -132,7 +138,7 @@ func TestDataV2AllCoreEndpoints(t *testing.T) {
 	}
 
 	var val PortfolioValue
-	if err := client.GetValue(ctx, "0xu", []string{"0xc1"}, &val); err != nil || val.Value != 123.45 {
+	if err := client.GetValue(ctx, "0xu", []string{testCondition}, &val); err != nil || val.Value != 123.45 {
 		t.Fatalf("GetValue = %+v, err=%v", val, err)
 	}
 
@@ -148,11 +154,11 @@ func TestDataV2AllCoreEndpoints(t *testing.T) {
 
 	yes := true
 	var holders Page[MetaHolder]
-	if err := client.GetHolders(ctx, &HoldersParams{Conditions: []string{"0xc1"}, IncludePnL: &yes}, &holders); err != nil || len(holders.Data) != 1 || holders.Data[0].Holders[0].RealizedPnL == nil || *holders.Data[0].Holders[0].RealizedPnL != 12.5 {
+	if err := client.GetHolders(ctx, &HoldersParams{Conditions: []string{testCondition}, IncludePnL: &yes}, &holders); err != nil || len(holders.Data) != 1 || holders.Data[0].Holders[0].RealizedPnL == nil || *holders.Data[0].Holders[0].RealizedPnL != 12.5 {
 		t.Fatalf("GetHolders = %+v, err=%v", holders, err)
 	}
 
-	ois, err := client.GetOpenInterest(ctx, []string{"0xc1"})
+	ois, err := client.GetOpenInterest(ctx, []string{testCondition})
 	if err != nil || len(ois) != 1 || ois[0].Value != 9999.5 {
 		t.Fatalf("GetOpenInterest = %+v, err=%v", ois, err)
 	}
@@ -182,13 +188,13 @@ func TestDataV2AllCoreEndpoints(t *testing.T) {
 	if _, err := client.GetResolutions(ctx, &ResolutionsParams{QuestionIDs: []string{"0xq1", "0xq2"}}); err == nil {
 		t.Fatal("expected error for multiple question_ids")
 	}
-	resolutions, err := client.GetResolutions(ctx, &ResolutionsParams{Conditions: []string{"0xc1"}})
+	resolutions, err := client.GetResolutions(ctx, &ResolutionsParams{Conditions: []string{testCondition}})
 	if err != nil || len(resolutions) != 1 || resolutions[0].UMA == nil || resolutions[0].UMA.State != "proposed" || resolutions[0].ExpectedSettlementTime == nil || len(resolutions[0].Payouts) != 2 || resolutions[0].Payouts[0] != 1 {
 		t.Fatalf("GetResolutions = %+v, err=%v", resolutions, err)
 	}
 
 	// Local validation: /v2/tokens single selector
-	if _, err := client.GetTokens(ctx, &TokensParams{TokenIDs: []string{"111"}, Conditions: []string{"0xc1"}}); err == nil {
+	if _, err := client.GetTokens(ctx, &TokensParams{TokenIDs: []string{"111"}, Conditions: []string{testCondition}}); err == nil {
 		t.Fatal("expected error when both token_id and condition are set on /v2/tokens")
 	}
 	tokens, err := client.GetTokens(ctx, &TokensParams{TokenIDs: []string{"111"}})
@@ -261,22 +267,22 @@ func TestDataV2AllCoreEndpoints(t *testing.T) {
 	if err := client.GetPositions(ctx, &PositionParams{}, &posPage); err == nil {
 		t.Fatal("expected error when both user and conditions are empty on GetPositions")
 	}
-	if err := client.GetPositions(ctx, &PositionParams{Conditions: []string{"0xc1", "0xc2"}}, &posPage); err == nil {
+	if err := client.GetPositions(ctx, &PositionParams{Conditions: []string{testCondition, secondCondition}}, &posPage); err == nil {
 		t.Fatal("expected error for market-anchored GetPositions with >1 condition")
 	}
-	if err := client.GetPositions(ctx, &PositionParams{User: "0xu", Conditions: []string{"0xc1"}, EventIDs: []int{1}}, &posPage); err == nil {
+	if err := client.GetPositions(ctx, &PositionParams{User: "0xu", Conditions: []string{testCondition}, EventIDs: []int{1}}, &posPage); err == nil {
 		t.Fatal("expected error combining condition and event_id on GetPositions")
 	}
 	if err := client.GetPositions(ctx, &PositionParams{User: "0xu", EventIDs: []int{-1}}, &posPage); err == nil {
 		t.Fatal("expected error for negative event_id on GetPositions")
 	}
-	if err := client.GetHolders(ctx, &HoldersParams{Conditions: []string{"0xc1", "0xc2"}, IncludePnL: &yes}, &holders); err == nil {
+	if err := client.GetHolders(ctx, &HoldersParams{Conditions: []string{testCondition, secondCondition}, IncludePnL: &yes}, &holders); err == nil {
 		t.Fatal("expected error for include_pnl=true with >1 condition on GetHolders")
 	}
-	if err := client.GetHolders(ctx, &HoldersParams{Conditions: []string{"0xc1"}, IncludePnL: &yes, Limit: 101}, &holders); err == nil {
+	if err := client.GetHolders(ctx, &HoldersParams{Conditions: []string{testCondition}, IncludePnL: &yes, Limit: 101}, &holders); err == nil {
 		t.Fatal("expected error for include_pnl=true with limit > 100 on GetHolders")
 	}
-	if err := client.GetTrades(ctx, &TradeParams{Conditions: []string{"0xc1"}, EventIDs: []int{1}}, &trades); err == nil {
+	if err := client.GetTrades(ctx, &TradeParams{Conditions: []string{testCondition}, EventIDs: []int{1}}, &trades); err == nil {
 		t.Fatal("expected error combining condition and event_id on GetTrades")
 	}
 	if err := client.GetActivity(ctx, &ActivityParams{User: "0xu", EventIDs: []int{0}}, &activity); err == nil {

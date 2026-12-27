@@ -13,7 +13,7 @@ func TestDataV2ComboPositionsAndActivity(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/v2/positions/combos":
-			if r.URL.Query().Get("user") != "0xu" || r.URL.Query().Get("condition") != "0x03abc" ||
+			if r.URL.Query().Get("user") != "0xu" || r.URL.Query().Get("condition") != comboCondition ||
 				r.URL.Query().Get("sort_by") != "CURRENT_VALUE" ||
 				r.URL.Query().Get("status") != "OPEN,RESOLVED_PARTIAL" ||
 				r.URL.Query().Get("updated_after") != "0" {
@@ -21,7 +21,7 @@ func TestDataV2ComboPositionsAndActivity(t *testing.T) {
 			}
 			_, _ = w.Write([]byte(`{"data":[{"combo_condition_id":"0x03abc","combo_position_id":"12345","proxy_wallet":"0xu","outcome_index":0,"outcome_label":"Yes","current_size":10,"entry_avg_price_usdc":0.4,"entry_cost_usdc":4.0,"entry_fees_usdc":0.05,"gross_entry_cost_usdc":4.05,"realized_payout_usdc":0,"status":"OPEN","redeemable":false,"first_entry_at":"2026-12-01T00:00:00Z","updated_at":"2026-12-01T01:00:00Z","updated_at_micros":1764550800000000,"legs_total":2,"legs_resolved":0,"legs_pending":2,"legs":[]}],"pagination":{"limit":50,"has_more":false,"next_cursor":null}}`))
 		case "/v2/activity/combos":
-			if r.URL.Query().Get("user") != "0xu" || r.URL.Query().Get("condition") != "0x03abc" {
+			if r.URL.Query().Get("user") != "0xu" || r.URL.Query().Get("condition") != comboCondition {
 				t.Fatalf("unexpected /v2/activity/combos query: %s", r.URL.RawQuery)
 			}
 			_, _ = w.Write([]byte(`{"data":[{"id":"act-1","type":"FUTURE_TYPE","proxy_wallet":"0xu","combo_condition_id":"0x03abc","combo_position_id":"12345","amount_usdc":4.0,"timestamp":1764550800,"transaction_hash":"0xtx","block_number":80000000,"legs":[]}],"pagination":{"limit":50,"has_more":false,"next_cursor":null}}`))
@@ -45,7 +45,7 @@ func TestDataV2ComboPositionsAndActivity(t *testing.T) {
 
 	if err := client.GetComboPositions(ctx, &ComboPositionParams{
 		User:         "0xu",
-		Conditions:   []string{"0x03abc"},
+		Conditions:   []string{comboCondition},
 		Statuses:     []ComboPositionStatus{ComboPositionOpen, ComboPositionResolvedPartial},
 		SortBy:       ComboPositionSortCurrentValue,
 		UpdatedAfter: &zero,
@@ -56,7 +56,7 @@ func TestDataV2ComboPositionsAndActivity(t *testing.T) {
 	var actPage Page[ComboActivity]
 	if err := client.GetComboActivity(ctx, &ComboActivityParams{
 		User:       "0xu",
-		Conditions: []string{"0x03abc"},
+		Conditions: []string{comboCondition},
 	}, &actPage); err != nil || len(actPage.Data) != 1 || actPage.Data[0].IsKnown() || actPage.Data[0].Unknown() == nil {
 		t.Fatalf("GetComboActivity = %+v, err=%v", actPage, err)
 	}

@@ -700,8 +700,9 @@ func (r *PostOrderResponse) decode(data []byte, requireReceipt bool) error {
 	return nil
 }
 
-// MarshalJSON preserves omitted optional receipt fields across a JSON round trip.
-func (r PostOrderResponse) MarshalJSON() ([]byte, error) {
+// MarshalReceiptJSON preserves omitted optional fields for standalone receipts.
+// Deliberately avoid json.Marshaler so embedding a receipt keeps sibling fields.
+func (r PostOrderResponse) MarshalReceiptJSON() ([]byte, error) {
 	type fields PostOrderResponse
 	wire := struct {
 		fields

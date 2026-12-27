@@ -110,10 +110,39 @@ func (s *Float64Slice) UnmarshalJSON(data []byte) error {
 type MarketPrices []*Float64
 
 func (s *MarketPrices) UnmarshalJSON(data []byte) error {
-	return decodeFloat64Slice(data, (*[]*Float64)(s))
+	var values []marketPrice
+	if err := decodeFloat64Slice(data, &values); err != nil {
+		return err
+	}
+	if values == nil {
+		*s = nil
+		return nil
+	}
+	prices := make(MarketPrices, len(values))
+	for i, v := range values {
+		prices[i] = v.value
+	}
+	*s = prices
+	return nil
 }
 
-func decodeFloat64Slice[T Float64 | *Float64](data []byte, out *[]T) error {
+type marketPrice struct{ value *Float64 }
+
+func (p *marketPrice) UnmarshalJSON(data []byte) error {
+	if len(data) > 0 && data[0] == '"' {
+		var raw string
+		if err := json.Unmarshal(data, &raw); err != nil {
+			return err
+		}
+		if strings.TrimSpace(raw) == "" {
+			p.value = nil
+			return nil
+		}
+	}
+	return json.Unmarshal(data, &p.value)
+}
+
+func decodeFloat64Slice[T Float64 | marketPrice](data []byte, out *[]T) error {
 	data = bytes.TrimSpace(data)
 	if len(data) == 0 || bytes.Equal(data, []byte("null")) {
 		*out = nil
@@ -134,6 +163,10 @@ func decodeFloat64Slice[T Float64 | *Float64](data []byte, out *[]T) error {
 			for part := range strings.SplitSeq(raw, ",") {
 				part = strings.TrimSpace(part)
 				if part == "" {
+					var missing T
+					if _, ok := any(missing).(marketPrice); ok {
+						values = append(values, missing)
+					}
 					continue
 				}
 				// Quoting also admits decimal strings such as .5 and +1.

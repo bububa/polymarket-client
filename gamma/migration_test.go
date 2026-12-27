@@ -265,3 +265,37 @@ func TestOutcomeAssetsMissingPrice(t *testing.T) {
 		}
 	}
 }
+
+func TestCryptoConfigAndMissingPrices(t *testing.T) {
+	var market Market
+	err := json.Unmarshal([]byte(`{"cryptoMarketConfigId":"btc-5m-twap-60","cryptoMarketConfig":{"id":"btc-5m-twap-60","asset":"btc","duration":"5m","twapEnabled":true,"twapLookbackSeconds":60},"marketMetadata":{"opticOddsPlayerId":"player","gammaTeamId":42}}`), &market)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := market.CryptoMarketConfig
+	if cfg == nil || market.CryptoMarketConfigID == nil || market.CryptoMarketConfigID.Value != "btc-5m-twap-60" || cfg.ID != market.CryptoMarketConfigID.Value || cfg.Asset != "btc" || cfg.Duration != "5m" || !cfg.TWAPEnabled || cfg.TWAPLookbackSeconds == nil || *cfg.TWAPLookbackSeconds != 60 {
+		t.Fatalf("config %+v", cfg)
+	}
+	wire, err := json.Marshal(market.CryptoMarketConfigID)
+	if err != nil || string(wire) != `"btc-5m-twap-60"` {
+		t.Fatal(string(wire), err)
+	}
+	var ref Market
+	if err := json.Unmarshal([]byte(`{"cryptoMarketConfigId":"btc-5m"}`), &ref); err != nil || ref.CryptoMarketConfigID == nil || ref.CryptoMarketConfigID.Value != "btc-5m" || ref.CryptoMarketConfig != nil {
+		t.Fatal("invalid standalone ID", err)
+	}
+	md := market.MarketMetadata
+	if md == nil || md.OpticOddsPlayerID == nil || *md.OpticOddsPlayerID != "player" || md.GammaTeamID == nil || *md.GammaTeamID != 42 {
+		t.Fatalf("metadata %+v", md)
+	}
+	for _, raw := range []string{`[" ","0",null]`, `"[\"\",0,null]"`, `",0,null"`} {
+		var m Market
+		if err := json.Unmarshal([]byte(`{"outcomePrices":`+raw+`}`), &m); err != nil {
+			t.Fatal(err)
+		}
+		p := m.OutcomePrices
+		if len(p) != 3 || p[0] != nil || p[1] == nil || *p[1] != 0 || p[2] != nil {
+			t.Fatalf("%s: %+v", raw, p)
+		}
+	}
+}

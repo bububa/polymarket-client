@@ -37,7 +37,7 @@ func TestSessionSignerRelayerEndpoints(t *testing.T) {
 			if r.Method != http.MethodPost || r.Header.Get("Idempotency-Key") != "idem-2" {
 				t.Fatalf("unexpected revoke request: %s idem=%q", r.Method, r.Header.Get("Idempotency-Key"))
 			}
-			_, _ = w.Write([]byte(`{"fenced":true,"operationId":"op-2","status":"SUBMITTED","transactionId":"tid-2"}`))
+			_, _ = w.Write([]byte(`{"fenced":true,"operationId":"op-2","status":"FENCED","transactionId":"tid-2"}`))
 		case "/v1/account/transactions/tid-1":
 			_, _ = w.Write([]byte(`{"transaction_id":"tid-1","transaction_hash":"0xtx","state":"STATE_CONFIRMED","error_msg":null}`))
 		default:

@@ -75,6 +75,8 @@ type MarketInstrument struct {
 
 // MarketMetadata describes a sports line and its external odds identifiers.
 type MarketMetadata struct {
+	OpticOddsPlayerID      *string          `json:"opticOddsPlayerId,omitempty"`
+	GammaTeamID            *pmtypes.Int     `json:"gammaTeamId,omitempty"`
 	LineFamily             string           `json:"line_family,omitempty"`
 	LineKind               string           `json:"line_kind,omitempty"`
 	LineAnchor             *pmtypes.Float64 `json:"line_anchor,omitempty"`
@@ -87,8 +89,35 @@ type MarketMetadata struct {
 	OpticOddsTeamID        string           `json:"opticOddsTeamId,omitempty"`
 }
 
+// CryptoMarketConfigID holds the opaque Gamma identifier. Gamma encodes
+// the reference as a single string, independently of the configuration object.
+type CryptoMarketConfigID struct {
+	Value string
+}
+
+func (id *CryptoMarketConfigID) UnmarshalText(text []byte) error {
+	id.Value = string(text)
+	return nil
+}
+
+func (id CryptoMarketConfigID) MarshalText() ([]byte, error) {
+	return []byte(id.Value), nil
+}
+
+// CryptoMarketConfig describes the reference asset and settlement window.
+type CryptoMarketConfig struct {
+	ID                  string       `json:"id"`
+	Asset               string       `json:"asset"`
+	Duration            string       `json:"duration"`
+	TWAPEnabled         bool         `json:"twapEnabled"`
+	TWAPLookbackSeconds *pmtypes.Int `json:"twapLookbackSeconds,omitempty"`
+}
+
 // Market describes a Gamma market.
 type Market struct {
+	CryptoMarketConfigID *CryptoMarketConfigID `json:"cryptoMarketConfigId,omitempty"`
+	CryptoMarketConfig   *CryptoMarketConfig   `json:"cryptoMarketConfig,omitempty"`
+
 	MarketMetadata               *MarketMetadata      `json:"marketMetadata,omitempty"`
 	ID                           pmtypes.Int          `json:"id"`
 	Question                     string               `json:"question"`

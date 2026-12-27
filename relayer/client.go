@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"strconv"
 	"strings"
 	"time"
 
@@ -33,10 +32,11 @@ const DefaultHost = "https://relayer-v2.polymarket.com"
 
 // Client is a Polymarket Relayer API client.
 type Client struct {
-	host    string
-	http    *polyhttp.Client
-	creds   *Credentials
-	builder *BuilderCredentials
+	host        string
+	http        *polyhttp.Client
+	sessionHTTP *polyhttp.Client
+	creds       *Credentials
+	builder     *BuilderCredentials
 }
 
 // Config configures a Relayer API client.
@@ -77,6 +77,12 @@ func New(config Config) *Client {
 		HTTPClient:   httpClient,
 		UserAgent:    userAgent,
 		WriteHeaders: c.writeHeaders,
+	}
+	c.sessionHTTP = c.http
+	if config.HTTPClient == nil {
+		sessionHTTP := *c.http
+		sessionHTTP.HTTPClient = polyhttp.NewLongRequestClient(5 * time.Minute)
+		c.sessionHTTP = &sessionHTTP
 	}
 	return c
 }
@@ -136,20 +142,35 @@ func (c *Client) GetTransaction(ctx context.Context, out *Transaction) error {
 		return err
 	}
 	payload := bytes.TrimSpace(raw)
+	var rows []Transaction
 	if bytes.HasPrefix(payload, []byte("[")) {
-		var rows []Transaction
 		if err := json.Unmarshal(payload, &rows); err != nil {
 			return fmt.Errorf("relayer: decode transaction list: %w", err)
 		}
 		if len(rows) == 0 {
 			return fmt.Errorf("%w: %q", ErrTransactionNotFound, txID)
 		}
-		*out = rows[0]
-		return nil
+	} else {
+		var tx Transaction
+		if err := json.Unmarshal(payload, &tx); err != nil {
+			return fmt.Errorf("relayer: decode transaction: %w", err)
+		}
+		rows = []Transaction{tx}
 	}
-	if err := polyhttp.Seeded(out, Transaction{TransactionID: txID})(payload); err != nil {
-		return fmt.Errorf("relayer: decode transaction: %w", err)
+	var match *Transaction
+	for i := range rows {
+		if rows[i].TransactionID != txID {
+			continue
+		}
+		if match != nil {
+			return fmt.Errorf("relayer: duplicate transaction %q", txID)
+		}
+		match = &rows[i]
 	}
+	if match == nil {
+		return fmt.Errorf("relayer: response does not identify transaction %q", txID)
+	}
+	*out = *match
 	return nil
 }
 
@@ -327,14 +348,9 @@ func (c *Client) writeHeaders(_ context.Context, dst http.Header, method, path s
 	}
 	if c.builder != nil && path != "/relayer/api/keys" {
 		ts := time.Now().Unix()
-		sig, err := polyauth.HMACSignature(c.builder.Secret, ts, method, path, body)
-		if err != nil {
+		if err := polyauth.WriteBuilderHeaders(dst, c.builder.APIKey, c.builder.Secret, c.builder.Passphrase, ts, method, path, body); err != nil {
 			return fmt.Errorf("relayer: sign builder headers: %w", err)
 		}
-		dst.Set("POLY_BUILDER_API_KEY", c.builder.APIKey)
-		dst.Set("POLY_BUILDER_TIMESTAMP", strconv.FormatInt(ts, 10))
-		dst.Set("POLY_BUILDER_PASSPHRASE", c.builder.Passphrase)
-		dst.Set("POLY_BUILDER_SIGNATURE", sig)
 	}
 	return nil
 }

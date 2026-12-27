@@ -622,6 +622,8 @@ err = b.CreateAndPostMarketOrderForToken(ctx, &clob.MarketOrderArgsV2{
 }, clob.FOK, nil, &resp)
 ```
 
+`MaxSpend` on market BUYs estimates a fee-inclusive budget. Token-based builders can derive an omitted `Price` from order-book depth. Supply an explicit price to set a maximum BUY price or a minimum SELL price. See [market order pricing and fee inputs](docs-site/api/clob.md#market-orders).
+
 **Token-based builders** (auto-fetch market options, build + sign only):
 
 ```go

@@ -6,7 +6,10 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestRelayerDocumentedEndpoints(t *testing.T) {
@@ -121,5 +124,86 @@ func TestSubmitTransactionRequiresTrackingReceipt(t *testing.T) {
 		if err := c.SubmitTransaction(t.Context(), &SubmitTransactionRequest{}, &out); !errors.Is(err, ErrSubmissionUnknown) || out.TransactionID != "old" {
 			t.Fatalf("%s: %+v %v", raw, out, err)
 		}
+	}
+}
+
+func TestTransactionLookupRequiresUniqueMatch(t *testing.T) {
+	for _, body := range []string{`{"transactionID":"B"}`, `{"state":"STATE_MINED"}`, `[{"transactionID":"B","state":"STATE_CONFIRMED"}]`, `[{"transactionID":"A"},{"transactionID":"A"}]`} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, body) }))
+		c := New(Config{Host: srv.URL})
+		out := Transaction{TransactionID: "old"}
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		err := c.WaitTransaction(ctx, "A", time.Millisecond, &out)
+		cancel()
+		srv.Close()
+		if err == nil || errors.Is(err, context.DeadlineExceeded) || out.TransactionID != "old" {
+			t.Fatalf("%s %+v %v", body, out, err)
+		}
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/transaction" {
+			fmt.Fprint(w, `[{"transactionID":"B"},{"transactionID":"A","state":"STATE_MINED"}]`)
+			return
+		}
+		fmt.Fprint(w, `{"transaction_id":"B","state":"STATE_CONFIRMED"}`)
+	}))
+	defer srv.Close()
+	c := New(Config{Host: srv.URL})
+	tx := Transaction{TransactionID: "A"}
+	if err := c.GetTransaction(t.Context(), &tx); err != nil || tx.State != StateMined {
+		t.Fatal(err, tx)
+	}
+	if err := c.GetAccountTransaction(t.Context(), "A", &AccountTransactionStatus{}); err == nil {
+		t.Fatal("accepted different account transaction")
+	}
+}
+
+func TestSessionReceiptsAndTimeout(t *testing.T) {
+	c := New(Config{})
+	h := c.sessionHTTP.HTTPClient
+	if h.Timeout != 5*time.Minute || h.Transport.(*http.Transport).ResponseHeaderTimeout != h.Timeout || c.http.HTTPClient.Timeout != 15*time.Second {
+		t.Fatal("session timeout")
+	}
+	custom := &http.Client{Timeout: time.Second}
+	if New(Config{HTTPClient: custom}).sessionHTTP.HTTPClient != custom {
+		t.Fatal("replaced caller transport")
+	}
+	for _, body := range []string{"", "{", `{"transactionId":"t"}`, `{"status":"FAILED"}`, `{"transactionId":"t","status":"bogus"}`} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if body == "" {
+				w.WriteHeader(204)
+				return
+			}
+			fmt.Fprint(w, body)
+		}))
+		c := New(Config{Host: srv.URL})
+		out := SessionSignerOperationResponse{TransactionID: "old"}
+		authErr := c.AuthorizeSessionSigner(t.Context(), "auth", &AuthorizeSessionSignerRequest{}, &out)
+		revokeErr := c.RevokeSessionSigner(t.Context(), "rev", &RevokeSessionSignerRequest{}, &out)
+		srv.Close()
+		if !errors.Is(authErr, ErrSubmissionUnknown) || !errors.Is(revokeErr, ErrSubmissionUnknown) || out.TransactionID != "old" {
+			t.Fatalf("%q %v %v %+v", body, authErr, revokeErr, out)
+		}
+	}
+}
+
+func TestWaitAccountConfirmation(t *testing.T) {
+	var reads atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if reads.Add(1) == 1 {
+			fmt.Fprint(w, `{"transaction_id":"id","state":"STATE_MINED"}`)
+			return
+		}
+		fmt.Fprint(w, `{"transaction_id":"id","state":"STATE_CONFIRMED"}`)
+	}))
+	defer srv.Close()
+	c := New(Config{Host: srv.URL})
+	out := AccountTransactionStatus{TransactionID: "id", TransactionHash: "0x" + strings.Repeat("aa", 32)}
+	if err := c.WaitAccountTransaction(t.Context(), time.Millisecond, &out); err != nil || out.State != StateConfirmed || reads.Load() != 2 {
+		t.Fatal(err, out)
+	}
+	out = AccountTransactionStatus{TransactionID: "id"}
+	if err := c.WaitAccountTransaction(t.Context(), time.Millisecond, &out); err == nil || out.State != "" {
+		t.Fatal("accepted confirmation without hash")
 	}
 }

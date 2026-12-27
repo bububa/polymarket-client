@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -45,7 +47,7 @@ func TestSessionKeyAuthorizeRevokeAndList(t *testing.T) {
 			if req.Nonce != "13" || req.Signature == "" {
 				t.Fatalf("unexpected revoke req: %+v", req)
 			}
-			_, _ = w.Write([]byte(`{"fenced":true,"operationId":"op-r","status":"SUBMITTED","transactionId":"tx-r"}`))
+			_, _ = w.Write([]byte(`{"fenced":true,"operationId":"op-r","status":"FENCED","transactionId":"tx-r"}`))
 		default:
 			t.Fatalf("unexpected relayer path: %s", r.URL.Path)
 		}
@@ -116,8 +118,12 @@ func TestSessionKeyAuthorizeRevokeAndList(t *testing.T) {
 
 func TestSessionKeyWindowAndSigningDeadline(t *testing.T) {
 	c := NewClient("", WithSigner(testKey()))
+	wallet, err := c.DeriveBeaconDepositWalletAddress()
+	if err != nil {
+		t.Fatal(err)
+	}
 	args := AuthorizeSessionSignerArgs{
-		DepositWallet: "0x1111111111111111111111111111111111111111",
+		DepositWallet: wallet.Hex(),
 		SessionSigner: "0x2222222222222222222222222222222222222222",
 		ValidUntil:    strconv.FormatInt(time.Now().Add(181*24*time.Hour).Unix(), 10),
 		Deadline:      strconv.FormatInt(time.Now().Add(time.Minute).Unix(), 10),
@@ -143,6 +149,11 @@ func TestSessionSignerListChecksOwnerWallet(t *testing.T) {
 		valid bool
 	}{
 		{fmt.Sprintf(`{"wallet":%q,"signers":[]}`, wallet.Hex()), true},
+		{fmt.Sprintf(`{"wallet":%q,"signers":[{"address":"bad","scopes":["ALL"],"valid_until":1}]}`, wallet.Hex()), false},
+		{fmt.Sprintf(`{"wallet":%q,"signers":[{"address":%q,"scopes":[],"valid_until":1}]}`, wallet.Hex(), wallet.Hex()), false},
+		{fmt.Sprintf(`{"wallet":%q,"signers":[{"address":%q,"scopes":[" "],"valid_until":1}]}`, wallet.Hex(), wallet.Hex()), false},
+		{fmt.Sprintf(`{"wallet":%q,"signers":[{"address":%q,"scopes":["ALL"],"valid_until":-1}]}`, wallet.Hex(), wallet.Hex()), false},
+		{fmt.Sprintf(`{"wallet":%q,"signers":[{"address":%q,"scopes":["ALL"]}]}`, wallet.Hex(), wallet.Hex()), false},
 		{fmt.Sprintf(`{"wallet":%q}`, wallet.Hex()), false},
 		{`{"wallet":"0x1111111111111111111111111111111111111111","signers":[]}`, false},
 		{`{"signers":[]}`, false},
@@ -159,5 +170,84 @@ func TestSessionSignerListChecksOwnerWallet(t *testing.T) {
 		} else if err == nil || out.Wallet != "prior" {
 			t.Fatalf("invalid response %s: %+v %v", tc.body, out, err)
 		}
+	}
+}
+
+func TestSessionScopeAndOwnerBeforeSigning(t *testing.T) {
+	c := NewClient("", WithSigner(testKey()))
+	wallet, err := c.DeriveBeaconDepositWalletAddress()
+	if err != nil {
+		t.Fatal(err)
+	}
+	args := AuthorizeSessionSignerArgs{DepositWallet: wallet.Hex(), SessionSigner: "0x2222222222222222222222222222222222222222", Nonce: "1", Deadline: strconv.FormatInt(time.Now().Add(time.Minute).Unix(), 10)}
+	var req relayer.AuthorizeSessionSignerRequest
+	if err := c.BuildAuthorizeSessionSignerRequest(t.Context(), &args, &req); err != nil || len(req.Scopes) != 1 || req.Scopes[0] != "ALL" {
+		t.Fatalf("default scopes %v %v", req.Scopes, err)
+	}
+	req = relayer.AuthorizeSessionSignerRequest{}
+	args.Scopes = []SessionKeyScope{}
+	if err := c.BuildAuthorizeSessionSignerRequest(t.Context(), &args, &req); err == nil || req.Signature != "" {
+		t.Fatal("signed empty scopes")
+	}
+	args.Scopes = nil
+	args.DepositWallet = "0x1111111111111111111111111111111111111111"
+	if err := c.BuildAuthorizeSessionSignerRequest(t.Context(), &args, &req); err == nil || req.Signature != "" {
+		t.Fatal("authorized unrelated wallet")
+	}
+	revoke := RevokeSessionSignerArgs{DepositWallet: args.DepositWallet, SessionSigner: args.SessionSigner, Nonce: "2", Deadline: args.Deadline}
+	if err := c.BuildRevokeSessionSignerRequest(t.Context(), &revoke, &relayer.RevokeSessionSignerRequest{}); err == nil {
+		t.Fatal("revoked unrelated wallet")
+	}
+	for _, status := range []string{"FAILED", "SUPERSEDED", "REPAIR_REQUIRED"} {
+		var out relayer.SessionSignerOperationResponse
+		if err := sessionOperationResult(relayer.SessionSignerOperationResponse{TransactionID: "tx", Status: status}, &out); err == nil || out.Status != status {
+			t.Fatal(status, err)
+		}
+	}
+}
+
+func TestWaitForSessionReadiness(t *testing.T) {
+	wallet, err := DeriveBeaconDepositWalletAddress(testKey().Address(), PolygonChainID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	address := "0x2222222222222222222222222222222222222222"
+	expiry := fmt.Sprint(time.Now().Add(time.Hour).Unix())
+	deadline := fmt.Sprint(time.Now().Add(time.Minute).Unix())
+	hash := "0x" + strings.Repeat("ab", 32)
+	var revoked atomic.Bool
+	var reads atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/session-signers/authorizations":
+			fmt.Fprint(w, `{"status":"SUBMITTED","transactionId":"a"}`)
+		case "/v1/account/transactions/a":
+			fmt.Fprintf(w, `{"transaction_id":"a","state":"STATE_CONFIRMED","transaction_hash":%q}`, hash)
+		case "/v1/session-signers/revocations":
+			revoked.Store(true)
+			fmt.Fprint(w, `{"status":"FENCED","transactionId":"r"}`)
+		case "/v1/user/session-signers":
+			reads.Add(1)
+			if revoked.Load() {
+				fmt.Fprintf(w, `{"wallet":%q,"signers":[]}`, wallet.Hex())
+				return
+			}
+			fmt.Fprintf(w, `{"wallet":%q,"signers":[{"address":%q,"valid_until":%s,"scopes":["CLOB","COMBOSRFQ"]}]}`, wallet.Hex(), address, expiry)
+		default:
+			t.Error(r.URL)
+		}
+	}))
+	defer srv.Close()
+	c := NewClient(srv.URL, WithSigner(testKey()), WithCredentials(Credentials{Key: "k", Secret: "c2VjcmV0", Passphrase: "p"}), WithRelayerClient(relayer.New(relayer.Config{Host: srv.URL})))
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	var out relayer.SessionSignerOperationResponse
+	auth := AuthorizeSessionSignerArgs{DepositWallet: wallet.Hex(), SessionSigner: address, Deadline: deadline, ValidUntil: expiry, Nonce: "1", Scopes: []SessionKeyScope{SessionKeyScopeCombosRFQ, SessionKeyScopeCLOB}, WaitForReady: true}
+	if err := c.AuthorizeSessionSigner(ctx, "a", &auth, &out); err != nil || out.TransactionHash != hash || reads.Load() != 1 {
+		t.Fatal(err, out)
+	}
+	revoke := RevokeSessionSignerArgs{DepositWallet: wallet.Hex(), SessionSigner: address, Deadline: deadline, Nonce: "2", WaitForReady: true}
+	if err := c.RevokeSessionSigner(ctx, "r", &revoke, &out); err != nil || out.Status != "FENCED" || reads.Load() != 2 {
+		t.Fatal(err, out)
 	}
 }

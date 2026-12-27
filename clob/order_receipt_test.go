@@ -157,7 +157,7 @@ func TestReceiptAmountPresence(t *testing.T) {
 		if r.HasMakingAmount != tc.making || r.HasTakingAmount != tc.taking || r.HasErrorMsg != strings.Contains(tc.raw, `"errorMsg"`) {
 			t.Fatalf("presence %s: %+v", tc.raw, r)
 		}
-		encoded, err := json.Marshal(r)
+		encoded, err := r.MarshalReceiptJSON()
 		if err != nil || strings.Contains(string(encoded), `"errorMsg"`) != r.HasErrorMsg ||
 			strings.Contains(string(encoded), `"makingAmount"`) != tc.making || strings.Contains(string(encoded), `"takingAmount"`) != tc.taking {
 			t.Fatalf("round trip: %s %v", encoded, err)
@@ -176,5 +176,19 @@ func TestBatchCountMismatchPreservesServerOrder(t *testing.T) {
 	rows, err := c.PostOrders(t.Context(), []PostOrderRequest{req, req})
 	if !errors.Is(err, ErrOrderResultUnknown) || len(rows) != 1 || rows[0].OrderID != "returned" {
 		t.Fatalf("short response: %+v %v", rows, err)
+	}
+}
+
+func TestEmbeddedOrderReceiptKeepsSiblingFields(t *testing.T) {
+	type log struct {
+		PostOrderResponse
+		OrderKey string `json:"orderKey"`
+	}
+	entry := log{PostOrderResponse: PostOrderResponse{OrderID: "123"}, OrderKey: "abc"}
+	for _, item := range []any{entry, &entry} {
+		b, err := json.Marshal(item)
+		if err != nil || !strings.Contains(string(b), `"orderKey":"abc"`) || !strings.Contains(string(b), `"orderID":"123"`) {
+			t.Fatalf("%s %v", b, err)
+		}
 	}
 }

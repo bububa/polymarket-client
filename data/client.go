@@ -79,20 +79,21 @@ func (c *Client) GetPositions(ctx context.Context, params *PositionParams, out *
 		return ErrNilOutput
 	}
 	user := strings.TrimSpace(params.User)
-	conditions := cleanStringSlice(params.Conditions)
+	conditions, err := normalizeConditions(params.Conditions)
+	if err != nil {
+		return err
+	}
 	if user == "" && len(conditions) == 0 {
 		return errors.New("data: positions requires user or condition")
 	}
 	if user == "" && len(conditions) != 1 {
 		return errors.New("data: market-anchored positions (empty user) requires exactly 1 condition")
 	}
-	if err := validateConditionsLimit(conditions, MaxConditionsPerQuery); err != nil {
+	eventIDs, err := normalizeEventIDs(params.EventIDs)
+	if err != nil {
 		return err
 	}
-	if err := validatePositiveIntList("event_id", params.EventIDs, MaxConditionsPerQuery); err != nil {
-		return err
-	}
-	if len(params.EventIDs) > 0 {
+	if len(eventIDs) > 0 {
 		if user == "" {
 			return errors.New("data: positions event_id filter requires user")
 		}
@@ -113,7 +114,7 @@ func (c *Client) GetPositions(ctx context.Context, params *PositionParams, out *
 		(params.Status == PositionStatusRedeemableLost || (params.Status == PositionStatusClosed && user != "")) {
 		return fmt.Errorf("data: sort_by=AVG_PRICE is not supported for status=%s", params.Status)
 	}
-	return c.http.GetJSON(ctx, "/v2/positions", params.valuesWith(user, conditions), polyhttp.AuthNone, polyhttp.Fresh(out))
+	return c.http.GetJSON(ctx, "/v2/positions", params.valuesWith(user, conditions, eventIDs), polyhttp.AuthNone, polyhttp.Fresh(out))
 }
 
 // GetPositionsSnapshot writes a wallet's end-of-day positions snapshot into out
@@ -159,8 +160,8 @@ func (c *Client) GetValue(ctx context.Context, user string, conditions []string,
 	if out == nil {
 		return ErrNilOutput
 	}
-	conditions = cleanStringSlice(conditions)
-	if err := validateConditionsLimit(conditions, MaxConditionsPerQuery); err != nil {
+	conditions, err := normalizeConditions(conditions)
+	if err != nil {
 		return err
 	}
 	q := url.Values{"user": []string{user}}
@@ -180,14 +181,15 @@ func (c *Client) GetTrades(ctx context.Context, params *TradeParams, out *Page[T
 	}
 	var q url.Values
 	if params != nil {
-		conditions := cleanStringSlice(params.Conditions)
-		if err := validateConditionsLimit(conditions, MaxConditionsPerQuery); err != nil {
+		conditions, err := normalizeConditions(params.Conditions)
+		if err != nil {
 			return err
 		}
-		if err := validatePositiveIntList("event_id", params.EventIDs, MaxConditionsPerQuery); err != nil {
+		eventIDs, err := normalizeEventIDs(params.EventIDs)
+		if err != nil {
 			return err
 		}
-		if len(conditions) > 0 && len(params.EventIDs) > 0 {
+		if len(conditions) > 0 && len(eventIDs) > 0 {
 			return errors.New("data: trades cannot combine condition and event_id filters")
 		}
 		if err := params.validateFilters(); err != nil {
@@ -196,7 +198,7 @@ func (c *Client) GetTrades(ctx context.Context, params *TradeParams, out *Page[T
 		if err := validatePageLimit("trades", params.Limit, 1000); err != nil {
 			return err
 		}
-		q = params.valuesWith(conditions)
+		q = params.valuesWith(conditions, eventIDs)
 	}
 	return c.http.GetJSON(ctx, "/v2/trades", q, polyhttp.AuthNone, polyhttp.Fresh(out))
 }
@@ -213,14 +215,15 @@ func (c *Client) GetActivity(ctx context.Context, params *ActivityParams, out *P
 	if user == "" {
 		return errors.New("data: user is required")
 	}
-	conditions := cleanStringSlice(params.Conditions)
-	if err := validateConditionsLimit(conditions, MaxConditionsPerQuery); err != nil {
+	conditions, err := normalizeConditions(params.Conditions)
+	if err != nil {
 		return err
 	}
-	if err := validatePositiveIntList("event_id", params.EventIDs, MaxConditionsPerQuery); err != nil {
+	eventIDs, err := normalizeEventIDs(params.EventIDs)
+	if err != nil {
 		return err
 	}
-	if len(conditions) > 0 && len(params.EventIDs) > 0 {
+	if len(conditions) > 0 && len(eventIDs) > 0 {
 		return errors.New("data: activity cannot combine condition and event_id filters")
 	}
 	if err := params.validateFilters(); err != nil {
@@ -229,7 +232,7 @@ func (c *Client) GetActivity(ctx context.Context, params *ActivityParams, out *P
 	if err := validatePageLimit("activity", params.Limit, 1000); err != nil {
 		return err
 	}
-	return c.http.GetJSON(ctx, "/v2/activity", params.valuesWith(user, conditions), polyhttp.AuthNone, polyhttp.Fresh(out))
+	return c.http.GetJSON(ctx, "/v2/activity", params.valuesWith(user, conditions, eventIDs), polyhttp.AuthNone, polyhttp.Fresh(out))
 }
 
 // GetHolders writes top holders grouped by outcome token into out via GET /v2/holders.
@@ -240,12 +243,12 @@ func (c *Client) GetHolders(ctx context.Context, params *HoldersParams, out *Pag
 	if out == nil {
 		return ErrNilOutput
 	}
-	conditions := cleanStringSlice(params.Conditions)
+	conditions, err := normalizeConditions(params.Conditions)
+	if err != nil {
+		return err
+	}
 	if len(conditions) == 0 {
 		return errors.New("data: at least one condition is required")
-	}
-	if err := validateConditionsLimit(conditions, MaxConditionsPerQuery); err != nil {
-		return err
 	}
 	if params.IncludePnL != nil && *params.IncludePnL {
 		if len(conditions) != 1 {
@@ -262,8 +265,8 @@ func (c *Client) GetHolders(ctx context.Context, params *HoldersParams, out *Pag
 
 // GetOpenInterest returns priced gross open interest per market via GET /v2/oi.
 func (c *Client) GetOpenInterest(ctx context.Context, conditions []string) ([]OpenInterest, error) {
-	conditions = cleanStringSlice(conditions)
-	if err := validateConditionsLimit(conditions, MaxConditionsPerQuery); err != nil {
+	conditions, err := normalizeConditions(conditions)
+	if err != nil {
 		return nil, err
 	}
 	q := url.Values{}
@@ -288,13 +291,9 @@ func (c *Client) GetLiveVolumes(ctx context.Context, eventIDs []int, out *LiveVo
 	if len(eventIDs) == 0 {
 		return errors.New("data: at least one event_id is required")
 	}
-	if len(eventIDs) > MaxConditionsPerQuery {
-		return fmt.Errorf("data: at most %d event_ids are allowed, got %d", MaxConditionsPerQuery, len(eventIDs))
-	}
-	for _, id := range eventIDs {
-		if id <= 0 {
-			return errors.New("data: event_id must be positive")
-		}
+	eventIDs, err := normalizeEventIDs(eventIDs)
+	if err != nil {
+		return err
 	}
 	if out == nil {
 		return ErrNilOutput
@@ -333,7 +332,10 @@ func (c *Client) GetResolutions(ctx context.Context, params *ResolutionsParams) 
 	}
 	questionID := strings.TrimSpace(params.QuestionID)
 	questionIDs := cleanStringSlice(params.QuestionIDs)
-	conditions := cleanStringSlice(params.Conditions)
+	conditions, err := normalizeConditions(params.Conditions)
+	if err != nil {
+		return nil, err
+	}
 	qids := len(questionIDs)
 	if questionID != "" {
 		qids++
@@ -344,6 +346,10 @@ func (c *Client) GetResolutions(ctx context.Context, params *ResolutionsParams) 
 	if questionID != "" && !validHexID(questionID, 64) || len(questionIDs) == 1 && !validHexID(questionIDs[0], 64) {
 		return nil, errors.New("data: question_id must be a 0x-prefixed 32-byte hex value")
 	}
+	eventIDs, err := normalizeEventIDs(params.EventIDs)
+	if err != nil {
+		return nil, err
+	}
 	selectors := 0
 	if qids > 0 {
 		selectors++
@@ -351,20 +357,14 @@ func (c *Client) GetResolutions(ctx context.Context, params *ResolutionsParams) 
 	if len(conditions) > 0 {
 		selectors++
 	}
-	if len(params.EventIDs) > 0 {
+	if len(eventIDs) > 0 {
 		selectors++
 	}
 	if selectors != 1 {
 		return nil, errors.New("data: resolutions requires exactly one selector family (question_id, condition, or event_id)")
 	}
-	if err := validateConditionsLimit(conditions, MaxConditionsPerQuery); err != nil {
-		return nil, err
-	}
-	if err := validatePositiveIntList("event_id", params.EventIDs, MaxConditionsPerQuery); err != nil {
-		return nil, err
-	}
 	var env Envelope[[]Resolution]
-	if err := c.http.GetJSON(ctx, "/v2/resolutions", params.valuesWith(questionID, questionIDs, conditions), polyhttp.AuthNone, &env); err != nil {
+	if err := c.http.GetJSON(ctx, "/v2/resolutions", params.valuesWith(questionID, questionIDs, conditions, eventIDs), polyhttp.AuthNone, &env); err != nil {
 		return nil, err
 	}
 	return env.Data, nil
@@ -651,18 +651,6 @@ func validatePageLimit(endpoint string, limit, max int) error {
 func validateConditionsLimit(conditions []string, max int) error {
 	if len(conditions) > max {
 		return fmt.Errorf("data: at most %d conditions are allowed, got %d", max, len(conditions))
-	}
-	return nil
-}
-
-func validatePositiveIntList(name string, vals []int, max int) error {
-	if len(vals) > max {
-		return fmt.Errorf("data: at most %d %ss are allowed, got %d", max, name, len(vals))
-	}
-	for _, v := range vals {
-		if v <= 0 {
-			return fmt.Errorf("data: %s must be positive, got %d", name, v)
-		}
 	}
 	return nil
 }

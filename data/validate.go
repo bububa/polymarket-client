@@ -34,10 +34,10 @@ func normalizeLookupIDs(ids []string, tokens bool) ([]string, error) {
 				return nil, errors.New("data: token_id exceeds 78 digits")
 			}
 		} else {
+			id = strings.ToLower(id)
 			if !validHexID(id, 62) && !validHexID(id, 64) {
 				return nil, errors.New("data: condition must be a 0x-prefixed 31- or 32-byte hex value")
 			}
-			id = strings.ToLower(id)
 		}
 		if !seen[id] {
 			result = append(result, id)
@@ -106,6 +106,12 @@ func validateSide(side string) error {
 }
 
 func (p *TradeParams) validateFilters() error {
+	if p.User != "" && strings.TrimSpace(p.User) == "" {
+		return errors.New("data: trades user filter is blank")
+	}
+	if strings.TrimSpace(p.User) == "" && (p.Start != 0 || p.End != 0) {
+		return errors.New("data: trades start/end require user")
+	}
 	if err := validateSide(p.Side); err != nil {
 		return err
 	}
@@ -134,4 +140,45 @@ func (p *ActivityParams) validateFilters() error {
 		return err
 	}
 	return validateRange(p.Start, p.End)
+}
+
+// A missing filter is optional. An explicitly empty filter must never become
+// an unfiltered feed. Count distinct IDs before applying endpoint limits.
+func normalizeConditions(values []string) ([]string, error) {
+	if values == nil {
+		return nil, nil
+	}
+	ids := cleanStringSlice(values)
+	if len(ids) == 0 {
+		return nil, errors.New("data: condition filter is empty")
+	}
+	ids, err := normalizeLookupIDs(ids, false)
+	if err != nil {
+		return nil, err
+	}
+	return ids, validateConditionsLimit(ids, MaxConditionsPerQuery)
+}
+
+func normalizeEventIDs(values []int) ([]int, error) {
+	if values == nil {
+		return nil, nil
+	}
+	if len(values) == 0 {
+		return nil, errors.New("data: event_id filter is empty")
+	}
+	seen := make(map[int]bool)
+	ids := make([]int, 0)
+	for _, id := range values {
+		if id <= 0 {
+			return nil, fmt.Errorf("data: event_id must be positive, got %d", id)
+		}
+		if !seen[id] {
+			seen[id] = true
+			ids = append(ids, id)
+			if len(ids) > MaxConditionsPerQuery {
+				return nil, fmt.Errorf("data: at most %d distinct event_ids are allowed", MaxConditionsPerQuery)
+			}
+		}
+	}
+	return ids, nil
 }

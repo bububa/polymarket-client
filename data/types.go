@@ -9,7 +9,7 @@ import (
 )
 
 const (
-	// MaxConditionsPerQuery is the maximum number of comma-separated condition IDs accepted by Data API v2.
+	// MaxConditionsPerQuery is the maximum number of distinct condition IDs accepted by Data API v2.
 	MaxConditionsPerQuery = 20
 	// MaxTokenLookupIDs is the maximum number of token IDs accepted by GET /v2/tokens.
 	MaxTokenLookupIDs = 50
@@ -234,7 +234,7 @@ type PositionParams struct {
 	SortDirection   SortDirection
 }
 
-func (p *PositionParams) valuesWith(user string, conditions []string) url.Values {
+func (p *PositionParams) valuesWith(user string, conditions []string, eventIDs []int) url.Values {
 	if p == nil {
 		return nil
 	}
@@ -244,7 +244,7 @@ func (p *PositionParams) valuesWith(user string, conditions []string) url.Values
 	setInt(q, "limit", p.Limit)
 	setString(q, "cursor", p.Cursor)
 	setString(q, "status", string(p.Status))
-	setIntList(q, "event_id", p.EventIDs)
+	setIntList(q, "event_id", eventIDs)
 	setString(q, "title", strings.TrimSpace(p.Title))
 	setString(q, "filter_type", p.FilterType)
 	setFloat(q, "filter_amount", p.FilterAmount)
@@ -360,7 +360,8 @@ func (t *Trade) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// TradeParams filters GET /v2/trades requests.
+// TradeParams filters GET /v2/trades requests. Start and End require User.
+// Leave Conditions and EventIDs nil to omit them. Limits count distinct IDs.
 type TradeParams struct {
 	User         string
 	Limit        int
@@ -375,12 +376,12 @@ type TradeParams struct {
 	Side         string
 }
 
-func (p *TradeParams) valuesWith(conditions []string) url.Values {
+func (p *TradeParams) valuesWith(conditions []string, eventIDs []int) url.Values {
 	if p == nil {
 		return nil
 	}
 	q := url.Values{}
-	setString(q, "user", p.User)
+	setString(q, "user", strings.TrimSpace(p.User))
 	setInt(q, "limit", p.Limit)
 	setString(q, "cursor", p.Cursor)
 	setBool(q, "taker_only", p.TakerOnly)
@@ -389,7 +390,7 @@ func (p *TradeParams) valuesWith(conditions []string) url.Values {
 	setInt64(q, "start", p.Start)
 	setInt64(q, "end", p.End)
 	setJoinedList(q, "condition", conditions)
-	setIntList(q, "event_id", p.EventIDs)
+	setIntList(q, "event_id", eventIDs)
 	setString(q, "side", p.Side)
 	return q
 }
@@ -450,7 +451,7 @@ type ActivityParams struct {
 	ExcludeDepositsWithdrawals *bool
 }
 
-func (p *ActivityParams) valuesWith(user string, conditions []string) url.Values {
+func (p *ActivityParams) valuesWith(user string, conditions []string, eventIDs []int) url.Values {
 	if p == nil {
 		return nil
 	}
@@ -460,7 +461,7 @@ func (p *ActivityParams) valuesWith(user string, conditions []string) url.Values
 	setString(q, "cursor", p.Cursor)
 	setCommaList(q, "type", p.Types)
 	setJoinedList(q, "condition", conditions)
-	setIntList(q, "event_id", p.EventIDs)
+	setIntList(q, "event_id", eventIDs)
 	setString(q, "side", p.Side)
 	setInt64(q, "start", p.Start)
 	setInt64(q, "end", p.End)
@@ -625,7 +626,7 @@ type ResolutionsParams struct {
 	EventIDs    []int
 }
 
-func (p *ResolutionsParams) valuesWith(questionID string, questionIDs, conditions []string) url.Values {
+func (p *ResolutionsParams) valuesWith(questionID string, questionIDs, conditions []string, eventIDs []int) url.Values {
 	if p == nil {
 		return nil
 	}
@@ -636,7 +637,7 @@ func (p *ResolutionsParams) valuesWith(questionID string, questionIDs, condition
 		setJoinedList(q, "question_id", questionIDs)
 	}
 	setJoinedList(q, "condition", conditions)
-	setIntList(q, "event_id", p.EventIDs)
+	setIntList(q, "event_id", eventIDs)
 	return q
 }
 
