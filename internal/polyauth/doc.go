@@ -4,8 +4,8 @@
 // # Signer
 //
 // Signer wraps a secp256k1 ECDSA private key and produces EIP-712 typed-data
-// signatures. Create one via ParsePrivateKey(hexKey) or from an existing
-// *ecdsa.PrivateKey. Use Address() to get the associated wallet address.
+// signatures. Create one via ParsePrivateKey(hexKey). Use Address() to get
+// the associated wallet address.
 //
 // # L1 Headers — API Key Creation
 //

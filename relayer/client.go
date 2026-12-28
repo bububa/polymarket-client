@@ -6,10 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
-	"strconv"
 	"strings"
 	"time"
 
@@ -17,18 +15,28 @@ import (
 	"github.com/bububa/polymarket-client/internal/polyhttp"
 )
 
-var errMissingIdentifier = errors.New("polymarket: missing identifier on output value")
+var (
+	// ErrSubmissionUnknown means the submit receipt cannot be used to track execution.
+	ErrSubmissionUnknown = errors.New("relayer: submission result unknown")
+	// ErrNilOutput is returned when a caller passes a nil output pointer.
+	ErrNilOutput = errors.New("relayer: output parameter must not be nil")
+	// ErrMissingIdentifier is returned when a required ID or address is missing.
+	errMissingIdentifier = errors.New("relayer: missing identifier on output value")
+	// ErrTransactionNotFound is returned by GetTransaction when the relayer
+	// responds with an empty array for the requested transaction ID.
+	ErrTransactionNotFound = errors.New("relayer: transaction not found")
+)
 
 // DefaultHost is the production Polymarket Relayer API host.
 const DefaultHost = "https://relayer-v2.polymarket.com"
 
 // Client is a Polymarket Relayer API client.
 type Client struct {
-	host       string
-	httpClient *http.Client
-	userAgent  string
-	creds      *Credentials
-	builder    *BuilderCredentials
+	host        string
+	http        *polyhttp.Client
+	sessionHTTP *polyhttp.Client
+	creds       *Credentials
+	builder     *BuilderCredentials
 }
 
 // Config configures a Relayer API client.
@@ -47,85 +55,171 @@ type Config struct {
 
 // New creates a Relayer API client.
 func New(config Config) *Client {
-	if config.Host == "" {
-		config.Host = DefaultHost
+	host := strings.TrimRight(strings.TrimSpace(config.Host), "/")
+	if host == "" {
+		host = DefaultHost
 	}
+	httpClient := config.HTTPClient
+	if httpClient == nil {
+		httpClient = polyhttp.NewDefaultHTTPClient()
+	}
+	userAgent := strings.TrimSpace(config.UserAgent)
+	if userAgent == "" {
+		userAgent = "polymarket-client-go/relayer"
+	}
+	c := &Client{
+		host:    host,
+		creds:   config.Credentials,
+		builder: config.BuilderCredentials,
+	}
+	c.http = &polyhttp.Client{
+		BaseURL:      host,
+		HTTPClient:   httpClient,
+		UserAgent:    userAgent,
+		WriteHeaders: c.writeHeaders,
+	}
+	c.sessionHTTP = c.http
 	if config.HTTPClient == nil {
-		config.HTTPClient = polyhttp.NewDefaultHTTPClient()
+		sessionHTTP := *c.http
+		sessionHTTP.HTTPClient = polyhttp.NewLongRequestClient(5 * time.Minute)
+		c.sessionHTTP = &sessionHTTP
 	}
-	if config.UserAgent == "" {
-		config.UserAgent = "polymarket-client-go/relayer"
-	}
-	return &Client{
-		host:       strings.TrimRight(config.Host, "/"),
-		httpClient: config.HTTPClient,
-		userAgent:  config.UserAgent,
-		creds:      config.Credentials,
-		builder:    config.BuilderCredentials,
-	}
+	return c
 }
 
 // Host returns the configured Relayer API host.
 func (c *Client) Host() string { return c.host }
 
 // SubmitTransaction submits a signed transaction to the relayer and writes the response into out.
+//
+// Server-side policy notes:
+//   - Only Polymarket-allowlisted contracts and methods are accepted by the relayer (enforced since 2026-11-11).
+//   - Direct on-chain withdrawals from a Deposit Wallet without going through the bridge or allowlisted paths
+//     are subject to the server-enforced 48-hour waiting period (enforced since 2026-12-07).
 func (c *Client) SubmitTransaction(ctx context.Context, req *SubmitTransactionRequest, out *SubmitTransactionResponse) error {
-	return c.do(ctx, http.MethodPost, "/submit", nil, req, out)
+	if req == nil {
+		return errors.New("relayer: submit transaction request is nil")
+	}
+	if out == nil {
+		return ErrNilOutput
+	}
+	var raw []byte
+	if err := c.do(ctx, http.MethodPost, "/submit", nil, req, &raw); err != nil {
+		return polyhttp.SubmissionError(err, ErrSubmissionUnknown)
+	}
+	return out.DecodeReceipt(raw)
+}
+
+// DecodeReceipt validates a successful HTTP response from a relayer submission.
+// An unusable receipt leaves out unchanged. Reconcile before retrying.
+func (out *SubmitTransactionResponse) DecodeReceipt(raw []byte) error {
+	if out == nil {
+		return ErrNilOutput
+	}
+	var receipt SubmitTransactionResponse
+	if err := json.Unmarshal(raw, &receipt); err != nil {
+		return fmt.Errorf("%w: %w", ErrSubmissionUnknown, err)
+	}
+	if strings.TrimSpace(receipt.TransactionID) == "" || strings.TrimSpace(receipt.State) == "" {
+		return fmt.Errorf("%w: missing transactionID or state", ErrSubmissionUnknown)
+	}
+	*out = receipt
+	return nil
 }
 
 // GetTransaction writes a relayer transaction by out.TransactionID into out.
 func (c *Client) GetTransaction(ctx context.Context, out *Transaction) error {
-	if out == nil || out.TransactionID == "" {
+	if out == nil {
+		return ErrNilOutput
+	}
+	txID := strings.TrimSpace(out.TransactionID)
+	if txID == "" {
 		return errMissingIdentifier
 	}
 	var raw json.RawMessage
-	q := url.Values{"id": []string{out.TransactionID}}
+	q := url.Values{"id": []string{txID}}
 	if err := c.do(ctx, http.MethodGet, "/transaction", q, nil, &raw); err != nil {
 		return err
 	}
 	payload := bytes.TrimSpace(raw)
+	var rows []Transaction
 	if bytes.HasPrefix(payload, []byte("[")) {
-		var rows []Transaction
 		if err := json.Unmarshal(payload, &rows); err != nil {
-			return err
+			return fmt.Errorf("relayer: decode transaction list: %w", err)
 		}
 		if len(rows) == 0 {
-			return fmt.Errorf("relayer: transaction %q not found", out.TransactionID)
+			return fmt.Errorf("%w: %q", ErrTransactionNotFound, txID)
 		}
-		*out = rows[0]
-		return nil
+	} else {
+		var tx Transaction
+		if err := json.Unmarshal(payload, &tx); err != nil {
+			return fmt.Errorf("relayer: decode transaction: %w", err)
+		}
+		rows = []Transaction{tx}
 	}
-	return json.Unmarshal(payload, out)
+	var match *Transaction
+	for i := range rows {
+		if rows[i].TransactionID != txID {
+			continue
+		}
+		if match != nil {
+			return fmt.Errorf("relayer: duplicate transaction %q", txID)
+		}
+		match = &rows[i]
+	}
+	if match == nil {
+		return fmt.Errorf("relayer: response does not identify transaction %q", txID)
+	}
+	*out = *match
+	return nil
 }
 
 // GetRecentTransactions returns recent transactions owned by the authenticated address.
-func (c *Client) GetRecentTransactions(ctx context.Context, _ ...string) ([]Transaction, error) {
+func (c *Client) GetRecentTransactions(ctx context.Context) ([]Transaction, error) {
 	var out []Transaction
 	return out, c.do(ctx, http.MethodGet, "/transactions", nil, nil, &out)
 }
 
 // GetNonce writes the current relayer nonce for out.Address into out.
 func (c *Client) GetNonce(ctx context.Context, out *NonceResponse, nonceType ...NonceType) error {
-	if out == nil || out.Address == "" {
+	if out == nil {
+		return ErrNilOutput
+	}
+	addr := strings.TrimSpace(out.Address)
+	if addr == "" {
 		return errMissingIdentifier
 	}
-	q := url.Values{"address": []string{out.Address}}
+	q := url.Values{"address": []string{addr}}
 	if len(nonceType) > 0 && nonceType[0] != "" {
 		q.Set("type", string(nonceType[0]))
 	}
-	return c.do(ctx, http.MethodGet, "/nonce", q, nil, out)
+	var resp NonceResponse
+	if err := c.do(ctx, http.MethodGet, "/nonce", q, nil, &resp); err != nil {
+		return err
+	}
+	*out = resp
+	return nil
 }
 
 // GetRelayPayload writes the relayer address and nonce for out.Address into out.
 func (c *Client) GetRelayPayload(ctx context.Context, out *NonceResponse, nonceType NonceType) error {
-	if out == nil || out.Address == "" {
+	if out == nil {
+		return ErrNilOutput
+	}
+	addr := strings.TrimSpace(out.Address)
+	if addr == "" {
 		return errMissingIdentifier
 	}
-	q := url.Values{"address": []string{out.Address}}
+	q := url.Values{"address": []string{addr}}
 	if nonceType != "" {
 		q.Set("type", string(nonceType))
 	}
-	return c.do(ctx, http.MethodGet, "/relay-payload", q, nil, out)
+	var resp NonceResponse
+	if err := c.do(ctx, http.MethodGet, "/relay-payload", q, nil, &resp); err != nil {
+		return err
+	}
+	*out = resp
+	return nil
 }
 
 // GetRelayerNonce writes the relayer address and nonce for out.Address into out.
@@ -137,13 +231,60 @@ func (c *Client) GetRelayerNonce(ctx context.Context, out *NonceResponse, nonceT
 	return c.GetRelayPayload(ctx, out, typ)
 }
 
-// IsSafeDeployed writes whether out.Address is deployed into out.
-func (c *Client) IsSafeDeployed(ctx context.Context, out *SafeDeployedResponse) error {
-	if out == nil || out.Address == "" {
+// getExecuteParams prefers the modern /v1/account/transactions/params endpoint
+// (matching ts-sdk) and falls back to legacy /relay-payload on HTTP 404/405/501
+// (and additionally on HTTP 400 or omitted relay address for legacy PROXY flows).
+func (c *Client) getExecuteParams(ctx context.Context, out *NonceResponse, nonceType NonceType) error {
+	if out == nil || strings.TrimSpace(out.Address) == "" {
 		return errMissingIdentifier
 	}
-	q := url.Values{"address": []string{out.Address}}
-	return c.do(ctx, http.MethodGet, "/deployed", q, nil, out)
+	addr := strings.TrimSpace(out.Address)
+	err := c.GetAccountTransactionParams(ctx, out, nonceType)
+	if err == nil {
+		if nonceType == NonceTypeProxy && strings.TrimSpace(out.Address) == "" {
+			*out = NonceResponse{Address: addr}
+			return c.GetRelayPayload(ctx, out, nonceType)
+		}
+		return nil
+	}
+	var apiErr *polyhttp.APIError
+	if errors.As(err, &apiErr) && (apiErr.StatusCode == http.StatusNotFound ||
+		apiErr.StatusCode == http.StatusMethodNotAllowed ||
+		apiErr.StatusCode == http.StatusNotImplemented ||
+		(nonceType == NonceTypeProxy && apiErr.StatusCode == http.StatusBadRequest)) {
+		*out = NonceResponse{Address: addr}
+		return c.GetRelayPayload(ctx, out, nonceType)
+	}
+	return err
+}
+
+// IsDeployed writes whether out.Address is deployed into out.
+// When walletType is omitted, the relayer defaults to SAFE.
+// Supported walletType values are NonceTypeSafe ("SAFE") and NonceTypeWallet ("WALLET").
+func (c *Client) IsDeployed(ctx context.Context, out *SafeDeployedResponse, walletType ...NonceType) error {
+	if out == nil {
+		return ErrNilOutput
+	}
+	addr := strings.TrimSpace(out.Address)
+	if addr == "" {
+		return errMissingIdentifier
+	}
+	q := url.Values{"address": []string{addr}}
+	if len(walletType) > 0 && walletType[0] != "" {
+		switch walletType[0] {
+		case NonceTypeSafe, NonceTypeWallet:
+			q.Set("type", string(walletType[0]))
+		default:
+			return fmt.Errorf("relayer: unsupported deployed wallet type %q (must be SAFE or WALLET)", walletType[0])
+		}
+	}
+	return c.do(ctx, http.MethodGet, "/deployed", q, nil, polyhttp.Seeded(out, SafeDeployedResponse{Address: addr}))
+}
+
+// IsSafeDeployed writes whether out.Address is deployed into out.
+// Optional walletType accepts NonceTypeSafe (default) or NonceTypeWallet.
+func (c *Client) IsSafeDeployed(ctx context.Context, out *SafeDeployedResponse, walletType ...NonceType) error {
+	return c.IsDeployed(ctx, out, walletType...)
 }
 
 // GetAPIKeys returns all relayer API keys available to the authenticated caller.
@@ -152,59 +293,72 @@ func (c *Client) GetAPIKeys(ctx context.Context) ([]APIKey, error) {
 	return out, c.do(ctx, http.MethodGet, "/relayer/api/keys", nil, nil, &out)
 }
 
-func (c *Client) do(ctx context.Context, method, path string, query url.Values, body any, out any) error {
-	payload, err := json.Marshal(body)
-	if body == nil {
-		payload = nil
-	} else if err != nil {
-		return fmt.Errorf("marshal request body: %w", err)
+// WaitTransaction polls GetTransaction until the transaction reaches a terminal state
+// (STATE_MINED, STATE_CONFIRMED, STATE_FAILED, or STATE_INVALID) or ctx expires,
+// writing the final transaction snapshot into out.
+// When pollInterval <= 0, defaults to 2 seconds.
+func (c *Client) WaitTransaction(ctx context.Context, txID string, pollInterval time.Duration, out *Transaction) error {
+	if out == nil {
+		return ErrNilOutput
 	}
-	fullURL := c.host + path
-	if len(query) > 0 {
-		fullURL += "?" + query.Encode()
+	id := strings.TrimSpace(txID)
+	if id == "" {
+		return errMissingIdentifier
 	}
-	var reader io.Reader
-	if len(payload) > 0 {
-		reader = bytes.NewReader(payload)
+	if pollInterval <= 0 {
+		pollInterval = 2 * time.Second
 	}
-	req, err := http.NewRequestWithContext(ctx, method, fullURL, reader)
-	if err != nil {
-		return fmt.Errorf("create request: %w", err)
-	}
-	req.Header.Set("Accept", "application/json")
-	req.Header.Set("User-Agent", c.userAgent)
-	if len(payload) > 0 {
-		req.Header.Set("Content-Type", "application/json")
-	}
-	if c.creds != nil {
-		req.Header.Set("RELAYER_API_KEY", c.creds.APIKey)
-		req.Header.Set("RELAYER_API_KEY_ADDRESS", c.creds.Address)
-	}
-	if c.builder != nil {
-		ts := time.Now().Unix()
-		sig, err := polyauth.HMACSignature(c.builder.Secret, ts, method, path, payload)
-		if err != nil {
-			return err
+	var ticker *time.Ticker
+	defer func() {
+		if ticker != nil {
+			ticker.Stop()
 		}
-		req.Header.Set("POLY_BUILDER_API_KEY", c.builder.APIKey)
-		req.Header.Set("POLY_BUILDER_TIMESTAMP", strconv.FormatInt(ts, 10))
-		req.Header.Set("POLY_BUILDER_PASSPHRASE", c.builder.Passphrase)
-		req.Header.Set("POLY_BUILDER_SIGNATURE", sig)
+	}()
+	for {
+		tx := Transaction{TransactionID: id}
+		if err := c.GetTransaction(ctx, &tx); err != nil {
+			if !errors.Is(err, ErrTransactionNotFound) {
+				return err
+			}
+		} else {
+			switch tx.State {
+			case StateMined, StateConfirmed:
+				*out = tx
+				return nil
+			case StateFailed, StateInvalid:
+				*out = tx
+				return fmt.Errorf("relayer: transaction %s ended in terminal state %s", id, tx.State)
+			}
+		}
+		if ticker == nil {
+			ticker = time.NewTicker(pollInterval)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-ticker.C:
+		}
 	}
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return fmt.Errorf("perform request: %w", err)
+}
+
+func (c *Client) writeHeaders(_ context.Context, dst http.Header, method, path string, body []byte, _ polyhttp.AuthLevel, _ *int64) error {
+	if c.creds != nil {
+		dst.Set("RELAYER_API_KEY", c.creds.APIKey)
+		dst.Set("RELAYER_API_KEY_ADDRESS", c.creds.Address)
 	}
-	defer resp.Body.Close() //nolint:errcheck
-	data, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return fmt.Errorf("read response: %w", err)
+	if c.builder != nil && path != "/relayer/api/keys" {
+		ts := time.Now().Unix()
+		if err := polyauth.WriteBuilderHeaders(dst, c.builder.APIKey, c.builder.Secret, c.builder.Passphrase, ts, method, path, body); err != nil {
+			return fmt.Errorf("relayer: sign builder headers: %w", err)
+		}
 	}
-	if resp.StatusCode >= http.StatusBadRequest {
-		return &polyhttp.APIError{StatusCode: resp.StatusCode, Message: string(data), Body: data, RequestBody: payload}
-	}
-	if out == nil || len(bytes.TrimSpace(data)) == 0 {
-		return nil
-	}
-	return json.Unmarshal(data, out)
+	return nil
+}
+
+func (c *Client) do(ctx context.Context, method, path string, query url.Values, body any, out any) error {
+	return c.doWithHeaders(ctx, method, path, query, body, nil, out)
+}
+
+func (c *Client) doWithHeaders(ctx context.Context, method, path string, query url.Values, body any, extraHeaders map[string]string, out any) error {
+	return c.http.DoJSONWithHeaders(ctx, method, path, query, body, extraHeaders, polyhttp.AuthNone, nil, out)
 }

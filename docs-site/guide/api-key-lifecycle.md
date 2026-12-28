@@ -5,7 +5,8 @@
 Use L1 auth to create a new API key:
 
 ```go
-creds, err := client.CreateAPIKey(ctx, nonce)
+var creds clob.Credentials
+err := client.CreateAPIKey(ctx, nonce, &creds)
 ```
 
 Store `Key`, `Secret`, and `Passphrase` securely — the secret is only returned once.
@@ -15,7 +16,8 @@ Store `Key`, `Secret`, and `Passphrase` securely — the secret is only returned
 If you have the original nonce, you can derive an existing key:
 
 ```go
-creds, err := client.DeriveAPIKey(ctx, nonce)
+var creds clob.Credentials
+err := client.DeriveAPIKey(ctx, nonce, &creds)
 ```
 
 ## Listing All Keys
@@ -28,16 +30,18 @@ keys, err := client.GetAPIKeys(ctx)
 
 ## Deleting
 
+`DeleteAPIKey` revokes the **currently authenticated** API key (using the key configured in `WithCredentials`):
+
 ```go
 err := client.DeleteAPIKey(ctx)
 ```
 
 ## API Key Rotation
 
-```
+```text
 1. Create new API key (L1)
-2. Update your application with new credentials
-3. Delete old API key (L2, using new key)
+2. Update your application with the new credentials
+3. Delete the old API key (L2, authenticated with the OLD key you want to revoke)
 ```
 
 :::warning

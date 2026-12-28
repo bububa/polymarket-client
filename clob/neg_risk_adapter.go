@@ -2,13 +2,11 @@ package clob
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"math/big"
 
 	"github.com/ethereum/go-ethereum"
 	"github.com/ethereum/go-ethereum/common"
-	"github.com/ethereum/go-ethereum/ethclient"
 )
 
 // GetFeeBps returns the fee, in basis points, configured for a neg-risk market.
@@ -26,10 +24,7 @@ func (c *Client) callNegRiskAdapterUint256(ctx context.Context, method string, m
 	if err := validateHashRequired("market id", marketID); err != nil {
 		return nil, err
 	}
-	if c.rpcURL == "" {
-		return nil, errors.New("ctf: rpc url is required")
-	}
-	to, err := c.contractAddress(func(config ContractConfig) common.Address { return config.NegRiskAdapter })
+	to, err := c.contractAddress(func(config *ContractConfig) common.Address { return config.NegRiskAdapter })
 	if err != nil {
 		return nil, err
 	}
@@ -37,11 +32,10 @@ func (c *Client) callNegRiskAdapterUint256(ctx context.Context, method string, m
 	if err != nil {
 		return nil, fmt.Errorf("ctf: pack neg-risk adapter %s: %w", method, err)
 	}
-	ec, err := ethclient.DialContext(ctx, c.rpcURL)
+	ec, err := c.dialRPC(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("ctf: dial rpc: %w", err)
+		return nil, fmt.Errorf("ctf: %w", err)
 	}
-	defer ec.Close()
 
 	result, err := ec.CallContract(ctx, ethereum.CallMsg{To: &to, Data: data}, nil)
 	if err != nil {

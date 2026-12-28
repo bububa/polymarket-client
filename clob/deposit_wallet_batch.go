@@ -64,7 +64,11 @@ func (c *Client) DepositWalletBatchRelayerRequest(
 	if !common.IsHexAddress(depositWallet) {
 		return fmt.Errorf("polymarket: deposit wallet must be a valid hex address")
 	}
-	depositWallet = common.HexToAddress(depositWallet).Hex()
+	wallet := common.HexToAddress(depositWallet)
+	if err := c.checkSessionWallet(wallet); err != nil {
+		return err
+	}
+	depositWallet = wallet.Hex()
 
 	deadline := strings.TrimSpace(args.Deadline)
 	if _, err := parseUint256Big("deadline", deadline); err != nil {
@@ -87,7 +91,7 @@ func (c *Client) DepositWalletBatchRelayerRequest(
 		return err
 	}
 
-	typedData, err := BuildDepositWalletBatchTypedData(
+	typedData, err := buildDepositWalletBatchTypedDataNormalized(
 		c.auth.ChainID,
 		depositWallet,
 		nonce,
@@ -98,9 +102,19 @@ func (c *Client) DepositWalletBatchRelayerRequest(
 		return err
 	}
 
-	signature, err := polyauth.SignTypedData(c.auth.Signer, typedData)
+	signature, err := polyauth.SignTypedData(c.auth.Signer, &typedData)
 	if err != nil {
 		return fmt.Errorf("polymarket: sign deposit wallet batch: %w", err)
+	}
+	if args.SessionSigner || c.sessionSigner {
+		rawSig, err := hexutil.Decode(signature)
+		if err != nil {
+			return fmt.Errorf("polymarket: decode deposit wallet batch signature: %w", err)
+		}
+		signature, err = WrapSessionSignerOrderSignature(c.auth.Signer.Address(), rawSig)
+		if err != nil {
+			return err
+		}
 	}
 
 	*out = relayer.SubmitTransactionRequest{
@@ -141,23 +155,31 @@ func BuildDepositWalletBatchTypedData(
 	deadline string,
 	calls []relayer.DepositWalletCall,
 ) (apitypes.TypedData, error) {
+	normalizedCalls, err := normalizeDepositWalletBatchCalls(calls)
+	if err != nil {
+		return apitypes.TypedData{}, err
+	}
+	return buildDepositWalletBatchTypedDataNormalized(chainID, depositWallet, nonce, deadline, normalizedCalls)
+}
+
+func buildDepositWalletBatchTypedDataNormalized(
+	chainID int64,
+	depositWallet string,
+	nonce string,
+	deadline string,
+	normalizedCalls []relayer.DepositWalletCall,
+) (apitypes.TypedData, error) {
 	if chainID <= 0 {
 		return apitypes.TypedData{}, errors.New("polymarket: chain id is required")
 	}
 	if !common.IsHexAddress(depositWallet) {
 		return apitypes.TypedData{}, fmt.Errorf("polymarket: deposit wallet must be a valid hex address")
 	}
-
 	nonceInt, err := parseUint256Big("nonce", nonce)
 	if err != nil {
 		return apitypes.TypedData{}, err
 	}
 	deadlineInt, err := parseUint256Big("deadline", deadline)
-	if err != nil {
-		return apitypes.TypedData{}, err
-	}
-
-	normalizedCalls, err := normalizeDepositWalletBatchCalls(calls)
 	if err != nil {
 		return apitypes.TypedData{}, err
 	}
@@ -237,14 +259,17 @@ func (c *Client) fetchDepositWalletBatchNonce(ctx context.Context, from string) 
 		return "", errors.New("polymarket: relayer client is not configured")
 	}
 
-	nonceGetter, ok := c.relayerClient.(RelayerNonceGetter)
-	if !ok {
-		return "", errors.New("polymarket: relayer client does not support nonce lookup")
-	}
-
 	nonceResp := relayer.NonceResponse{Address: from}
-	if err := nonceGetter.GetNonce(ctx, &nonceResp, relayer.NonceTypeWallet); err != nil {
-		return "", err
+	if paramsGetter, ok := c.relayerClient.(RelayerAccountParamsGetter); ok {
+		if err := paramsGetter.GetAccountTransactionParams(ctx, &nonceResp, relayer.NonceTypeWallet); err != nil {
+			return "", err
+		}
+	} else if nonceGetter, ok := c.relayerClient.(RelayerNonceGetter); ok {
+		if err := nonceGetter.GetNonce(ctx, &nonceResp, relayer.NonceTypeWallet); err != nil {
+			return "", err
+		}
+	} else {
+		return "", errors.New("polymarket: relayer client does not support nonce lookup")
 	}
 
 	nonce := strings.TrimSpace(nonceResp.Nonce.String())

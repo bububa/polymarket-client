@@ -44,7 +44,8 @@ func (c *Client) CTFDepositWalletTransactionRequest(
 				Data:   hexutil.Encode(tx.Data),
 			},
 		},
-		Metadata: args.Metadata,
+		Metadata:      args.Metadata,
+		SessionSigner: args.SessionSigner,
 	}, out)
 }
 

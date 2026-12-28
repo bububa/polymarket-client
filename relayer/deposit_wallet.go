@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/ethereum/go-ethereum/common"
 
@@ -23,34 +24,37 @@ func WalletCreateSubmitTransactionRequest(
 		return errors.New("relayer: signer is required")
 	}
 	if out == nil {
-		return errors.New("relayer: submit transaction request output is nil")
+		return fmt.Errorf("%w: submit transaction request output is nil", ErrNilOutput)
 	}
 
 	var from string
 	var factory string
+	var metadata string
 
 	if args != nil {
-		from = args.From
-		factory = args.Factory
+		from = strings.TrimSpace(args.From)
+		factory = strings.TrimSpace(args.Factory)
+		metadata = args.Metadata
 	}
 	if from == "" {
 		from = signer.Address().Hex()
 	}
 	if !common.IsHexAddress(from) {
-		return fmt.Errorf("relayer: from must be a valid hex address")
+		return errors.New("relayer: from must be a valid hex address")
 	}
 
 	if factory == "" {
 		return errors.New("relayer: deposit wallet factory is required")
 	}
 	if !common.IsHexAddress(factory) {
-		return fmt.Errorf("relayer: factory must be a valid hex address")
+		return errors.New("relayer: factory must be a valid hex address")
 	}
 
 	*out = SubmitTransactionRequest{
-		Type: NonceTypeWalletCreate,
-		From: common.HexToAddress(from).Hex(),
-		To:   common.HexToAddress(factory).Hex(),
+		Type:     NonceTypeWalletCreate,
+		From:     common.HexToAddress(from).Hex(),
+		To:       common.HexToAddress(factory).Hex(),
+		Metadata: metadata,
 	}
 	return nil
 }

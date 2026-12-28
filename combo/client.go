@@ -3,10 +3,8 @@ package combo
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"math/big"
 	"net/http"
 	"net/url"
@@ -22,9 +20,23 @@ import (
 	"github.com/ethereum/go-ethereum/common/hexutil"
 )
 
+// ErrNilOutput is returned when a caller passes a nil output pointer.
+var ErrNilOutput = errors.New("combo: output parameter must not be nil")
+
+var (
+	comboOneE6        = big.NewInt(1_000_000)
+	comboERC6492Magic = []byte{
+		0x64, 0x92, 0x64, 0x92, 0x64, 0x92, 0x64, 0x92,
+		0x64, 0x92, 0x64, 0x92, 0x64, 0x92, 0x64, 0x92,
+		0x64, 0x92, 0x64, 0x92, 0x64, 0x92, 0x64, 0x92,
+		0x64, 0x92, 0x64, 0x92, 0x64, 0x92, 0x64, 0x92,
+	}
+)
+
 type Client struct {
 	host          string
 	httpClient    *http.Client
+	http          *polyhttp.Client
 	credentials   *clob.Credentials
 	signer        *polyauth.Signer
 	authAddress   string
@@ -44,7 +56,10 @@ func WithHTTPClient(client *http.Client) Option {
 	}
 }
 func WithCredentials(credentials clob.Credentials) Option {
-	return func(c *Client) { c.credentials = &credentials }
+	return func(c *Client) {
+		creds := credentials
+		c.credentials = &creds
+	}
 }
 func WithSigner(signer *polyauth.Signer) Option { return func(c *Client) { c.signer = signer } }
 
@@ -56,49 +71,75 @@ func WithChainID(chainID int64) Option      { return func(c *Client) { c.chainID
 func WithServerTime(enabled bool) Option    { return func(c *Client) { c.useServerTime = enabled } }
 
 func NewClient(host string, opts ...Option) *Client {
+	host = strings.TrimRight(strings.TrimSpace(host), "/")
 	if host == "" {
 		host = DefaultHost
 	}
-	c := &Client{host: strings.TrimRight(host, "/"), httpClient: polyhttp.NewDefaultHTTPClient(), chainID: clob.PolygonChainID, userAgent: "polymarket-client-go/combo"}
+	c := &Client{
+		host:       host,
+		httpClient: polyhttp.NewDefaultHTTPClient(),
+		chainID:    clob.PolygonChainID,
+		userAgent:  "polymarket-client-go/combo",
+	}
 	for _, opt := range opts {
-		opt(c)
+		if opt != nil {
+			opt(c)
+		}
 	}
 	if c.authAddress == "" && c.signer != nil {
 		c.authAddress = c.signer.Address().Hex()
 	}
+	c.http = &polyhttp.Client{
+		BaseURL:      c.host,
+		HTTPClient:   c.httpClient,
+		UserAgent:    c.userAgent,
+		WriteHeaders: c.writeHeaders,
+	}
 	return c
 }
 
-func (c *Client) Host() string                   { return c.host }
-func (c *Client) Identity() Identity             { return c.identity }
-func (c *Client) Signer() *polyauth.Signer       { return c.signer }
-func (c *Client) Credentials() *clob.Credentials { return c.credentials }
-func (c *Client) AuthAddress() string            { return c.authAddress }
-func (c *Client) ChainID() int64                 { return c.chainID }
+func (c *Client) Host() string             { return c.host }
+func (c *Client) Identity() Identity       { return c.identity }
+func (c *Client) Signer() *polyauth.Signer { return c.signer }
+func (c *Client) Credentials() *clob.Credentials {
+	if c.credentials == nil {
+		return nil
+	}
+	cp := *c.credentials
+	return &cp
+}
+func (c *Client) AuthAddress() string { return c.authAddress }
+func (c *Client) ChainID() int64      { return c.chainID }
 
-func (c *Client) GetMarkets(ctx context.Context, params MarketParams, out *MarketPage) error {
+func (c *Client) GetMarkets(ctx context.Context, params *MarketParams, out *MarketPage) error {
 	if out == nil {
-		return errors.New("combo: output is required")
+		return ErrNilOutput
 	}
-	if params.Limit < 0 || params.Limit > 100 {
-		return errors.New("combo: market limit must be between 1 and 100")
+	var q url.Values
+	if params != nil {
+		if params.Limit < 0 || params.Limit > 100 {
+			return errors.New("combo: market limit must be between 1 and 100")
+		}
+		q = url.Values{}
+		if params.Limit > 0 {
+			q.Set("limit", strconv.Itoa(params.Limit))
+		}
+		if params.Cursor != "" {
+			q.Set("cursor", params.Cursor)
+		}
+		if len(params.Exclude) > 0 {
+			q.Set("exclude", strings.Join(params.Exclude, ","))
+		}
 	}
-	q := url.Values{}
-	if params.Limit > 0 {
-		q.Set("limit", strconv.Itoa(params.Limit))
-	}
-	if params.Cursor != "" {
-		q.Set("cursor", params.Cursor)
-	}
-	if len(params.Exclude) > 0 {
-		q.Set("exclude", strings.Join(params.Exclude, ","))
-	}
-	return c.do(ctx, http.MethodGet, "/v1/rfq/combo-markets", q, nil, false, out)
+	return c.http.GetJSON(ctx, "/v1/rfq/combo-markets", q, polyhttp.AuthNone, polyhttp.Fresh(out))
 }
 
-func (c *Client) SubmitQuote(ctx context.Context, req SubmitQuoteRequest, out *QuoteResponse) error {
+func (c *Client) SubmitQuote(ctx context.Context, req *SubmitQuoteRequest, out *RFQSnapshot) error {
 	if out == nil {
-		return errors.New("combo: output is required")
+		return ErrNilOutput
+	}
+	if req == nil {
+		return errors.New("combo: submit quote request is nil")
 	}
 	if req.QuoteID == "" || req.RFQID == "" {
 		return errors.New("combo: quote id and rfq id are required")
@@ -114,21 +155,24 @@ func (c *Client) SubmitQuote(ctx context.Context, req SubmitQuoteRequest, out *Q
 	if err := validateSubmitQuote(req); err != nil {
 		return err
 	}
-	return c.do(ctx, http.MethodPost, "/v1/maker/quotes", nil, req, true, out)
+	return c.http.PostJSON(ctx, "/v1/maker/quotes", req, polyhttp.AuthL2, polyhttp.Fresh(out))
 }
 
-func validateSubmitQuote(req SubmitQuoteRequest) error {
+func validateSubmitQuote(req *SubmitQuoteRequest) error {
+	if req == nil {
+		return errors.New("combo: submit quote request is nil")
+	}
 	price, err := parseUint256Field("price_e6", req.PriceE6, true)
 	if err != nil {
 		return err
 	}
-	if price.Cmp(big.NewInt(1_000_000)) >= 0 {
+	if price.Cmp(comboOneE6) >= 0 {
 		return errors.New("combo: price_e6 must be less than 1000000")
 	}
 	if _, err := parseUint256Field("size_e6", req.SizeE6, true); err != nil {
 		return err
 	}
-	order := req.SignedOrder
+	order := &req.SignedOrder
 	if !strings.EqualFold(order.Maker, req.MakerAddress) || !strings.EqualFold(order.Signer, req.SignerAddress) || order.SignatureType != req.SignatureType {
 		return errors.New("combo: signed order identity does not match request identity")
 	}
@@ -136,12 +180,17 @@ func validateSubmitQuote(req SubmitQuoteRequest) error {
 		common.HexToAddress(order.Maker) == (common.Address{}) || common.HexToAddress(order.Signer) == (common.Address{}) {
 		return errors.New("combo: signed order signer and maker must be valid non-zero addresses")
 	}
-	for name, value := range map[string]pmtypes.String{
-		"tokenId": order.TokenID, "makerAmount": order.MakerAmount, "takerAmount": order.TakerAmount, "timestamp": order.Timestamp,
-	} {
-		if _, err := parseUint256Field(name, value, true); err != nil {
-			return err
-		}
+	if _, err := parseUint256Field("tokenId", order.TokenID, true); err != nil {
+		return err
+	}
+	if _, err := parseUint256Field("makerAmount", order.MakerAmount, true); err != nil {
+		return err
+	}
+	if _, err := parseUint256Field("takerAmount", order.TakerAmount, true); err != nil {
+		return err
+	}
+	if _, err := parseUint256Field("timestamp", order.Timestamp, true); err != nil {
+		return err
 	}
 	if _, err := parseUint256Field("salt", order.Salt, false); err != nil {
 		return err
@@ -154,11 +203,15 @@ func validateSubmitQuote(req SubmitQuoteRequest) error {
 	if order.Side != 0 && order.Side != 1 {
 		return errors.New("combo: signed order side must be 0 or 1")
 	}
-	if err := validateBytes32Field("metadata", order.Metadata); err != nil {
-		return err
+	if order.Metadata != "" {
+		if err := validateBytes32Field("metadata", order.Metadata); err != nil {
+			return err
+		}
 	}
-	if err := validateBytes32Field("builder", order.Builder); err != nil {
-		return err
+	if order.Builder != "" {
+		if err := validateBytes32Field("builder", order.Builder); err != nil {
+			return err
+		}
 	}
 	signature, err := hexutil.Decode(order.Signature)
 	if err != nil {
@@ -180,8 +233,11 @@ func validateSubmitQuote(req SubmitQuoteRequest) error {
 		if !strings.EqualFold(order.Signer, order.Maker) {
 			return errors.New("combo: POLY_1271 signed order signer and maker must match")
 		}
+		// Standard Deposit Wallet owner quotes use an ERC-7739 wrapper; also allow an
+		// ERC-6492 envelope suffix for forward compatibility if session signers are enabled.
 		const wrapperFixedLength = 65 + 32 + 32 + 2
-		if len(signature) != wrapperFixedLength+len(orderType) {
+		hasERC6492Suffix := len(signature) > len(comboERC6492Magic) && bytes.HasSuffix(signature, comboERC6492Magic)
+		if len(signature) != wrapperFixedLength+len(orderType) && !hasERC6492Suffix {
 			return errors.New("combo: POLY_1271 signed order signature has invalid wrapper length")
 		}
 	default:
@@ -206,9 +262,12 @@ func validateBytes32Field(name, value string) error {
 	return nil
 }
 
-func (c *Client) CancelQuote(ctx context.Context, req CancelQuoteRequest, out *CancelQuoteResponse) error {
+func (c *Client) CancelQuote(ctx context.Context, req *CancelQuoteRequest, out *RFQSnapshot) error {
 	if out == nil {
-		return errors.New("combo: output is required")
+		return ErrNilOutput
+	}
+	if req == nil {
+		return errors.New("combo: cancel quote request is nil")
 	}
 	if req.QuoteID == "" || req.RFQID == "" {
 		return errors.New("combo: quote id and rfq id are required")
@@ -216,12 +275,15 @@ func (c *Client) CancelQuote(ctx context.Context, req CancelQuoteRequest, out *C
 	if err := c.validateIdentity(req.Identity); err != nil {
 		return err
 	}
-	return c.do(ctx, http.MethodPost, "/v1/maker/quotes/cancel", nil, req, true, out)
+	return c.http.PostJSON(ctx, "/v1/maker/quotes/cancel", req, polyhttp.AuthL2, polyhttp.Fresh(out))
 }
 
-func (c *Client) RespondLastLook(ctx context.Context, req LastLookRequest, out *LastLookResponse) error {
+func (c *Client) RespondLastLook(ctx context.Context, req *LastLookRequest, out *MakerConfirmationResult) error {
 	if out == nil {
-		return errors.New("combo: output is required")
+		return ErrNilOutput
+	}
+	if req == nil {
+		return errors.New("combo: last look request is nil")
 	}
 	if req.QuoteID == "" || req.RFQID == "" {
 		return errors.New("combo: quote id and rfq id are required")
@@ -232,7 +294,7 @@ func (c *Client) RespondLastLook(ctx context.Context, req LastLookRequest, out *
 	if err := c.validateIdentity(req.Identity); err != nil {
 		return err
 	}
-	return c.do(ctx, http.MethodPost, "/v1/maker/confirmations", nil, req, true, out)
+	return c.http.PostJSON(ctx, "/v1/maker/confirmations", req, polyhttp.AuthL2, polyhttp.Fresh(out))
 }
 
 func (c *Client) validateIdentity(identity Identity) error {
@@ -248,99 +310,50 @@ func (c *Client) validateIdentity(identity Identity) error {
 	return nil
 }
 
-func (c *Client) do(ctx context.Context, method, path string, query url.Values, body any, authenticated bool, out any) error {
-	payload, err := json.Marshal(body)
-	if err != nil {
-		return fmt.Errorf("combo: marshal request: %w", err)
-	}
-	if body == nil {
-		payload = nil
-	}
-	fullURL := c.host + path
-	if len(query) > 0 {
-		fullURL += "?" + query.Encode()
-	}
-	var reader io.Reader
-	if len(payload) > 0 {
-		reader = bytes.NewReader(payload)
-	}
-	req, err := http.NewRequestWithContext(ctx, method, fullURL, reader)
-	if err != nil {
-		return fmt.Errorf("combo: create request: %w", err)
-	}
-	req.Header.Set("Accept", "application/json")
-	req.Header.Set("User-Agent", c.userAgent)
-	if len(payload) > 0 {
-		req.Header.Set("Content-Type", "application/json")
-	}
-	if authenticated {
-		if c.credentials == nil {
-			return errors.New("combo: api credentials are required")
-		}
-		if c.authAddress == "" {
-			return errors.New("combo: authenticated address is required")
-		}
-		if !common.IsHexAddress(c.authAddress) {
-			return errors.New("combo: authenticated address must be a valid evm address")
-		}
-		if c.signer != nil && !strings.EqualFold(c.authAddress, c.signer.Address().Hex()) {
-			return errors.New("combo: authenticated address does not match signer")
-		}
-		ts := time.Now().Unix()
-		if c.useServerTime {
-			serverTS, err := c.serverTime(ctx)
-			if err != nil {
-				return err
-			}
-			ts = serverTS
-		}
-		sig, err := clob.BuildHMACSignature(c.credentials.Secret, ts, method, path, payload)
-		if err != nil {
-			return fmt.Errorf("combo: sign request: %w", err)
-		}
-		req.Header.Set("POLY_ADDRESS", c.authAddress)
-		req.Header.Set("POLY_API_KEY", c.credentials.Key)
-		req.Header.Set("POLY_PASSPHRASE", c.credentials.Passphrase)
-		req.Header.Set("POLY_TIMESTAMP", strconv.FormatInt(ts, 10))
-		req.Header.Set("POLY_SIGNATURE", sig)
-	}
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return fmt.Errorf("combo: perform request: %w", err)
-	}
-	defer resp.Body.Close()
-	data, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return fmt.Errorf("combo: read response: %w", err)
-	}
-	if resp.StatusCode >= 400 {
-		return &polyhttp.APIError{StatusCode: resp.StatusCode, Message: string(bytes.TrimSpace(data)), Body: data, RequestBody: payload}
-	}
-	if out == nil || len(bytes.TrimSpace(data)) == 0 {
+func (c *Client) writeHeaders(ctx context.Context, dst http.Header, method, path string, body []byte, level polyhttp.AuthLevel, _ *int64) error {
+	if level == polyhttp.AuthNone {
 		return nil
 	}
-	if err := json.Unmarshal(data, out); err != nil {
-		return fmt.Errorf("combo: decode response: %w", err)
+	if c.credentials == nil {
+		return errors.New("combo: api credentials are required")
 	}
+	if c.authAddress == "" {
+		return errors.New("combo: authenticated address is required")
+	}
+	if !common.IsHexAddress(c.authAddress) {
+		return errors.New("combo: authenticated address must be a valid evm address")
+	}
+	if c.signer != nil && !strings.EqualFold(c.authAddress, c.signer.Address().Hex()) {
+		return errors.New("combo: authenticated address does not match signer")
+	}
+	ts := time.Now().Unix()
+	if c.useServerTime {
+		serverTS, err := c.serverTime(ctx)
+		if err != nil {
+			return err
+		}
+		ts = serverTS
+	}
+	sig, err := clob.BuildHMACSignature(c.credentials.Secret, ts, method, path, body)
+	if err != nil {
+		return fmt.Errorf("combo: sign request: %w", err)
+	}
+	dst.Set("POLY_ADDRESS", c.authAddress)
+	dst.Set("POLY_API_KEY", c.credentials.Key)
+	dst.Set("POLY_PASSPHRASE", c.credentials.Passphrase)
+	dst.Set("POLY_TIMESTAMP", strconv.FormatInt(ts, 10))
+	dst.Set("POLY_SIGNATURE", sig)
 	return nil
 }
 
 func (c *Client) serverTime(ctx context.Context) (int64, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, clob.MainnetHost+"/time", nil)
-	if err != nil {
-		return 0, fmt.Errorf("combo: create server-time request: %w", err)
+	timeURL := clob.MainnetHost + "/time"
+	if c.host != DefaultHost {
+		timeURL = c.host + "/time"
 	}
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
+	var payload []byte
+	if err := c.http.GetJSON(ctx, timeURL, nil, polyhttp.AuthNone, &payload); err != nil {
 		return 0, fmt.Errorf("combo: fetch server time: %w", err)
-	}
-	defer resp.Body.Close()
-	payload, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return 0, fmt.Errorf("combo: read server time: %w", err)
-	}
-	if resp.StatusCode >= http.StatusBadRequest {
-		return 0, fmt.Errorf("combo: fetch server time: status %d", resp.StatusCode)
 	}
 	value := strings.Trim(strings.TrimSpace(string(payload)), `"`)
 	ts, err := strconv.ParseInt(value, 10, 64)

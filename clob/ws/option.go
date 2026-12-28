@@ -1,6 +1,7 @@
 package ws
 
 import (
+	"strings"
 	"time"
 
 	"github.com/bububa/polymarket-client/clob"
@@ -11,13 +12,23 @@ type Option func(*Client)
 
 func WithHost(host string) Option {
 	return func(clt *Client) {
-		clt.host = host
+		clt.host = strings.TrimRight(strings.TrimSpace(host), "/")
 	}
 }
 
 func WithSportsHost(host string) Option {
 	return func(clt *Client) {
-		clt.sportsHost = host
+		clt.sportsHost = strings.TrimRight(strings.TrimSpace(host), "/")
+	}
+}
+
+// WithReadLimit sets the maximum WebSocket message read limit in bytes.
+// Defaults to DefaultReadLimit (16 MiB). Set limit <= 0 to keep the default.
+func WithReadLimit(limit int64) Option {
+	return func(clt *Client) {
+		if limit > 0 {
+			clt.readLimit = limit
+		}
 	}
 }
 
@@ -53,6 +64,32 @@ func WithHeartbeatInterval(interval time.Duration) Option {
 func WithOrderBookInitialDump(initialDump bool) Option {
 	return func(clt *Client) {
 		clt.orderBookInitialDump = initialDump
+	}
+}
+
+// WithMarketLevel sets the market-channel subscription level (1, 2, or 3).
+// When zero or unset, the field is omitted and the server defaults to level 2.
+func WithMarketLevel(level int) Option {
+	return func(clt *Client) {
+		clt.marketLevel = level
+	}
+}
+
+// WithBetaEndpoint selects the CLOB WebSocket v2 beta endpoints
+// (/beta/ws/market and /beta/ws/user) instead of /ws/market and /ws/user.
+func WithBetaEndpoint(enabled bool) Option {
+	return func(clt *Client) {
+		clt.betaEndpoint = enabled
+	}
+}
+
+// WithMaxConnectionLifetime proactively rotates the WebSocket connection after
+// it has been open for the given duration (e.g. 23h before the 24h CLOB WS v2
+// hard close). Rotation dials a replacement connection before closing the old
+// one and replays subscriptions. Set d <= 0 to disable.
+func WithMaxConnectionLifetime(d time.Duration) Option {
+	return func(clt *Client) {
+		clt.maxConnectionLifetime = d
 	}
 }
 

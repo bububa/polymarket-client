@@ -27,11 +27,13 @@ type SplitPositionRequest struct {
 	Partition []*big.Int
 	// Amount is the pUSD amount, in base units, to split into a full outcome set.
 	Amount *big.Int
+	// NegRisk routes the split through NegRiskCTFCollateralAdapter instead of CTFCollateralAdapter.
+	NegRisk bool
 }
 
 // SplitBinary returns a splitPosition request for a standard binary Polymarket market.
-func SplitBinary(collateral common.Address, conditionID common.Hash, amount *big.Int) SplitPositionRequest {
-	return SplitPositionRequest{
+func SplitBinary(collateral common.Address, conditionID common.Hash, amount *big.Int) *SplitPositionRequest {
+	return &SplitPositionRequest{
 		CollateralToken:    collateral,
 		ParentCollectionID: common.Hash{},
 		ConditionID:        conditionID,
@@ -52,11 +54,13 @@ type MergePositionsRequest struct {
 	Partition []*big.Int
 	// Amount is the number of full outcome sets to merge, in base units.
 	Amount *big.Int
+	// NegRisk routes the merge through NegRiskCTFCollateralAdapter instead of CTFCollateralAdapter.
+	NegRisk bool
 }
 
 // MergeBinary returns a mergePositions request for a standard binary Polymarket market.
-func MergeBinary(collateral common.Address, conditionID common.Hash, amount *big.Int) MergePositionsRequest {
-	return MergePositionsRequest{
+func MergeBinary(collateral common.Address, conditionID common.Hash, amount *big.Int) *MergePositionsRequest {
+	return &MergePositionsRequest{
 		CollateralToken:    collateral,
 		ParentCollectionID: common.Hash{},
 		ConditionID:        conditionID,
@@ -78,8 +82,8 @@ type RedeemPositionsRequest struct {
 }
 
 // RedeemBinary returns a redeemPositions request for a resolved binary Polymarket market.
-func RedeemBinary(collateral common.Address, conditionID common.Hash) RedeemPositionsRequest {
-	return RedeemPositionsRequest{
+func RedeemBinary(collateral common.Address, conditionID common.Hash) *RedeemPositionsRequest {
+	return &RedeemPositionsRequest{
 		CollateralToken:    collateral,
 		ParentCollectionID: common.Hash{},
 		ConditionID:        conditionID,

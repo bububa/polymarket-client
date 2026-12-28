@@ -138,7 +138,8 @@ func TestOrderBuilderV2_GoldenBuildLimitOrderAmountsAndDefaults(t *testing.T) {
 			)
 			builder := NewOrderBuilder(client)
 
-			order, err := builder.BuildOrder(OrderArgsV2{
+			var order SignedOrder
+			err = builder.BuildOrder(&OrderArgsV2{
 				TokenID:       vector.Input.TokenID,
 				Price:         formatFloatForTest(vector.Input.Price),
 				Size:          formatFloatForTest(vector.Input.Size),
@@ -146,10 +147,10 @@ func TestOrderBuilderV2_GoldenBuildLimitOrderAmountsAndDefaults(t *testing.T) {
 				Expiration:    strconv.FormatInt(vector.Input.Expiration, 10),
 				SignatureType: &sigType,
 				Maker:         vector.Input.Funder,
-			}, CreateOrderOptions{
+			}, &CreateOrderOptions{
 				TickSize: vector.Input.TickSize,
 				NegRisk:  vector.Input.NegRisk,
-			})
+			}, &order)
 			if err != nil {
 				t.Fatalf("BuildOrder: %v", err)
 			}
@@ -185,13 +186,9 @@ func TestOrderBuilderV2_GoldenBuildLimitOrderAmountsAndDefaults(t *testing.T) {
 	}
 }
 
-// TestBuildMarketOrder_IntentionallyDivergesFromPyClobClientV2 documents the
-// deliberate market-order rounding difference.
-//
-// py-clob-client-v2 and this Go SDK can produce different market-order
-// maker/taker amounts. That also means the final EIP-712 signature differs.
-// This test keeps the difference visible while still validating stable fields.
-func TestBuildMarketOrder_IntentionallyDivergesFromPyClobClientV2(t *testing.T) {
+// Compare BUY to the reference. The legacy SELL fixture uses a different
+// effective price than its input, so assert the exact Go price floor separately.
+func TestBuildMarketOrder_GoldenAmounts(t *testing.T) {
 	found := false
 
 	for _, vector := range loadGoldenVectors(t) {
@@ -215,17 +212,18 @@ func TestBuildMarketOrder_IntentionallyDivergesFromPyClobClientV2(t *testing.T) 
 			)
 			builder := NewOrderBuilder(client)
 
-			order, err := builder.BuildMarketOrder(MarketOrderArgsV2{
+			var order SignedOrder
+			err = builder.BuildMarketOrder(&MarketOrderArgsV2{
 				TokenID:       vector.Input.TokenID,
 				Price:         formatFloatForTest(vector.Input.Price),
 				Amount:        formatFloatForTest(vector.Input.Amount),
 				Side:          Side(vector.Input.Side),
 				SignatureType: &sigType,
 				Maker:         vector.Input.Funder,
-			}, CreateOrderOptions{
+			}, &CreateOrderOptions{
 				TickSize: vector.Input.TickSize,
 				NegRisk:  vector.Input.NegRisk,
-			})
+			}, &order)
 			if err != nil {
 				t.Fatalf("BuildMarketOrder: %v", err)
 			}
@@ -246,19 +244,13 @@ func TestBuildMarketOrder_IntentionallyDivergesFromPyClobClientV2(t *testing.T) 
 			}
 			assertEqual(t, "side", expectedSide, order.Side)
 
-			if order.MakerAmount.String() == expected.MakerAmount &&
-				order.TakerAmount.String() == expected.TakerAmount {
-				t.Fatalf("%s no longer diverges from py-clob-client-v2; consider enabling strict market-order golden comparison", vector.Name)
+			assertEqual(t, "makerAmount", expected.MakerAmount, order.MakerAmount.String())
+			if expectedSide == Buy {
+				assertEqual(t, "takerAmount", expected.TakerAmount, order.TakerAmount.String())
+			} else {
+				// Selling 10 shares at 0.58 requires at least 5.80 pUSD.
+				assertEqual(t, "takerAmount", "5800000", order.TakerAmount.String())
 			}
-
-			t.Logf(
-				"%s intentionally diverges from py-clob-client-v2 market amounts: official maker/taker=%s/%s, go maker/taker=%s/%s",
-				vector.Name,
-				expected.MakerAmount,
-				expected.TakerAmount,
-				order.MakerAmount.String(),
-				order.TakerAmount.String(),
-			)
 		})
 	}
 

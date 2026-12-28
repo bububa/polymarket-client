@@ -2,6 +2,7 @@ package ws
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 
 	"github.com/bububa/polymarket-client/clob"
@@ -9,11 +10,21 @@ import (
 	pmtypes "github.com/bububa/polymarket-client/shared"
 )
 
+// Decimal is the shared exact decimal JSON type.
+type Decimal = pmtypes.Decimal
+
+var (
+	// ErrNilOutput is returned when a caller passes a nil output pointer.
+	ErrNilOutput = errors.New("combo ws: output parameter must not be nil")
+	// ErrSessionClosed is returned when an operation is attempted on a closed session.
+	ErrSessionClosed = errors.New("combo ws: session closed")
+)
+
 type Event interface{ isEvent() }
 
 type QuoteRequestEvent struct{ combo.QuoteRequest }
 
-func (QuoteRequestEvent) isEvent() {}
+func (*QuoteRequestEvent) isEvent() {}
 
 type ConfirmationRequestEvent struct {
 	RFQID          combo.RFQID            `json:"rfq_id"`
@@ -32,7 +43,7 @@ type ConfirmationRequestEvent struct {
 	ConfirmBy      pmtypes.Int64          `json:"confirm_by"`
 }
 
-func (ConfirmationRequestEvent) isEvent() {}
+func (*ConfirmationRequestEvent) isEvent() {}
 
 type ExecutionUpdateEvent struct {
 	RFQID           combo.RFQID           `json:"rfq_id"`
@@ -40,7 +51,7 @@ type ExecutionUpdateEvent struct {
 	TransactionHash string                `json:"tx_hash"`
 }
 
-func (ExecutionUpdateEvent) isEvent() {}
+func (*ExecutionUpdateEvent) isEvent() {}
 
 type TradeEvent struct {
 	RFQID          combo.RFQID             `json:"rfq_id"`
@@ -54,14 +65,14 @@ type TradeEvent struct {
 	ExecutedAt     pmtypes.Int64           `json:"executed_at"`
 }
 
-func (TradeEvent) isEvent() {}
+func (*TradeEvent) isEvent() {}
 
 type UnknownEvent struct {
 	Type string
 	Raw  json.RawMessage
 }
 
-func (UnknownEvent) isEvent() {}
+func (*UnknownEvent) isEvent() {}
 
 type QuoteReference struct {
 	RFQID   combo.RFQID   `json:"rfq_id"`

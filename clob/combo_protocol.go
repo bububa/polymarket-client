@@ -7,7 +7,6 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/ethereum/go-ethereum/accounts/abi"
 	"github.com/ethereum/go-ethereum/crypto"
 )
 
@@ -44,23 +43,26 @@ func CanonicalizeComboLegs(legs []string) ([]*big.Int, error) {
 	return positions, nil
 }
 
+var (
+	comboLegsABIArgs      = mustABIArgs("uint256[]")
+	comboConditionABIArgs = mustABIArgs("uint256", "bytes")
+)
+
 // DeriveComboPositionContext derives the Combo condition and complementary IDs.
 func DeriveComboPositionContext(legs []string) (ComboPositionContext, error) {
 	canonical, err := CanonicalizeComboLegs(legs)
 	if err != nil {
 		return ComboPositionContext{}, err
 	}
-	uintArray, err := abi.NewType("uint256[]", "", nil)
-	if err != nil {
-		return ComboPositionContext{}, fmt.Errorf("polymarket: create combo legs abi type: %w", err)
-	}
-	encodedLegs, err := (abi.Arguments{{Type: uintArray}}).Pack(canonical)
+	return deriveComboPositionContextFromCanonical(canonical)
+}
+
+func deriveComboPositionContextFromCanonical(canonical []*big.Int) (ComboPositionContext, error) {
+	encodedLegs, err := comboLegsABIArgs.Pack(canonical)
 	if err != nil {
 		return ComboPositionContext{}, fmt.Errorf("polymarket: encode combo legs: %w", err)
 	}
-	uintType, _ := abi.NewType("uint256", "", nil)
-	bytesType, _ := abi.NewType("bytes", "", nil)
-	base, err := (abi.Arguments{{Type: uintType}, {Type: bytesType}}).Pack(big.NewInt(3), encodedLegs)
+	base, err := comboConditionABIArgs.Pack(big.NewInt(3), encodedLegs)
 	if err != nil {
 		return ComboPositionContext{}, fmt.Errorf("polymarket: encode combo condition: %w", err)
 	}

@@ -8,13 +8,15 @@
 
 ![banner](./docs/assets/banner.png)
 
+[Predictions migration notes](./docs/predictions-migration-2026-12-27.md) cover the breaking changes from v1.4.0. Fee schedules now come from `gamma.Market.FeeSchedule` or `clob.ClobMarketInfo.FeeDetails`. Track stream continuity with `Sequence()` and poll Relayer transactions by `TransactionID`.
+
 ## Features
 
-- **Complete CLOB v2 coverage** — market data, order management, positions, RFQ (request-for-quote), rewards, builder APIs
-- **WebSocket support** — live order book, price streams, and user order/trade events with auto-reconnect, market subscription updates/replay, heartbeat handling, and optional stale-connection detection
-- **Three-tier auth** — public (no auth), L1 (EIP-712 signatures), L2 (API key + passphrase + wallet signature)
-- **All Polymarket APIs** — CLOB, Relayer, Data, Gamma, Bridge
-- **Deposit wallet support** — `POLY_1271` CLOB order signing, balance/allowance updates, `WALLET-CREATE`, `WALLET` batch requests, and CTF helpers
+- **CLOB v2 & Protocol V2** — market data, Exchange V3 domain `"3"` signing, V2 positions, order management, wallet-wide order queries/cancels, session keys, rewards, builder APIs
+- **WebSocket & PolyBolt support** — `clob/ws` (live order book, beta v2 endpoints, `level`, 24h proactive lifetime rotation, stale detection) and `clob/ws/polybolt` (authenticated crypto/equity/TWAP prices, `market_status`, close-code-aware reconnect)
+- **Three-tier auth + readonly keys** — public (no auth), L1 (EIP-712 signatures), L2 (API key + passphrase + HMAC), plus readonly API key support
+- **Predictions APIs** — CLOB, Data API v2 (all 22 `/v2/*` endpoints), Gamma, Combos RFQ, Relayer, Bridge
+- **Deposit wallet & Session Keys** — `POLY_1271` & ERC-6492 session-signer order signing, `GET /balance-allowance/update` (`CONDITIONAL-V2`), `WALLET-CREATE`, `WALLET` batch requests, session-signer authorization/revocation, CTF & Protocol V2 helpers
 - **CTF transaction helpers** — direct RPC, SAFE/PROXY relayer, and deposit-wallet WALLET execution paths
 - **Zero live dependencies in tests** — most tests use `httptest.NewServer` and generated golden vectors; no live Polymarket calls are required
 - **Ethereum signing support** — EIP-712, relayer, Safe/proxy, and ERC-7739-style deposit wallet order signatures
@@ -25,7 +27,7 @@
 go get github.com/bububa/polymarket-client
 ```
 
-Requires **Go 1.22+**. The repository may test newer Go versions in CI.
+Requires **Go 1.26+**.
 
 ## Quick Start
 
@@ -44,19 +46,27 @@ import (
 func main() {
     client := clob.NewClient("") // defaults to CLOB v2 host
 
-    // Fetch market data
+    // Fetch market data (NegRisk is *bool so omitted fields are distinguishable from false)
     marketInfo := clob.ClobMarketInfo{ConditionID: "0xabc123"}
     if err := client.GetClobMarketInfo(context.Background(), &marketInfo); err != nil {
         panic(err)
     }
-    fmt.Printf("Market: %s (negRisk=%v)\n", marketInfo.ConditionID, marketInfo.NegRisk)
+    negRisk := marketInfo.NegRisk != nil && *marketInfo.NegRisk
+    fmt.Printf("Market: %s (version=%s, negRisk=%v)\n", marketInfo.ConditionID, marketInfo.Version, negRisk)
 
     // Get order book (out must have AssetID set)
+    // Use BestBid() / BestAsk() instead of Bids[0] / Asks[0], because CLOB orderbooks
+    // are not guaranteed to place the best price at index 0.
     book := clob.OrderBookSummary{AssetID: clob.String("token-id-here")}
     if err := client.GetOrderBook(context.Background(), &book); err != nil {
         panic(err)
     }
-    fmt.Printf("Best bid: %v, Best ask: %v\n", book.Bids[0].Price, book.Asks[0].Price)
+    if bestBid, ok := book.BestBid(); ok {
+        fmt.Printf("Best bid: %v\n", bestBid.Price)
+    }
+    if bestAsk, ok := book.BestAsk(); ok {
+        fmt.Printf("Best ask: %v\n", bestAsk.Price)
+    }
 }
 ```
 
@@ -94,16 +104,21 @@ func main() {
     b := clob.NewOrderBuilder(client)
 
     // Place a limit order (auto-fetches tickSize and negRisk)
-    resp, err := b.CreateAndPostOrderForToken(context.Background(), clob.OrderArgsV2{
+    var resp clob.PostOrderResponse
+    err = b.CreateAndPostOrderForToken(context.Background(), &clob.OrderArgsV2{
         TokenID: "your-token-id",
         Price:   "0.50",   // price per share
         Size:    "10.0",   // number of shares
         Side:    clob.Buy,
-    }, clob.GTC, nil)
+    }, clob.GTC, nil, &resp)
     if err != nil {
         panic(err)
     }
-    fmt.Printf("Order placed: %s (success=%v)\n", resp.OrderID, resp.Success)
+    if !resp.IsAccepted() {
+        fmt.Printf("Order rejected (%s) %s\n", resp.ErrorCode(), resp.ErrorMsg)
+        return
+    }
+    fmt.Printf("Order placed %s\n", resp.OrderID)
 }
 ```
 
@@ -113,21 +128,29 @@ For advanced use cases (pre-fetched market options, custom tick-size handling):
 b := clob.NewOrderBuilder(client)
 
 // Advanced: manually supply tickSize and negRisk
-args := clob.OrderArgsV2{
+args := &clob.OrderArgsV2{
     TokenID: "your-token-id",
     Price:   "0.50",
     Size:    "10.0",
     Side:    clob.Buy,
 }
-opts := clob.CreateOrderOptions{TickSize: "0.01", NegRisk: false}
+opts := &clob.CreateOrderOptions{TickSize: "0.01", NegRisk: false}
 
-order, err := b.BuildOrder(args, opts)
-if err != nil {
+var order clob.SignedOrder
+if err := b.BuildOrder(args, opts, &order); err != nil {
     panic(err)
 }
 
-// Then post manually
-resp, err := b.CreateAndPostOrder(ctx, args, opts, clob.GTC, nil)
+// Submit the same signed order after checking its exchange approval.
+if err := client.CheckOrderApproval(ctx, &order, opts); err != nil {
+    return err
+}
+var resp clob.PostOrderResponse
+err := client.PostOrder(ctx, &clob.PostOrderRequest{
+    Owner: client.Credentials().Key,
+    Order: order,
+    OrderType: clob.GTC,
+}, &resp)
 ```
 
 > **Note**: `OrderBuilder` only constructs, validates, signs, and optionally
@@ -135,25 +158,65 @@ resp, err := b.CreateAndPostOrder(ctx, args, opts, clob.GTC, nil)
 > open-order capacity. The caller is responsible for ensuring sufficient
 > funds before posting.
 
+### Read placement results
+
+Always check the returned error before inspecting a receipt. If `errors.Is(err, clob.ErrInvalidOrderDetails)`, keep the accepted receipt and reconcile its fills before taking further action. A negative amount or blank trade ID does not reverse acceptance. If `errors.Is(err, clob.ErrOrderResultUnknown)`, reconcile affected orders before retrying. When response and request counts match, valid receipts keep their indices even if another element is invalid. If counts differ, results are in server order only. Reconcile every order before retrying. For a valid receipt use `resp.IsAccepted()` to distinguish an accepted order from a placement rejection.
+
+`resp.ErrorCode()` classifies single and batch receipts without changing their JSON fields. It returns `clob.OrderErrorNone` for accepted orders and `clob.OrderErrorUnknown` for unrecognized rejections. Use the [typed rejection codes](docs-site/api/clob.md#order-rejection-codes) for branching. `resp.ErrorMsg` is a plain string containing the venue's text. It may be empty for a canceled or unmatched order. JSON exports include `errorMsg` even when empty. Acceptance requires the exact lowercase placement status and an empty message. Reconcile a connection loss after writing the request before retrying.
+
+`MakingAmount` and `TakingAmount` are optional `*clob.Decimal` values. The alias points to `shared.Decimal`, which embeds `decimal.Decimal` and writes exact values as JSON strings in wire units. Check for `nil` before using them. A supplied empty string counts as zero. For six-decimal fixed-point values, `resp.MakingAmount.Shift(-6)` converts to display units. Read `OpenOrder.SizeMatched` for cumulative fills. Order queries return `Price`, `OriginalSize` and `SizeMatched` as exact `clob.Decimal` values. CLOB `Trade` and user-channel `TradeEvent` use the same type for price and size, as do `MakerOrder.Price` and `MakerOrder.MatchedAmount`. Compare them using `Equal` or `Cmp` on the embedded decimal. See the [migration notes](docs/predictions-migration-2026-12-27.md) for nullable market fields.
+
+`hashes, err := client.WaitForOrderFillSettlement(ctx, &resp)` waits only for trade IDs in the placement receipt. It recognizes both `TRADE_STATUS_CONFIRMED` and `CONFIRMED`, skips failed fills, returns `clob.ErrOrderFillsFailed` when all fail and defaults to a 30-second timeout if the context has no deadline. A timeout leaves the placement unchanged.
+
+### Check approvals before posting
+
+Structured Protocol V2 IDs automatically select ExchangeV3 and domain `"3"` for both order builders, `SignOrder` and `SignDepositWalletOrder`. Set `NegRisk` for V1 negative-risk markets. For a session key, configure `clob.WithSessionWallet(wallet)` with the trusted deposit wallet address from your account configuration. This enables session signing and binds the wallet for order signing, single and batch submission, wallet batch signing and approval checks. Use an owner client for `GetSessionSigners`. Owner checks use the signer's EOA, proxy, Safe or derived Beacon/UUPS wallet.
+
+Market SELL orders round shares down to two decimal places and use the tick's proceeds precision to protect the price floor. At tick `0.0025`, selling `1.01` shares at `0.3725` requests exactly `0.376225`. A manually omitted tick keeps four-decimal upward rounding. Automatic helpers require valid tick and applicable NegRisk responses.
+
+Use the same market options for signing and checking. `CheckOrderApproval` reads the authenticated account's cached allowances. It never increases an allowance, sends a transaction or checks available funds. The BUY check applies the maximum pUSD allowance rule announced for December 29, 2026. SELL checks the position operator for the selected exchange.
+
+```go
+var order clob.SignedOrder
+if err := b.BuildOrder(args, opts, &order); err != nil {
+    return err
+}
+if err := client.CheckOrderApproval(ctx, &order, opts); err != nil {
+    var approval *clob.OrderApprovalError
+    if errors.As(err, &approval) {
+        log.Printf("check %s approval for %s (reported amount %q)",
+            approval.AssetType, approval.Spender.Hex(), approval.Amount)
+    }
+    return err
+}
+```
+
+After an independent approval or revocation, call `UpdateBalanceAllowance` and handle errors before checking again. An empty successful refresh carries no balance information.
+
 ### Using Other APIs
 
 ```go
-// Data API — positions, trades, activity (no auth)
+// Data API v2 — positions, trades, activity, PnL, prices history (no auth)
 import "github.com/bububa/polymarket-client/data"
 
 dataClient := data.New(data.Config{})
-positions, _ := dataClient.GetPositions(ctx, data.PositionParams{User: "0x..."})
+var positionsPage data.Page[data.Position]
+_ = dataClient.GetPositions(ctx, &data.PositionParams{User: "0x...", Limit: 50}, &positionsPage)
 
-// Gamma API — events, markets search, tags (no auth)
+// Gamma API — events, markets search, clarifications, tiers (no auth)
 import "github.com/bububa/polymarket-client/gamma"
 
 gammaClient := gamma.New(gamma.Config{})
-markets, _ := gammaClient.GetMarkets(ctx, gamma.MarketFilterParams{/* ... */})
-eventPage, _ := gammaClient.ListEventsKeyset(ctx, gamma.EventKeysetParams{Limit: 100})
-marketPage, _ := gammaClient.ListMarketsKeyset(ctx, gamma.MarketKeysetParams{Limit: 100})
+var announcements gamma.MarketNotificationsPage
+_ = gammaClient.ListMarketNotifications(ctx, &gamma.MarketNotificationParams{Limit: 20}, &announcements)
+var eventPage gamma.EventKeysetPage
+_ = gammaClient.ListEventsKeyset(ctx, &gamma.EventKeysetParams{Limit: 100}, &eventPage)
+var marketPage gamma.MarketKeysetPage
+_ = gammaClient.ListMarketsKeyset(ctx, &gamma.MarketKeysetParams{Limit: 100}, &marketPage)
 eventTags, _ := gammaClient.GetEventTags(ctx, 123)
+marketTags, _ := gammaClient.GetMarketTags(ctx, 456)
 
-// Relayer API — submit signed transactions (L1 auth via API key)
+// Relayer API — submit signed transactions (Relayer API key or Builder credentials)
 import "github.com/bububa/polymarket-client/relayer"
 
 relayerClient := relayer.New(relayer.Config{
@@ -163,11 +226,14 @@ relayerClient := relayer.New(relayer.Config{
     },
 })
 
-// Bridge API — deposit, withdraw, bridge status (no auth)
+// Bridge API — deposit, withdraw, cursor-paginated status (optional X-Builder-Code)
 import "github.com/bububa/polymarket-client/bridge"
 
-bridgeClient := bridge.New(bridge.Config{})
-assets, _ := bridgeClient.GetSupportedAssets(ctx, &bridge.SupportedAssetsResponse{})
+bridgeClient := bridge.New(bridge.Config{
+    BuilderCode: "0x00000000000000000000000000000000000000000000000000000000abcd1234",
+})
+var assets bridge.SupportedAssetsResponse
+_ = bridgeClient.GetSupportedAssets(ctx, &assets)
 ```
 
 ### Deposit Wallet Relayer Examples
@@ -212,7 +278,7 @@ err = client.SplitPositionWithDepositWallet(ctx, &clob.SplitPositionRequest{
     Amount:             big.NewInt(1_000_000),
 }, &clob.DepositWalletCTFArgs{
     DepositWallet: "0xDepositWalletAddress",
-    Deadline:      "1760000000",
+    Deadline:      strconv.FormatInt(time.Now().Add(time.Hour).Unix(), 10),
     Metadata:      "split-position",
 }, &resp)
 if err != nil {
@@ -225,18 +291,18 @@ Use `DepositWalletBatch` / `DepositWalletBatchRelayerRequest` only when you need
 
 ## Package Overview
 
-| Package                               | Purpose                                                  | Default Host                                 | Auth Required       |
-| ------------------------------------- | -------------------------------------------------------- | -------------------------------------------- | ------------------- |
-| [`clob`](#clob-package)               | CLOB v2 — orders, markets, positions, RFQ                | `https://clob.polymarket.com`                | Depends on endpoint |
-| [`clob/ws`](#clobws-package)          | WebSocket live order book, prices & user events          | `wss://ws-subscriptions-clob.polymarket.com` | L2 (user only)      |
-| [`clob/ws/rtds`](#clobwsrtds-package) | WebSocket real-time data subscriptions                   | _(see rtds package)_                         | None                |
-| [`combo`](#combo-package)             | Combo market discovery and maker RFQ REST                | `https://combos-rfq-api.polymarket.com`      | Maker writes only   |
-| [`combo/ws`](#combo-package)          | Authenticated Combo RFQ quoter session                   | `wss://combos-rfq-gateway-quoter.polymarket.com/ws/rfq` | CLOB credentials |
-| [`relayer`](#relayer-package)         | Submit signed on-chain transactions                      | `https://relayer-v2.polymarket.com`          | API key             |
-| [`data`](#data-package)               | Positions, trades, activity, leaderboard                 | `https://data-api.polymarket.com`            | None                |
-| [`gamma`](#gamma-package)             | Market search, events, tags, profiles                    | `https://gamma-api.polymarket.com`           | None                |
-| [`bridge`](#bridge-package)           | Bridge API — deposit, withdraw, quotes                   | `https://bridge.polymarket.com`              | None                |
-| [`shared`](#shared-package)           | Shared scalar types (`String`, `Int`, `Float64`, `Time`) | —                                            | —                   |
+| Package                                       | Purpose                                                           | Default Host                                             | Auth Required        |
+| --------------------------------------------- | ----------------------------------------------------------------- | -------------------------------------------------------- | -------------------- |
+| [`clob`](#clob-package)                       | CLOB v2 & Protocol V2 — orders, markets, positions, session keys  | `https://clob.polymarket.com`                            | Depends on endpoint  |
+| [`clob/ws`](#websocket-clobws)                | WebSocket live order book, prices & user events                   | `wss://ws-subscriptions-clob.polymarket.com`             | L2 (user only)       |
+| [`clob/ws/polybolt`](#polybolt-websocket-clobwspolybolt) | PolyBolt live crypto/equity/TWAP prices & esports feeds | `wss://ws-live-v2.polymarket.com/ws`                     | CLOB credentials or access token (+ CL key) |
+| [`combo`](#combo-package)                     | Combo market discovery and maker RFQ REST                         | `https://combos-rfq-api.polymarket.com`                  | Maker writes only    |
+| [`combo/ws`](#combo-package)                  | Authenticated Combo RFQ quoter session                            | `wss://combos-rfq-gateway-quoter.polymarket.com/ws/rfq`  | CLOB credentials     |
+| [`relayer`](#relayer-package)                 | Submit signed on-chain transactions & session-key authorizations  | `https://relayer-v2.polymarket.com`                      | API key / Builder    |
+| [`data`](#using-other-apis)                   | Data API v2 — positions, snapshots, trades, activity, PnL, prices | `https://data-api.polymarket.com`                        | None                 |
+| [`gamma`](#using-other-apis)                  | Market search, events, tags, clarifications, tiers, profiles      | `https://gamma-api.polymarket.com`                       | None                 |
+| [`bridge`](#using-other-apis)                 | Bridge API — deposit, withdraw, quotes, paginated status          | `https://bridge.polymarket.com`                          | None                 |
+| `shared`                                      | Shared scalar types including `Decimal` and `String`          | —                                                        | —                    |
 
 ## Authentication
 
@@ -246,7 +312,7 @@ Polymarket uses three authentication levels:
 | ---------------- | ------------- | ---------------------------------------- | ------------------------------ |
 | **AuthNone (0)** | Public access | No headers                               | Market data, orderbook, prices |
 | **AuthL1 (1)**   | Wallet-signed | EIP-712 signature of timestamp + nonce   | `CreateAPIKey`, `DeriveAPIKey` |
-| **AuthL2 (2)**   | Full trading  | API key + HMAC-secret + wallet signature | Orders, trades, positions, RFQ |
+| **AuthL2 (2)**   | Full trading  | API key + passphrase + HMAC-SHA256 + signer address | Orders, trades, balance/allowance, heartbeats, session signers |
 
 L2 auth requires BOTH a `polyauth.Signer` (from your private key) AND `Credentials` (API key, secret, passphrase).
 
@@ -265,7 +331,7 @@ client := clob.NewClient("",
 
 // Create new API key (L1 — wallet-signed)
 var creds clob.Credentials
-err := client.CreateAPIKey(ctx, nonce, &creds)
+err = client.CreateAPIKey(ctx, nonce, &creds)
 // Use returned credentials for L2 requests
 ```
 
@@ -329,6 +395,9 @@ func main() {
         clob.WithRelayerClient(relayerClient),
     )
 
+    // Defaults to ERC-1967 Beacon derivation (use DeriveUupsDepositWalletAddress
+    // for legacy UUPS wallets, or client.ResolveDepositWalletAddress(ctx, owner)
+    // to auto-detect via factory beacon() on-chain).
     depositWallet, err := client.DeriveDepositWalletAddress()
     if err != nil {
         panic(err)
@@ -377,7 +446,7 @@ func main() {
     }
 
     var allowance clob.BalanceAllowanceResponse
-    err = client.UpdateBalanceAllowance(ctx, clob.BalanceAllowanceParams{
+    err = client.UpdateBalanceAllowance(ctx, &clob.BalanceAllowanceParams{
         AssetType:     clob.AssetCollateral,
         SignatureType: clob.SignatureTypePoly1271,
     }, &allowance)
@@ -388,14 +457,15 @@ func main() {
     b := clob.NewOrderBuilder(client)
     sigType := clob.SignatureTypePoly1271
 
-    orderResp, err := b.CreateAndPostOrderForToken(ctx, clob.OrderArgsV2{
+    var orderResp clob.PostOrderResponse
+    err = b.CreateAndPostOrderForToken(ctx, &clob.OrderArgsV2{
         TokenID:       "token-id",
         Price:         "0.42",
         Size:          "10",
         Side:          clob.Buy,
         SignatureType: &sigType,
         Maker:         depositWallet.Hex(),
-    }, clob.GTC, nil)
+    }, clob.GTC, nil, &orderResp)
     if err != nil {
         panic(err)
     }
@@ -414,17 +484,18 @@ if err != nil {
     panic(err)
 }
 
-order, err := b.BuildOrder(clob.OrderArgsV2{
+var order clob.SignedOrder
+err = b.BuildOrder(&clob.OrderArgsV2{
     TokenID:       "token-id",
     Price:         "0.42",
     Size:          "10",
     Side:          clob.Buy,
     SignatureType: &sigType,
     Maker:         depositWallet.Hex(),
-}, clob.CreateOrderOptions{
+}, &clob.CreateOrderOptions{
     TickSize: "0.01",
     NegRisk:  false,
-})
+}, &order)
 if err != nil {
     panic(err)
 }
@@ -434,7 +505,7 @@ After funding or changing approvals for a deposit wallet, refresh balance/allowa
 
 ```go
 var allowance clob.BalanceAllowanceResponse
-err := client.UpdateBalanceAllowance(ctx, clob.BalanceAllowanceParams{
+err := client.UpdateBalanceAllowance(ctx, &clob.BalanceAllowanceParams{
     AssetType:     clob.AssetCollateral,
     SignatureType: clob.SignatureTypePoly1271,
 }, &allowance)
@@ -443,7 +514,7 @@ if err != nil {
 }
 
 // Conditional-token allowance refresh also includes token_id.
-err = client.UpdateBalanceAllowance(ctx, clob.BalanceAllowanceParams{
+err = client.UpdateBalanceAllowance(ctx, &clob.BalanceAllowanceParams{
     AssetType:     clob.AssetConditional,
     TokenID:       "token-id",
     SignatureType: clob.SignatureTypePoly1271,
@@ -455,59 +526,63 @@ err = client.UpdateBalanceAllowance(ctx, clob.BalanceAllowanceParams{
 
 ### Market Data (No Auth)
 
-| Method                         | Endpoint                       | Description                          |
-| ------------------------------ | ------------------------------ | ------------------------------------ |
-| `GetOk`                        | `/ok`                          | Health check                         |
-| `GetVersion`                   | `/version`                     | API version                          |
-| `GetServerTime`                | `/time`                        | Server timestamp                     |
-| `GetMarkets`                   | `/markets`                     | Paginated markets (full details)     |
-| `GetSimplifiedMarkets`         | `/simplified-markets`          | Paginated markets (simplified)       |
-| `GetSamplingMarkets`           | `/sampling-markets`            | Paginated sampled markets            |
-| `GetSamplingSimplifiedMarkets` | `/sampling-simplified-markets` | Paginated sampled simplified markets |
-| `GetMarket`                    | `/markets/:id`                 | Single market by condition ID        |
-| `GetMarketByToken`             | `/markets-by-token/:id`        | Single market by token ID            |
-| `GetClobMarketInfo`            | `/clob-markets/:id`            | CLOB metadata for market             |
-| `GetOrderBook`                 | `/book`                        | Order book for token                 |
-| `GetOrderBooks`                | `/books`                       | Batch order books (POST)             |
-| `GetMidpoint`                  | `/midpoint`                    | Midpoint price for token             |
-| `GetMidpoints`                 | `/midpoints`                   | Batch midpoint prices (POST)         |
-| `GetPrice`                     | `/price`                       | Last price by token + side           |
-| `GetPrices`                    | `/prices`                      | Batch last prices (POST)             |
-| `GetSpread`                    | `/spread`                      | Bid-ask spread for token             |
-| `GetSpreads`                   | `/spreads`                     | Batch spreads (POST)                 |
-| `GetLastTradePrice`            | `/last-trade-price`            | Most recent trade for token          |
-| `GetLastTradesPrices`          | `/last-trades-prices`          | Batch last trade prices (POST)       |
-| `GetTickSize`                  | `/tick-size`                   | Min price increment by token         |
-| `GetTickSizeByTokenID`         | `/tick-size/:id`               | Min price increment by token ID      |
-| `GetNegRisk`                   | `/neg-risk`                    | Neg-risk flag for token              |
-| `GetFeeRate`                   | `/fee-rate`                    | Fee rate for token                   |
-| `GetFeeRateByTokenID`          | `/fee-rate/:id`                | Fee rate by token ID                 |
-| `GetPricesHistory`             | `/prices-history`              | Historical price data                |
-| `GetBatchPricesHistory`        | `/batch-prices-history`        | Batch price history (POST)           |
-| `GetMarketTradesEvents`        | `/markets/live-activity/:id`   | Live trade activity for market       |
+| Method                         | Endpoint                       | Description                                 |
+| ------------------------------ | ------------------------------ | ------------------------------------------- |
+| `GetOk`                        | `/ok`                          | Health check                                |
+| `GetVersion`                   | `/version`                     | API version                                 |
+| `GetServerTime`                | `/time`                        | Server timestamp                            |
+| `GetGeoblock`                  | `/api/geoblock`                | Geographic restriction status               |
+| `GetSimplifiedMarkets`         | `/simplified-markets`          | Paginated markets (simplified)              |
+| `GetSamplingMarkets`           | `/sampling-markets`            | Paginated sampled markets                   |
+| `GetSamplingSimplifiedMarkets` | `/sampling-simplified-markets` | Paginated sampled simplified markets        |
+| `GetMarketByToken`             | `/markets-by-token/:id`        | Single market by token ID                   |
+| `GetClobMarketInfo`            | `/clob-markets/:id`            | CLOB metadata for market                    |
+| `GetOrderBook`                 | `/book`                        | Order book for token                        |
+| `GetOrderBooks` / `GetOrderBooksByQuery` | `/books` (POST)  | Batch order books                           |
+| `GetMidpoint`                  | `/midpoint`                    | Midpoint price for token                    |
+| `GetMidpoints` / `GetMidpointsByQuery` | `/midpoints` (POST)| Batch midpoint prices                       |
+| `GetPrice`                     | `/price`                       | Quote by token + side                  |
+| `GetPrices` / `GetPricesByQuery` | `/prices` (POST)         | Batch quotes by side                           |
+| `GetSpread`                    | `/spread`                      | Bid-ask spread for token                    |
+| `GetSpreads`                   | `/spreads`                     | Batch spreads (POST)                        |
+| `GetLastTradePrice`            | `/last-trade-price`            | Most recent trade for token                 |
+| `GetLastTradesPrices` / `GetLastTradesPricesByQuery` | `/last-trades-prices` (POST) | Batch last trade prices (max 500)     |
+| `GetTickSize`                  | `/tick-size`                   | Min price increment by token                |
+| `GetTickSizeByTokenID`         | `/tick-size/:id`               | Min price increment by token ID             |
+| `GetNegRisk` / `GetNegRiskByTokenID` | `/neg-risk`, `/neg-risk/:id` | Neg-risk flag for token                   |
+| `GetMarketTradesEvents`        | `/markets/live-activity/:id`   | Live trade activity for market              |
+| `GetMarketsLiveActivity`       | `/markets/live-activity`       | Batch live trade activity (POST)            |
+
+The four market-data `ByQuery` methods above send read-only POST arrays because the documented GET queries returned HTTP 400. Supply a side for every price request. For both quotes, pass `[]clob.BookParams{{TokenID: id, Side: clob.Buy}, {TokenID: id, Side: clob.Sell}}` to `GetPrices`. Check returned token IDs because a batch may omit unavailable books.
 
 ### Orders & Trading (AuthL2)
 
-| Method                   | Endpoint                     | Description                                   |
-| ------------------------ | ---------------------------- | --------------------------------------------- |
-| `PostOrder`              | `/order`                     | Submit single order                           |
-| `PostOrders`             | `/orders`                    | Submit batch orders (`postOnly`, `deferExec`) |
-| `CancelOrder`            | `/order`                     | Cancel by order ID                            |
-| `CancelOrders`           | `/orders`                    | Cancel multiple orders                        |
-| `CancelAll`              | `/cancel-all`                | Cancel all user orders                        |
-| `CancelMarketOrders`     | `/cancel-market-orders`      | Cancel by market                              |
-| `GetOrder`               | `/data/order/:id`            | Get order by ID                               |
-| `GetOpenOrders`          | `/data/orders`               | List open orders from the current page        |
-| `GetOpenOrdersPage`      | `/data/orders`               | Return the paginated open-order response      |
-| `GetPreMigrationOrders`  | `/data/pre-migration-orders` | Pre-v2 migration orders                       |
-| `GetTrades`              | `/data/trades`               | List user trades                              |
-| `IsOrderScoring`         | `/order-scoring`             | Check if order is scoring                     |
-| `AreOrdersScoring`       | `/orders-scoring`            | Batch scoring check                           |
-| `GetBalanceAllowance`    | `/balance-allowance`         | Token balance + allowance                     |
-| `UpdateBalanceAllowance` | `/balance-allowance/update`  | Update token allowance                        |
-| `GetNotifications`       | `/notifications`             | User notifications                            |
-| `DropNotifications`      | `/notifications`             | Mark notifications read                       |
-| `SendHeartbeat`          | `/heartbeats`                | Send heartbeat                                |
+| Method                   | Endpoint                     | Description                                                   |
+| ------------------------ | ---------------------------- | ------------------------------------------------------------- |
+| `GetRateLimitTier`       | `/v1/user/rate-limit-tier`   | Current API key rate-limit tier (incl. `RateLimitMultiplier` & `EffectiveLimits`) |
+| `PostOrder`              | `/order`                     | Submit single order (supports `postOnly`, `deferExec`, `PostOrderResponse.IsAccepted()`) |
+| `PostOrders`             | `/orders`                    | Submit batch orders (1..15 orders; per-order JSON flags)      |
+| `CancelOrder`            | `/order`                     | Cancel by order ID                                            |
+| `CancelOrders`           | `/orders`                    | Cancel multiple orders (1..1000 IDs)                          |
+| `CancelAll`              | `/cancel-all`                | Cancel all orders for the current API key                     |
+| `CancelMarketOrders`     | `/cancel-market-orders`      | Cancel by market                                              |
+| `CancelWalletOrders`     | `/cancel-wallet-orders`      | Cancel deposit-wallet orders across API keys / session keys   |
+| `GetOrder`               | `/data/order/:id`            | Get order by ID                                               |
+| `GetOpenOrders`          | `/data/orders`               | List open orders from the current page                        |
+| `GetOpenOrdersPage`      | `/data/orders`               | Return paginated open orders (`asset_id` requires `market`)   |
+| `GetWalletOpenOrders`    | `/data/wallet-open-orders`   | List deposit-wallet open orders across API keys / session keys|
+| `GetTrades` | `/data/trades` | List user trades. Repeated cursors return `ErrTradeCursorRepeated` |
+| `WaitForOrderFillSettlement` | `/data/trades?id=…` | Wait for placement fills and return confirmed hashes |
+| `IsOrderScoring`         | `/order-scoring`             | Check if order is scoring                                     |
+| `AreOrdersScoring` / `AreOrdersScoringByQuery` | `/orders-scoring` (POST/GET) | Batch scoring check                           |
+| `GetBalanceAllowance`    | `/balance-allowance`         | Token balance + allowance (`COLLATERAL`/`CONDITIONAL`/`CONDITIONAL-V2`) |
+| `CheckOrderApproval` | `GET /balance-allowance` | Read-only check for a signed order and its exchange |
+| `UpdateBalanceAllowance` | `GET /balance-allowance/update` | Refresh token allowance (`signature_type=0..3` always sent) |
+| `GetNotifications`       | `/notifications`             | User notifications (`signature_type` supported)               |
+| `DropNotifications`      | `/notifications`             | Mark notifications read                                       |
+| `SendHeartbeat`          | `POST /v1/heartbeats`        | Send rotating heartbeat (`heartbeat_id`)                      |
+| `GetSessionSigners`      | `GET /v1/user/session-signers` | List deposit-wallet session signers                         |
+| `AuthorizeSessionSigner` / `RevokeSessionSigner` | Relayer `/v1/session-signers/*` | Manage deposit-wallet session keys        |
 
 ### Auth & Account Management
 
@@ -534,67 +609,55 @@ The `OrderBuilder` provides a high-level API that automatically fetches
 b := clob.NewOrderBuilder(client)
 
 // Limit order — auto-fetches tickSize + negRisk
-resp, err := b.CreateAndPostOrderForToken(ctx, clob.OrderArgsV2{
+var resp clob.PostOrderResponse
+err := b.CreateAndPostOrderForToken(ctx, &clob.OrderArgsV2{
     TokenID: "token-id",
     Price:   "0.50",
     Size:    "10.0",
     Side:    clob.Buy,
-}, clob.GTC, nil)
+}, clob.GTC, nil, &resp)
 
 // Market order — Amount is USDC for BUY, shares for SELL
-resp, err := b.CreateAndPostMarketOrderForToken(ctx, clob.MarketOrderArgsV2{
+err = b.CreateAndPostMarketOrderForToken(ctx, &clob.MarketOrderArgsV2{
     TokenID: "token-id",
     Price:   "0.50",   // worst-price limit
     Amount:  "100",    // BUY: USDC to spend / SELL: shares to sell
     Side:    clob.Buy,
-}, clob.FOK, nil)
+}, clob.FOK, nil, &resp)
 ```
+
+`MaxSpend` on market BUYs estimates a fee-inclusive budget. Token-based builders require `Price` by default. Set `AutoPrice: true` to derive an omitted price from order-book depth. Depth pricing accumulates fees across consumed asks and rounds the final maker amount down to cents. For a price alone, call `client.EstimateMarketPrice(ctx, &args, clob.FOK)` with an empty price. To keep the budgeted principal, call `client.PreviewMarketOrder(ctx, &args, clob.FOK, &preview)` and check `preview.CanBuildExplicit` before passing `&preview.Order` to the builder. A positive `min_order_size` is required for depth pricing. Set `ConservativeBudget: true` with `MaxSpend` to reserve fees across the price grid. This is still an estimate. Copying only the price loses the per-level fee calculation. An explicit `Price` always sets the maximum BUY price or minimum SELL price, even with `AutoPrice` enabled. See [market order pricing and fee inputs](docs-site/api/clob.md#market-orders).
 
 **Token-based builders** (auto-fetch market options, build + sign only):
 
 ```go
 // Build only (no submit)
-order, err := b.BuildOrderForToken(ctx, clob.OrderArgsV2{...})
-marketOrder, err := b.BuildMarketOrderForToken(ctx, clob.MarketOrderArgsV2{...})
+var order, marketOrder clob.SignedOrder
+err := b.BuildOrderForToken(ctx, &clob.OrderArgsV2{...}, &order)
+err = b.BuildMarketOrderForToken(ctx, &clob.MarketOrderArgsV2{...}, &marketOrder)
 ```
 
 **Advanced builders** (manually supply tickSize and negRisk):
 
 ```go
-args := clob.OrderArgsV2{TokenID: "...", Price: "0.50", Size: "10.0", Side: clob.Buy}
-opts := clob.CreateOrderOptions{TickSize: "0.01", NegRisk: false}
+args := &clob.OrderArgsV2{TokenID: "...", Price: "0.50", Size: "10.0", Side: clob.Buy}
+opts := &clob.CreateOrderOptions{TickSize: "0.01", NegRisk: false}
 
-order, err := b.BuildOrder(args, opts)
-marketOrder, err := b.BuildMarketOrder(clob.MarketOrderArgsV2{...}, opts)
-resp, err := b.CreateAndPostOrder(ctx, args, opts, clob.GTC, nil)
-resp, err := b.CreateAndPostMarketOrder(ctx, mktArgs, opts, clob.FOK, nil)
+var order, marketOrder clob.SignedOrder
+var resp clob.PostOrderResponse
+err := b.BuildOrder(args, opts, &order)
+err = b.BuildMarketOrder(&clob.MarketOrderArgsV2{...}, opts, &marketOrder)
+err = b.CreateAndPostOrder(ctx, args, opts, clob.GTC, nil, &resp)
+err = b.CreateAndPostMarketOrder(ctx, mktArgs, opts, clob.FOK, nil, &resp)
 ```
 
 **Order types**: `GTC`, `GTD` for limit orders; `FOK`, `FAK` for market orders.
 
-> `deferExec` (post-only) is only valid with `GTC`/`GTD`. Pairing it with
-> `FOK`/`FAK` returns an error.
-
-### RFQ (Request for Quote) (AuthL2)
-
-These methods implement the legacy CLOB RFQ API. New multi-leg Combo RFQs use
-the separate `combo` and `combo/ws` packages below.
-
-| Method                  | Endpoint                     | Description                  |
-| ----------------------- | ---------------------------- | ---------------------------- |
-| `CreateRFQRequest`      | `/rfq/request`               | Create RFQ                   |
-| `CancelRFQRequest`      | `/rfq/request`               | Cancel RFQ                   |
-| `GetRFQRequests`        | `/rfq/data/requests`         | List RFQs                    |
-| `CreateRFQQuote`        | `/rfq/quote`                 | Create RFQ quote             |
-| `CancelRFQQuote`        | `/rfq/quote`                 | Cancel RFQ quote             |
-| `GetRFQRequesterQuotes` | `/rfq/data/requester/quotes` | Quotes received as requester |
-| `GetRFQQuoterQuotes`    | `/rfq/data/quoter/quotes`    | Quotes provided as quoter    |
-| `GetRFQBestQuote`       | `/rfq/data/best-quote`       | Best matching quote          |
-| `AcceptRFQRequest`      | `/rfq/request/accept`        | Accept RFQ                   |
-| `ApproveRFQQuote`       | `/rfq/quote/approve`         | Approve quote                |
-| `GetRFQConfig`          | `/rfq/config`                | RFQ configuration            |
+> `postOnly` (`PostOrderOptions{PostOnly: &t}`) is only valid with `GTC`/`GTD`. Pairing `postOnly` with `FOK`/`FAK` returns an error. `deferExec` is an independent flag and may be used with `FOK`/`FAK`.
 
 ### Combo package
+
+For the [Builder Gateway](docs-site/api/combo.md), inspect `FailureReason()` on create and status responses. An invalid quote with a known ID returns `*combo.RFQValidationError`. Check the reported ID before retrying. `combo.ErrRemoteBuilderSigning` indicates a failure before submission.
 
 ```go
 identity := combo.Identity{
@@ -610,7 +673,7 @@ rest := combo.NewClient("",
 )
 
 var markets combo.MarketPage
-err := rest.GetMarkets(ctx, combo.MarketParams{Limit: 50}, &markets)
+err := rest.GetMarkets(ctx, &combo.MarketParams{Limit: 50}, &markets)
 
 rfq := combows.New(
     combows.WithCredentials(credentials),
@@ -622,9 +685,10 @@ if err != nil { /* handle */ }
 defer session.Close()
 
 for event := range session.Events() {
-    request, ok := event.(combows.QuoteRequestEvent)
+    request, ok := event.(*combows.QuoteRequestEvent)
     if !ok { continue }
-    _, err = session.Quote(ctx, request, combo.QuoteOptions{Price: "0.45"})
+    var ref combows.QuoteReference
+    err = session.Quote(ctx, request, &combo.QuoteOptions{Price: "0.45"}, &ref)
 }
 ```
 
@@ -655,14 +719,14 @@ rest := combo.NewClient("",
 | `GetUserEarningsAndMarketsConfig` | L2   | Earnings + market config      |
 | `GetCurrentRewards`               | None | Active reward campaigns       |
 | `GetRewardsForMarket`             | None | Rewards for a market          |
-| `GetBuilderFeeRate`               | None | Builder fee configuration     |
 
-### Builder APIs (AuthL2 + Public)
+### Builder APIs (Public)
 
 | Method              | Auth | Description                    |
 | ------------------- | ---- | ------------------------------ |
-| `GetBuilderTrades`  | L2   | Builder referral trade history |
-| `GetCurrentRebates` | L2   | Current maker rebate rates     |
+| `GetBuilderTrades`  | None | Builder referral trade history |
+| `GetBuilderFees`    | None | Builder fee summary by code    |
+| `GetCurrentRebates` | None | Maker rebates for a date and nonzero maker address     |
 
 ### CTF On-Chain Helpers
 
@@ -696,7 +760,7 @@ err = client.SplitPositionWithDepositWallet(ctx, &clob.SplitPositionRequest{
     Amount:             amount,
 }, &clob.DepositWalletCTFArgs{
     DepositWallet: "0xDepositWalletAddress",
-    Deadline:      "1760000000",
+    Deadline:      strconv.FormatInt(time.Now().Add(time.Hour).Unix(), 10),
     Metadata:      "split-position",
 }, &resp)
 if err != nil {
@@ -715,7 +779,7 @@ err = client.MergePositionsWithDepositWallet(ctx, &clob.MergePositionsRequest{
     Amount:             amount,
 }, &clob.DepositWalletCTFArgs{
     DepositWallet: "0xDepositWalletAddress",
-    Deadline:      "1760000000",
+    Deadline:      strconv.FormatInt(time.Now().Add(time.Hour).Unix(), 10),
     Metadata:      "merge-positions",
 }, &resp)
 ```
@@ -730,7 +794,7 @@ err = client.RedeemPositionsWithDepositWallet(ctx, &clob.RedeemPositionsRequest{
     IndexSets:          clob.BinaryPartition(),
 }, &clob.DepositWalletCTFArgs{
     DepositWallet: "0xDepositWalletAddress",
-    Deadline:      "1760000000",
+    Deadline:      strconv.FormatInt(time.Now().Add(time.Hour).Unix(), 10),
     Metadata:      "redeem-positions",
 }, &resp)
 ```
@@ -740,13 +804,9 @@ Redeem a neg-risk market through the neg-risk adapter:
 ```go
 err = client.RedeemNegRiskWithDepositWallet(ctx, &clob.RedeemNegRiskRequest{
     ConditionID: conditionID,
-    Amounts: []*big.Int{
-        big.NewInt(1_000_000),
-        big.NewInt(2_000_000),
-    },
 }, &clob.DepositWalletCTFArgs{
     DepositWallet: "0xDepositWalletAddress",
-    Deadline:      "1760000000",
+    Deadline:      strconv.FormatInt(time.Now().Add(time.Hour).Unix(), 10),
     Metadata:      "redeem-neg-risk",
 }, &resp)
 ```
@@ -762,7 +822,7 @@ err = client.ConvertPositionsWithDepositWallet(ctx, &clob.ConvertPositionsReques
     Amount:   big.NewInt(1_000_000),
 }, &clob.DepositWalletCTFArgs{
     DepositWallet: "0xDepositWalletAddress",
-    Deadline:      "1760000000",
+    Deadline:      strconv.FormatInt(time.Now().Add(time.Hour).Unix(), 10),
     Metadata:      "convert-neg-risk-positions",
 }, &resp)
 ```
@@ -797,9 +857,19 @@ if err := wsClient.ConnectMarket(ctx); err != nil {
 err = wsClient.SubscribeOrderBook(ctx, []string{"token-id"})
 // Subscribe to price changes
 err = wsClient.SubscribePrices(ctx, []string{"token-id"})
-// Subscribe to order updates (requires auth + ConnectUser)
-err = wsClient.ConnectUser(ctx)
-err = wsClient.SubscribeOrders(ctx, []string{"market-condition-id"})
+
+// Use a separate client for the authenticated user channel (ConnectUser replaces an active market connection)
+userClient := ws.New(
+    ws.WithAutoReconnect(true),
+    ws.WithCredentials(&clob.Credentials{
+        Key:        "your-api-key",
+        Secret:     "your-api-secret",
+        Passphrase: "your-api-passphrase",
+    }),
+)
+defer userClient.Close()
+err = userClient.ConnectUser(ctx)
+err = userClient.SubscribeOrders(ctx, []string{"market-condition-id"})
 
 // Read events
 for event := range wsClient.Events() {
@@ -819,35 +889,54 @@ Each subscribe method accepts `ctx context.Context` and a slice of asset IDs (ma
 
 On an open market connection, adding new market asset IDs sends a Polymarket subscription update instead of opening a new socket. Order book subscriptions request `initial_dump` when order book ownership is first added for an asset. The client automatically reconnects on read failures with exponential backoff; market reconnect replay sends one current canonical asset subscription, while user-channel reconnect replay keeps the stored user subscriptions. Stale detection is disabled by default; enable `WithStaleTimeout` when you want the client to force reconnect a socket that stays open but stops receiving messages. Heartbeat messages count as received messages for stale detection.
 
-### WebSocket Real-Time Data (`clob/ws/rtds`)
+### PolyBolt WebSocket (`clob/ws/polybolt`)
 
-The `rtds` subpackage provides WebSocket real-time data stream subscriptions
-for comments, crypto prices, and equity prices without needing the full CLOB
-client. It defaults to the official RTDS endpoint
-`wss://ws-live-data.polymarket.com`.
+The `polybolt` subpackage replaces the retired RTDS WebSocket and connects to
+`wss://ws-live-v2.polymarket.com/ws`. It streams `price.crypto`, `price.equity`,
+`price.crypto.twap`, `price.equity.twap`, `price.polymarket`, and `esports.series`
+over one connection.
 
 ```go
-client := rtds.NewClient("")
+import (
+    "github.com/bububa/polymarket-client/clob"
+    "github.com/bububa/polymarket-client/clob/ws/polybolt"
+)
+
+client := polybolt.New(polybolt.Config{
+    Credentials: &clob.Credentials{
+        Key:        "your-clob-api-key",
+        Secret:     "your-clob-api-secret",
+        Passphrase: "your-clob-api-passphrase",
+    },
+    ChainlinkAPIKey: "your-chainlink-username", // required for Chainlink & TWAP feeds
+})
 defer client.Close()
 
 if err := client.Connect(ctx); err != nil {
     panic(err)
 }
 
-err := client.SubscribeCryptoPrices(ctx, []string{
-    rtds.BinanceSymbolBTCUSDT,
-    rtds.BinanceSymbolETHUSDT,
-})
+acks, err := client.Subscribe(ctx,
+    polybolt.CryptoPriceSubscription("btcusd", polybolt.ProviderChainlink),
+    polybolt.CryptoTwapSubscription("btcusd", polybolt.ProviderChainlink),
+    polybolt.EquityPriceSubscription("aapl", polybolt.ProviderPyth),
+)
+if err != nil {
+    panic(err)
+}
+fmt.Printf("served providers: %+v\n", acks)
+
+var pt polybolt.EquityPoint
+for env := range client.Events() {
+    if env.Channel == polybolt.ChannelPriceEquity && !env.Snapshot {
+        if err := env.DecodeEquityPoint(&pt); err == nil {
+            fmt.Printf("%s = %s (status=%s, source=%s)\n", pt.Symbol, pt.FullAccuracyValue, pt.MarketStatus, pt.Source)
+        }
+    }
+}
 ```
 
-RTDS sends a text `PING` every 5 seconds by default, automatically reconnects
-on read failures, and replays stored subscriptions after reconnect. Optional
-stale detection is available with `WithStaleTimeout`.
-
-Supported-symbol helpers mirror the official RTDS documentation:
-`SupportedBinanceSymbols`, `SupportedChainlinkSymbols`, and
-`SupportedEquitySymbols`. Subscribe helpers do not reject unknown symbols so
-new server-side symbols can be used before the SDK is updated.
+PolyBolt requires explicit `provider` (`chainlink`, `pyth`, or `binance`) on every price subscription and canonical lowercase USD symbols (e.g. `btcusd`, never `btcusdt` or `btc/usd`). The client handles close codes per specification: `4003` (draining) reconnects after a random 0–10s delay, while `4001`, `4008`, and `1008` stop automatic reconnection.
 
 
 ## Relayer Package
@@ -869,10 +958,11 @@ Supported relayer transaction types:
 | ---- | -------- | ------- |
 | `PROXY` | `relayer.NonceTypeProxy` | Legacy proxy-wallet relayer transaction |
 | `SAFE` | `relayer.NonceTypeSafe` | Safe relayer transaction |
+| `SAFE-CREATE` | `relayer.NonceTypeSafeCreate` | Deploy Gnosis Safe via EIP-712 `CreateProxy` |
 | `WALLET-CREATE` | `relayer.NonceTypeWalletCreate` | Deploy deterministic deposit wallet |
 | `WALLET` | `relayer.NonceTypeWallet` | Execute signed deposit-wallet batch |
 
-`relayer.SubmitTransactionRequest` uses optional fields so wallet flows do not send empty legacy fields. `SignatureParams` is a pointer and should be set only for SAFE / PROXY requests. For chain-aware deposit-wallet flows, prefer the CLOB wrappers (`DeployDepositWallet`, `DepositWalletBatch`, and CTF deposit-wallet helpers), because contract addresses live in `clob.Contracts(chainID)`.
+`relayer.SubmitTransactionRequest` uses optional fields so wallet flows do not send empty legacy fields. `SignatureParams` is a pointer and is set for `SAFE`, `SAFE-CREATE`, and `PROXY` requests (omitted for `WALLET` / `WALLET-CREATE`). For chain-aware deposit-wallet flows, prefer the CLOB wrappers (`DeployDepositWallet`, `DepositWalletBatch`, and CTF deposit-wallet helpers), because contract addresses live in `clob.Contracts(chainID)`.
 
 ## Development
 
@@ -888,6 +978,8 @@ go mod tidy
 ```
 
 ### Test Files
+
+The unified Python SDK fixtures in `testdata/golden/polymarket-client` cover all four Exchange V3 signature types, a session order, and owner/session WALLET batches. Regenerate them in a separate Python 3.12 environment with `polymarket-client==0.24.0` and `eth-account==0.13.7` using `python scripts/generate_golden_vectors/generate_unified_sdk.py`. Normal tests read the local JSON.
 
 Golden vectors under `testdata/golden/py-clob-client-v2` compare selected CLOB v2 order signing paths against Polymarket's Python SDK, including deposit-wallet `POLY_1271` order signatures.
 

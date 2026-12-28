@@ -9,16 +9,18 @@ L1 authentication uses EIP-712 signatures from your Polygon wallet to verify ide
 
 ## Setup
 
-```go
-import (
-    "github.com/ethereum/go-ethereum/crypto"
-    "github.com/bububa/polymarket-client/clob"
-    "github.com/bububa/polymarket-client/internal/polyauth"
-)
+Use `clob.ParsePrivateKey` (never import `internal/polyauth`):
 
-privateKey, _ := crypto.HexToECDSA("your-hex-key")
+```go
+import "github.com/bububa/polymarket-client/clob"
+
+signer, err := clob.ParsePrivateKey("your-hex-private-key")
+if err != nil {
+    panic(err)
+}
+
 client := clob.NewClient("",
-    clob.WithSigner(polyauth.NewSigner(privateKey)),
+    clob.WithSigner(signer),
     clob.WithChainID(clob.PolygonChainID), // 137
 )
 ```
@@ -26,8 +28,9 @@ client := clob.NewClient("",
 ## Creating an API Key
 
 ```go
-nonce := time.Now().UnixNano() // or any incrementing int64
-creds, err := client.CreateAPIKey(ctx, nonce)
+nonce := time.Now().UnixNano()
+var creds clob.Credentials
+err := client.CreateAPIKey(ctx, nonce, &creds)
 // creds.Key, creds.Secret, creds.Passphrase
 ```
 

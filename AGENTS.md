@@ -11,7 +11,7 @@ go mod tidy           # clean up go.mod
 gofmt -w .            # format changed Go files
 ```
 
-CI uses Go >=1.23.0. `go.mod` currently declares 1.22, but prefer 1.23+ when developing locally.
+`go.mod` declares Go `1.26.0`. Use Go 1.26+ when developing locally.
 
 For golden vector maintenance:
 
@@ -23,18 +23,19 @@ Golden-vector generation uses Python and the official `py-clob-client-v2` refere
 
 ## Package Map
 
-| Package              | Purpose                                                                            | Auth Required       |
-| -------------------- | ---------------------------------------------------------------------------------- | ------------------- |
-| `clob/`              | CLOB v2 API — orders, markets, positions, RFQ, CTF helpers, deposit-wallet helpers | Mixed (0–2)         |
-| `clob/ws/`           | WebSocket for live order book / order updates                                      | L2 for user channel |
-| `clob/ws/rtds/`      | Real-time data subscriptions                                                       | None                |
-| `relayer/`           | Relayer API wire client — submit signed SAFE/PROXY/WALLET requests                 | API key             |
-| `data/`              | Read-only market data API                                                          | None                |
-| `gamma/`             | Read-only gamma market-data API                                                    | None                |
-| `bridge/`            | Bridge API                                                                         | None                |
-| `shared/`            | Shared scalar types (`String`, `Int`, `Float64`, `Time`)                           | —                   |
-| `internal/polyhttp/` | HTTP client with `AuthLevel` (`0=None`, `1=L1`, `2=L2`)                            | —                   |
-| `internal/polyauth/` | EIP-712 signing, L1/L2 header generation, low-level hash signing                   | —                   |
+| Package              | Purpose                                                                                           | Auth Required        |
+| -------------------- | ------------------------------------------------------------------------------------------------- | -------------------- |
+| `clob/`              | CLOB v2 & Protocol V2 API — orders, markets, positions, session keys, CTF & V2 helpers            | Mixed (0–2, readonly)|
+| `clob/ws/`           | WebSocket for live order book / order updates (incl. beta v2 endpoints & lifetime rotation)       | L2 for user channel  |
+| `clob/ws/polybolt/`  | PolyBolt WebSocket for crypto/equity/TWAP reference prices, polymarket BBA, and esports series    | CLOB creds + CL key  |
+| `combo/` & `combo/ws`| Combinatorial RFQ REST & authenticated quoter WebSocket                                           | L2 for maker writes  |
+| `relayer/`           | Relayer API wire client — submit signed SAFE/PROXY/WALLET requests & session-key authorizations   | API key / Builder    |
+| `data/`              | Read-only Data API v2 (22 `/v2/*` endpoints, cursor pagination, snake_case)                       | None                 |
+| `gamma/`             | Read-only Gamma market-data API (markets, events, search, clarifications, tiers)                  | None                 |
+| `bridge/`            | Bridge API (deposit/withdraw with `X-Builder-Code`, quotes, cursor-paginated status)              | None                 |
+| `shared/`            | Shared scalar types (`String`, `Int`, `Float64`, `Time`)                                          | —                    |
+| `internal/polyhttp/` | HTTP client with `AuthLevel` (`0=None`, `1=L1`, `2=L2`), structured `APIError` & `Retry-After`    | —                    |
+| `internal/polyauth/` | EIP-712 signing, L1/L2 header generation, low-level hash signing                                  | —                    |
 
 ## WebSocket Reliability
 
@@ -53,17 +54,21 @@ client := ws.New(
 
 `WithStaleTimeout` forces reconnect when no WebSocket message is received for the configured duration. Any successfully read non-empty message, including heartbeat messages, refreshes the stale timer. Keep it disabled by default because quiet subscriptions can legitimately have long gaps.
 
+For CLOB WebSocket v2 beta endpoints (`/beta/ws/market`, `/beta/ws/user`) and proactive rotation ahead of the 24-hour connection lifetime limit, configure `ws.WithBetaEndpoint(true)`, `ws.WithMarketLevel(level)`, and `ws.WithMaxConnectionLifetime(23 * time.Hour)`.
+
+For reference prices (`price.crypto`, `price.equity`, `price.crypto.twap`, `price.equity.twap`), use `clob/ws/polybolt` (`wss://ws-live-v2.polymarket.com/ws`). Legacy `clob/ws/rtds` has been deleted. PolyBolt uses server-side WebSocket pings (no client text `PING` loop), requires CLOB credentials (plus `ChainlinkAPIKey` for Chainlink/TWAP feeds), requires explicit `provider` on every price filter, and enforces close-code reconnect semantics (`4003` jittered reconnect, `4008`/`4001`/`1008` stop).
+
 ## Client Construction Pattern
 
-All public packages use `NewClient(host, opts...)` with functional options:
+`clob` and `combo` use `NewClient(host, opts...)` with functional options; `data`, `gamma`, `bridge`, `relayer`, and `clob/ws/polybolt` use `New(Config{})`; `clob/ws` and `combo/ws` use `New(opts...)`:
 
 ```go
 // Minimal read-only CLOB client:
 client := clob.NewClient("") // defaults to CLOB v2 host
 
 // Data / Gamma clients:
-dataClient := data.NewClient("")
-gammaClient := gamma.NewClient("")
+dataClient := data.New(data.Config{})
+gammaClient := gamma.New(gamma.Config{})
 
 // Trading client:
 signer, err := clob.ParsePrivateKey("0x...")
@@ -93,7 +98,7 @@ Avoid importing `internal/polyauth` from README or external examples. Use export
 L2 auth without credentials returns:
 
 ```text
-api credentials are required for level 2 authenticated request
+polymarket: api credentials are required for level 2 authenticated request
 ```
 
 ## Signature Types and Wallet Modes
@@ -125,39 +130,48 @@ High-level `OrderBuilder` supports this path when `SignatureTypePoly1271` is set
 ```go
 sigType := clob.SignatureTypePoly1271
 
-order, err := builder.BuildOrder(clob.OrderArgsV2{
+var order clob.SignedOrder
+err := builder.BuildOrder(&clob.OrderArgsV2{
     TokenID:       tokenID,
     Price:         "0.42",
     Size:          "10",
     Side:          clob.Buy,
     SignatureType: &sigType,
     Maker:         depositWallet.Hex(),
-}, clob.CreateOrderOptions{TickSize: "0.01"})
+}, &clob.CreateOrderOptions{TickSize: "0.01"}, &order)
 ```
 
 `SignOrder` also dispatches to the deposit-wallet signing path when `SignatureTypePoly1271` is present. Do not route deposit-wallet orders through the legacy EOA/SAFE/PROXY signing assumptions.
 
+### Protocol V2 (Exchange V3 / Domain `"3"`) and Session Keys
+
+Protocol V2 markets (`gamma.Market.Version == "v2"`, using `PositionIDs` instead of `ClobTokenIDs`) settle through `ExchangeV3` (`Contracts(chainID).ExchangeV3`) with EIP-712 domain version `"3"`. Pass `clob.WithSignOrderProtocolV2(true)` (or `clob.WithSignOrderDomainVersion("3")`) to `SignOrder`, or set `CreateOrderOptions{ProtocolV2: true}` in `OrderBuilder` (`OrderBuilder.GetMarketOptions` also auto-detects V2 position IDs via `clob.IsV2PositionID`).
+
+When signing orders with a Deposit Wallet session signer, pass `clob.WithSignOrderSessionSigner(true)` (or wrap with `clob.WrapSessionSignerOrderSignature`) to apply the ERC-6492 suffix (`0x6492...6492`). Authorize/revoke session signers via `client.AuthorizeSessionSigner` / `client.RevokeSessionSigner` and query active session signers via `client.GetSessionSigners`.
+
+For Protocol V2 position operations (pUSD/PositionManager approvals — pass `clob.MaxApprovalAmount()` for the Dec 29, 2026 `MAX_UINT256` pUSD allowance rule — `Router.split`/`merge`/`redeem`, `V2PositionBalance`, `V2GetPayout`), use the helpers in `clob/v2_positions.go`. Validate V2 `bytes31` condition IDs with `NormalizeV2ConditionID`. For Protocol V2 NegRisk operations (`Router.convert`, `horizontalSplit`, `horizontalMerge`), use the helpers in `clob/v2_neg_risk.go` (`NormalizeV2NegRiskEventID` / `ParseV2NegRiskConditionID`). For Protocol V2 Directional range-event operations (`Router.splitDirectional`, `mergeDirectional`), use `clob/v2_directional.go` (`NormalizeV2DirectionalEventID`, `ParseV2DirectionalConditionID`, `IsV2DirectionalConditionID`) and `combo.CollateralReturnClient` (`PlanDirectional`, `PlanDirectionalSplit`, `SubmitDirectional`).
+
 ## Balance / Allowance
 
-`UpdateBalanceAllowance` is a `POST` endpoint and uses the existing `BalanceAllowanceResponse`.
+`UpdateBalanceAllowance` is a `GET /balance-allowance/update` endpoint with query parameters and uses `BalanceAllowanceResponse`. `BalanceAllowanceParams.SignatureType` does **not** use `omitempty`, so explicit EOA (`0`) is always transmitted.
 
-For deposit wallet allowance refresh, set `SignatureType` to `SignatureTypePoly1271`:
+For deposit wallet collateral refresh:
 
 ```go
 var out clob.BalanceAllowanceResponse
 
-err := client.UpdateBalanceAllowance(ctx, clob.BalanceAllowanceParams{
+err := client.UpdateBalanceAllowance(ctx, &clob.BalanceAllowanceParams{
     AssetType:     clob.AssetCollateral,
     SignatureType: clob.SignatureTypePoly1271,
 }, &out)
 ```
 
-For conditional tokens:
+For conditional tokens (v1 CTF uses `AssetConditional`, Protocol V2 uses `AssetConditionalV2`):
 
 ```go
-err := client.UpdateBalanceAllowance(ctx, clob.BalanceAllowanceParams{
-    AssetType:     clob.AssetConditional,
-    TokenID:       tokenID,
+err := client.UpdateBalanceAllowance(ctx, &clob.BalanceAllowanceParams{
+    AssetType:     clob.AssetConditionalV2, // or clob.AssetConditional for v1 CTF
+    TokenID:       positionID,
     SignatureType: clob.SignatureTypePoly1271,
 }, &out)
 ```
@@ -175,9 +189,12 @@ Current relayer transaction types:
 ```text
 PROXY
 SAFE
+SAFE-CREATE
 WALLET-CREATE
 WALLET
 ```
+
+`DeriveDepositWalletAddress` defaults to ERC-1967 Beacon derivation (`DeriveBeaconDepositWalletAddress`). Use `DeriveUupsDepositWalletAddress` for legacy UUPS wallets, or `client.ResolveDepositWalletAddress(ctx, owner)` to auto-detect on-chain via factory `beacon()`. For session-signer `WALLET` batches, set `SessionSigner: true` on `DepositWalletBatchArgs` / `DepositWalletCTFArgs` to wrap the batch signature in ERC-6492; nonce lookup prefers `/v1/account/transactions/params`.
 
 `SubmitTransactionRequest.SignatureParams` should be a pointer:
 
@@ -206,7 +223,7 @@ var out relayer.SubmitTransactionResponse
 
 err := client.DepositWalletBatch(ctx, &clob.DepositWalletBatchArgs{
     DepositWallet: depositWallet.Hex(),
-    Deadline:      "1760000000",
+    Deadline:      strconv.FormatInt(time.Now().Add(time.Hour).Unix(), 10),
     Calls: []relayer.DepositWalletCall{
         {
             Target: someContract.Hex(),
@@ -223,20 +240,25 @@ For CTF split / merge / redeem, prefer the CTF convenience methods below instead
 
 The CTF helpers have three execution modes:
 
-| Mode                        | API                                                                                                                                       |
-| --------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| Direct RPC transaction      | `SplitPosition`, `MergePositions`, `RedeemPositions`, `RedeemNegRisk`                                                                     |
-| Legacy relayer SAFE/PROXY   | `SplitPositionRelayer`, `MergePositionsRelayer`, `RedeemPositionsRelayer`, `RedeemNegRiskRelayer`                                         |
-| Deposit wallet WALLET batch | `SplitPositionWithDepositWallet`, `MergePositionsWithDepositWallet`, `RedeemPositionsWithDepositWallet`, `RedeemNegRiskWithDepositWallet` |
+| Mode                        | API                                                                                                                                                                     |
+| --------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Direct RPC transaction      | `SplitPosition`, `MergePositions`, `RedeemPositions`, `RedeemNegRisk`, `ConvertPositions`                                                                               |
+| Legacy relayer SAFE/PROXY   | `SplitPositionRelayer`, `MergePositionsRelayer`, `RedeemPositionsRelayer`, `RedeemNegRiskRelayer`, `ConvertPositionsRelayer`                                             |
+| Deposit wallet WALLET batch | `SplitPositionWithDepositWallet`, `MergePositionsWithDepositWallet`, `RedeemPositionsWithDepositWallet`, `RedeemNegRiskWithDepositWallet`, `ConvertPositionsWithDepositWallet` |
 
 ### Prefer convenience methods for deposit-wallet CTF operations
 
 ```go
+contracts, err := clob.Contracts(clob.PolygonChainID)
+if err != nil {
+    panic(err)
+}
+
 var out relayer.SubmitTransactionResponse
 
-err := client.SplitPositionWithDepositWallet(ctx,
+err = client.SplitPositionWithDepositWallet(ctx,
     &clob.SplitPositionRequest{
-        CollateralToken:    clob.Collateral,
+        CollateralToken:    contracts.Collateral,
         ParentCollectionID: common.Hash{},
         ConditionID:        conditionID,
         Partition:          clob.BinaryPartition(),
@@ -244,7 +266,7 @@ err := client.SplitPositionWithDepositWallet(ctx,
     },
     &clob.DepositWalletCTFArgs{
         DepositWallet: depositWallet.Hex(),
-        Deadline:      "1760000000",
+        Deadline:      strconv.FormatInt(time.Now().Add(time.Hour).Unix(), 10),
     },
     &out,
 )
@@ -253,9 +275,9 @@ err := client.SplitPositionWithDepositWallet(ctx,
 Merge:
 
 ```go
-err := client.MergePositionsWithDepositWallet(ctx,
+err = client.MergePositionsWithDepositWallet(ctx,
     &clob.MergePositionsRequest{
-        CollateralToken:    clob.Collateral,
+        CollateralToken:    contracts.Collateral,
         ParentCollectionID: common.Hash{},
         ConditionID:        conditionID,
         Partition:          clob.BinaryPartition(),
@@ -263,7 +285,7 @@ err := client.MergePositionsWithDepositWallet(ctx,
     },
     &clob.DepositWalletCTFArgs{
         DepositWallet: depositWallet.Hex(),
-        Deadline:      "1760000000",
+        Deadline:      strconv.FormatInt(time.Now().Add(time.Hour).Unix(), 10),
     },
     &out,
 )
@@ -272,16 +294,16 @@ err := client.MergePositionsWithDepositWallet(ctx,
 Redeem resolved positions:
 
 ```go
-err := client.RedeemPositionsWithDepositWallet(ctx,
+err = client.RedeemPositionsWithDepositWallet(ctx,
     &clob.RedeemPositionsRequest{
-        CollateralToken:    clob.Collateral,
+        CollateralToken:    contracts.Collateral,
         ParentCollectionID: common.Hash{},
         ConditionID:        conditionID,
         IndexSets:          clob.BinaryPartition(),
     },
     &clob.DepositWalletCTFArgs{
         DepositWallet: depositWallet.Hex(),
-        Deadline:      "1760000000",
+        Deadline:      strconv.FormatInt(time.Now().Add(time.Hour).Unix(), 10),
     },
     &out,
 )
@@ -290,17 +312,13 @@ err := client.RedeemPositionsWithDepositWallet(ctx,
 Neg-risk redeem:
 
 ```go
-err := client.RedeemNegRiskWithDepositWallet(ctx,
+err = client.RedeemNegRiskWithDepositWallet(ctx,
     &clob.RedeemNegRiskRequest{
         ConditionID: conditionID,
-        Amounts: []*big.Int{
-            big.NewInt(1_000_000),
-            big.NewInt(2_000_000),
-        },
     },
     &clob.DepositWalletCTFArgs{
         DepositWallet: depositWallet.Hex(),
-        Deadline:      "1760000000",
+        Deadline:      strconv.FormatInt(time.Now().Add(time.Hour).Unix(), 10),
     },
     &out,
 )
@@ -341,26 +359,28 @@ Use `OrderBuilder` for trading whenever possible. It handles price conversion, t
 ```go
 b := clob.NewOrderBuilder(client)
 
-resp, err := b.CreateAndPostOrderForToken(ctx, clob.OrderArgsV2{
+var resp clob.PostOrderResponse
+err := b.CreateAndPostOrderForToken(ctx, &clob.OrderArgsV2{
     TokenID: "token-id",
     Price:   "0.50",
     Size:    "10.0",
     Side:    clob.Buy,
-}, clob.GTC, nil)
+}, clob.GTC, nil, &resp)
 ```
 
 Manual advanced build:
 
 ```go
-args := clob.OrderArgsV2{
+args := &clob.OrderArgsV2{
     TokenID: "token-id",
     Price:   "0.50",
     Size:    "10.0",
     Side:    clob.Buy,
 }
-opts := clob.CreateOrderOptions{TickSize: "0.01", NegRisk: false}
+opts := &clob.CreateOrderOptions{TickSize: "0.01", NegRisk: false}
 
-order, err := b.BuildOrder(args, opts)
+var order clob.SignedOrder
+err := b.BuildOrder(args, opts, &order)
 ```
 
 Market order semantics:
@@ -374,13 +394,15 @@ The Go market-order amount calculation intentionally may diverge from `py-clob-c
 
 ## Pagination
 
-Pagination uses `Page[T]` with `next_cursor` and `limit`.
+CLOB pagination uses `clob.Page[T]` (`shared.Page[T]`) with top-level `next_cursor` and `limit`, while Data API v2 uses `data.Page[T]` with nested `Pagination{Limit, HasMore, NextCursor}`.
 
 `GetOpenOrdersPage` returns one page. Legacy `GetOpenOrders` should be treated as current-page convenience behavior only if documented that way in code comments.
 
 ## Key Dependencies
 
 - `github.com/ethereum/go-ethereum` — EIP-712 signing, hash signing, Polygon RPC, ABI encoding.
+- `github.com/coder/websocket` — WebSocket transport for `clob/ws`, `clob/ws/polybolt`, and `combo/ws`.
+- `go.uber.org/atomic` — atomic state management in WebSocket clients.
 - No code generation.
 - No migrations.
 - No binaries.
@@ -395,15 +417,19 @@ go test -v ./...
 
 Important test areas:
 
-| Area                               | Files / coverage                                                                          |
-| ---------------------------------- | ----------------------------------------------------------------------------------------- |
-| Auth                               | `clob/auth_test.go`                                                                       |
-| Client endpoints and flexible JSON | `clob/client_test.go`, `shared/flex_test.go`                                              |
-| Order building and signing         | `clob/order_builder_test.go`, `clob/sign_order_test.go`, golden vector tests              |
-| Deposit wallet order signing       | `clob/deposit_wallet_signing_test.go`                                                     |
-| Deposit wallet relayer / CTF       | `clob/deposit_wallet*_test.go`, `relayer/types_test.go`, `relayer/deposit_wallet_test.go` |
-| CTF calldata and safety            | `clob/ctf*_test.go`                                                                       |
-| Relayer SAFE/PROXY                 | `relayer/client_test.go`, `relayer/proxy_test.go`, `relayer/safe_test.go`                 |
+| Area                               | Files / coverage                                                                                              |
+| ---------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| HTTP Errors & Retry-After          | `internal/polyhttp/client_test.go`                                                                            |
+| Auth                               | `clob/auth_test.go`                                                                                           |
+| Client endpoints and flexible JSON | `clob/client_test.go`, `clob/client_v2_test.go`, `shared/flex_test.go`                                        |
+| Order building and signing         | `clob/order_builder_test.go`, `clob/sign_order_test.go`, golden vector tests                                  |
+| Protocol V2 & Session Keys         | `clob/v2_positions_test.go`, `clob/session_keys_test.go`, `relayer/session_keys_test.go`                      |
+| Deposit wallet order signing       | `clob/deposit_wallet_signing_test.go`                                                                         |
+| Deposit wallet relayer / CTF       | `clob/deposit_wallet*_test.go`, `relayer/types_test.go`, `relayer/deposit_wallet_test.go`                     |
+| CTF calldata and safety            | `clob/ctf*_test.go`                                                                                           |
+| Relayer, Combo, Bridge             | `relayer/client_test.go`, `relayer/proxy_test.go`, `relayer/safe_test.go`, `combo/client_test.go`, `bridge/client_test.go` |
+| Data API v2 & Gamma                | `data/client_test.go`, `data/combo_test.go`, `gamma/client_test.go`                                           |
+| WebSocket & PolyBolt               | `clob/ws/client_test.go`, `clob/ws/polybolt/client_test.go`                                                   |
 
 All unit tests should use mocks or `httptest.NewServer`; do not require live Polymarket APIs or live RPC for normal CI.
 
@@ -430,7 +456,9 @@ Deposit-wallet WALLET batch signing should also get a golden vector if an offici
 ## Conventions
 
 - JSON serialization uses shared scalar types to handle Polymarket's string-encoded decimals.
-- URL query parameters use struct tags `` `url:"param_name,omitempty"` `` and reflection helpers.
+- URL query parameters use explicit typed `toQuery()` / `appendQuery()` / `values()` helpers (no runtime `reflect` in hot paths).
+- Direct non-trivial struct request/filter/args parameters take pointers (`*T`), and struct/Page responses accept caller-provided `out *T` pre-allocation with `ErrNilOutput` pre-checks before network I/O; collection returns (`([]T, error)`, `(map[K]V, error)`) and ergonomic constructors/variadics stay idiomatic.
+- All HTTP packages (`clob`, `data`, `gamma`, `bridge`, `relayer`, `combo`) share `internal/polyhttp.Client` with bounded 32 MiB default response reads and `WriteHeaders` zero-map-alloc auth writers.
 - Do not export or recommend imports from `internal/` packages in docs or examples.
 - Keep chain-specific contract addresses in `clob/contracts.go`.
 - Keep relayer wire schema in `relayer/types.go`.

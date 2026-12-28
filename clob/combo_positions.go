@@ -66,7 +66,7 @@ func (c *Client) BuildComboSplitPositionTxs(req *ComboSplitPositionRequest, out 
 	if err != nil {
 		return err
 	}
-	combo, err := DeriveComboPositionContext(req.LegPositionIDs)
+	combo, err := deriveComboPositionContextFromCanonical(canonical)
 	if err != nil {
 		return err
 	}
@@ -104,7 +104,7 @@ func (c *Client) BuildComboMergePositionsTxs(req *ComboMergePositionsRequest, ou
 	if err != nil {
 		return err
 	}
-	combo, err := DeriveComboPositionContext(req.LegPositionIDs)
+	combo, err := deriveComboPositionContextFromCanonical(canonical)
 	if err != nil {
 		return err
 	}
@@ -230,13 +230,13 @@ func (c *Client) ComboRedeemPositionWithDepositWallet(ctx context.Context, req *
 	return c.submitComboDepositWallet(ctx, []CTFTransaction{tx}, args, out)
 }
 
-func (c *Client) comboContracts() (ContractConfig, error) {
-	contracts, err := Contracts(c.auth.ChainID)
+func (c *Client) comboContracts() (*ContractConfig, error) {
+	contracts, err := contractsReadOnly(c.auth.ChainID)
 	if err != nil {
-		return ContractConfig{}, err
+		return nil, err
 	}
 	if contracts.CombinatorialModule == (common.Address{}) || contracts.ComboRouter == (common.Address{}) || contracts.ComboPositionManager == (common.Address{}) {
-		return ContractConfig{}, fmt.Errorf("polymarket: combo position contracts are not configured for chain %d", c.auth.ChainID)
+		return nil, fmt.Errorf("polymarket: combo position contracts are not configured for chain %d", c.auth.ChainID)
 	}
 	return contracts, nil
 }
@@ -267,6 +267,7 @@ func (c *Client) submitComboDepositWallet(ctx context.Context, txs []CTFTransact
 	return c.DepositWalletBatch(ctx, &DepositWalletBatchArgs{
 		From: args.From, Factory: args.Factory, DepositWallet: args.DepositWallet,
 		Nonce: args.Nonce, Deadline: args.Deadline, Calls: calls, Metadata: args.Metadata,
+		SessionSigner: args.SessionSigner,
 	}, out)
 }
 

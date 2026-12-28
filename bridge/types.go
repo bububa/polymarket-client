@@ -1,11 +1,26 @@
 package bridge
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"strconv"
+	"strings"
 
 	pmtypes "github.com/bububa/polymarket-client/shared"
+)
+
+// Decimal is the shared exact decimal JSON type.
+type Decimal = pmtypes.Decimal
+
+// Transaction status values returned on DepositTransaction.Status.
+const (
+	TransactionStatusDepositDetected   = "DEPOSIT_DETECTED"
+	TransactionStatusProcessing        = "PROCESSING"
+	TransactionStatusOriginTxConfirmed = "ORIGIN_TX_CONFIRMED"
+	TransactionStatusSubmitted         = "SUBMITTED"
+	TransactionStatusCompleted         = "COMPLETED"
+	TransactionStatusFailed            = "FAILED"
 )
 
 // ChainID represents an EVM/SVM chain identifier that accepts both
@@ -13,12 +28,29 @@ import (
 type ChainID int64
 
 func (c ChainID) MarshalJSON() ([]byte, error) {
-	return json.Marshal(strconv.FormatInt(int64(c), 10))
+	buf := make([]byte, 0, 22)
+	buf = append(buf, '"')
+	buf = strconv.AppendInt(buf, int64(c), 10)
+	buf = append(buf, '"')
+	return buf, nil
 }
 
 func (c *ChainID) UnmarshalJSON(data []byte) error {
-	var raw string
-	if err := json.Unmarshal(data, &raw); err == nil {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		*c = 0
+		return nil
+	}
+	if trimmed[0] == '"' {
+		var raw string
+		if err := json.Unmarshal(trimmed, &raw); err != nil {
+			return fmt.Errorf("decode chain id: %w", err)
+		}
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			*c = 0
+			return nil
+		}
 		parsed, err := strconv.ParseInt(raw, 10, 64)
 		if err != nil {
 			return fmt.Errorf("parse chain id: %w", err)
@@ -27,7 +59,7 @@ func (c *ChainID) UnmarshalJSON(data []byte) error {
 		return nil
 	}
 	var numeric int64
-	if err := json.Unmarshal(data, &numeric); err != nil {
+	if err := json.Unmarshal(trimmed, &numeric); err != nil {
 		return fmt.Errorf("decode chain id: %w", err)
 	}
 	*c = ChainID(numeric)
@@ -48,6 +80,8 @@ type DepositAddresses struct {
 	SVM string `json:"svm"`
 	// BTC is the Bitcoin deposit address.
 	BTC string `json:"btc"`
+	// Tron is the Tron deposit address.
+	Tron string `json:"tron,omitempty"`
 }
 
 // DepositResponse is returned after requesting deposit addresses.
@@ -170,6 +204,8 @@ type WithdrawalAddresses struct {
 	SVM string `json:"svm"`
 	// BTC is the Bitcoin withdrawal address.
 	BTC string `json:"btc"`
+	// Tron is the Tron withdrawal address.
+	Tron string `json:"tron,omitempty"`
 }
 
 // WithdrawResponse is returned after requesting withdrawal addresses.
@@ -177,7 +213,7 @@ type WithdrawResponse struct {
 	// Address contains withdrawal addresses by chain family.
 	Address WithdrawalAddresses `json:"address"`
 	// Note contains informational text.
-	Note string `json:"note"`
+	Note string `json:"note,omitempty"`
 }
 
 // DepositTransaction describes a single bridge deposit.
@@ -200,8 +236,20 @@ type DepositTransaction struct {
 	CreatedTimeMs pmtypes.Uint64 `json:"createdTimeMs"`
 }
 
-// StatusResponse lists deposit transactions for a user.
+// StatusParams configures cursor-paginated queries to GET /status/{address}.
+type StatusParams struct {
+	// Limit is the maximum number of transactions per page (1..100, default 50).
+	Limit int
+	// Cursor is the opaque nextCursor returned by the previous response.
+	Cursor string
+	// Paginate is an optional compatibility flag; when set, only true is supported.
+	Paginate *bool
+}
+
+// StatusResponse lists one page of deposit/withdrawal transactions for a bridge address.
 type StatusResponse struct {
-	// Transactions lists the user's bridge deposits.
+	// Transactions lists one page of bridge transactions, newest first.
 	Transactions []DepositTransaction `json:"transactions"`
+	// NextCursor is the opaque continuation token for the next page, or nil when complete.
+	NextCursor *string `json:"nextCursor"`
 }

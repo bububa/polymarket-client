@@ -7,7 +7,6 @@ import (
 	"math/big"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/ethereum/go-ethereum/accounts/abi"
 	"github.com/ethereum/go-ethereum/common"
@@ -53,10 +52,7 @@ var (
 //   - order.Signer = depositWallet
 //   - order.Signature = ERC-7739 wrapped signature
 func (c *Client) SignDepositWalletOrder(order *SignedOrder, depositWallet common.Address, opts ...SignOrderOption) error {
-	if c.auth.Signer == nil {
-		return errors.New("polymarket: signer is required to sign deposit wallet order")
-	}
-	return SignDepositWalletOrder(c.auth.Signer, c.auth.ChainID, order, depositWallet, opts...)
+	return c.signOrder(order, &depositWallet, opts...)
 }
 
 // SignDepositWalletOrder signs a CLOB v2 POLY_1271 order with an owner/session signer.
@@ -67,44 +63,7 @@ func SignDepositWalletOrder(
 	depositWallet common.Address,
 	opts ...SignOrderOption,
 ) error {
-	if signer == nil {
-		return errors.New("polymarket: signer is required to sign deposit wallet order")
-	}
-	if order == nil {
-		return errors.New("polymarket: order is nil")
-	}
-	if depositWallet == (common.Address{}) {
-		return errors.New("polymarket: deposit wallet address is required")
-	}
-
-	config := signOrderConfig{now: time.Now}
-	for _, opt := range opts {
-		opt(&config)
-	}
-
-	contracts, err := Contracts(chainID)
-	if err != nil {
-		return err
-	}
-
-	verifyingContract := contracts.Exchange
-	if config.negRisk {
-		verifyingContract = contracts.NegRiskExchange
-	}
-	if config.verifyingContract != (common.Address{}) {
-		verifyingContract = config.verifyingContract
-	}
-
-	if err := prepareDepositWalletOrderForSigning(order, depositWallet, config); err != nil {
-		return err
-	}
-
-	signature, err := buildDepositWalletOrderSignature(signer, chainID, verifyingContract, depositWallet, *order)
-	if err != nil {
-		return err
-	}
-	order.Signature = signature
-	return nil
+	return signOrder(signer, chainID, order, &depositWallet, opts...)
 }
 
 func prepareDepositWalletOrderForSigning(order *SignedOrder, depositWallet common.Address, config signOrderConfig) error {
@@ -170,10 +129,19 @@ func prepareDepositWalletOrderForSigning(order *SignedOrder, depositWallet commo
 				return err
 			}
 			salt = generated
+		} else {
+			if salt.Sign() < 0 {
+				return fmt.Errorf("polymarket: salt must be non-negative")
+			}
+			if !salt.IsInt64() || salt.Int64() > MaxSafeOrderSalt {
+				return fmt.Errorf("polymarket: salt exceeds max safe integer (%d)", MaxSafeOrderSalt)
+			}
 		}
 		order.Salt = Int64(salt.Int64())
 	} else if order.Salt < 0 {
 		return fmt.Errorf("polymarket: salt must be non-negative")
+	} else if int64(order.Salt) > MaxSafeOrderSalt {
+		return fmt.Errorf("polymarket: salt exceeds max safe integer (%d)", MaxSafeOrderSalt)
 	}
 
 	if order.Timestamp == "" {
@@ -184,6 +152,8 @@ func prepareDepositWalletOrderForSigning(order *SignedOrder, depositWallet commo
 
 	if order.Expiration == "" {
 		order.Expiration = String("0")
+	} else if err := validateUint256String("expiration", order.Expiration, false, false); err != nil {
+		return err
 	}
 
 	return nil
@@ -193,15 +163,17 @@ func buildDepositWalletOrderSignature(
 	signer *polyauth.Signer,
 	chainID int64,
 	exchange common.Address,
+	domainVersion string,
 	depositWallet common.Address,
-	order SignedOrder,
+	order *SignedOrder,
+	wrapSessionSigner bool,
 ) (string, error) {
 	contentsHash, err := depositWalletOrderContentsHash(order)
 	if err != nil {
 		return "", err
 	}
 
-	appDomainSeparator, err := ctfExchangeV2DomainSeparator(chainID, exchange)
+	appDomainSeparator, err := ctfExchangeDomainSeparator(chainID, exchange, domainVersion)
 	if err != nil {
 		return "", err
 	}
@@ -242,10 +214,63 @@ func buildDepositWalletOrderSignature(
 	wrapped = append(wrapped, []byte(depositWalletOrderTypeString)...)
 	wrapped = append(wrapped, byte(typeLen>>8), byte(typeLen))
 
+	if wrapSessionSigner {
+		return WrapSessionSignerOrderSignature(signer.Address(), wrapped)
+	}
 	return "0x" + hex.EncodeToString(wrapped), nil
 }
 
-func depositWalletOrderContentsHash(order SignedOrder) (common.Hash, error) {
+var (
+	erc6492MagicSuffix = [32]byte{
+		0x64, 0x92, 0x64, 0x92, 0x64, 0x92, 0x64, 0x92,
+		0x64, 0x92, 0x64, 0x92, 0x64, 0x92, 0x64, 0x92,
+		0x64, 0x92, 0x64, 0x92, 0x64, 0x92, 0x64, 0x92,
+		0x64, 0x92, 0x64, 0x92, 0x64, 0x92, 0x64, 0x92,
+	}
+	sessionSignerEnvelopeABIArgs      = mustABIArgs("bytes32", "bytes32", "bytes")
+	depositWalletOrderContentsABIArgs = mustABIArgs(
+		"bytes32", "uint256", "address", "address",
+		"uint256", "uint256", "uint256", "uint8", "uint8",
+		"uint256", "bytes32", "bytes32",
+	)
+	depositWalletDomainABIArgs        = mustABIArgs("bytes32", "bytes32", "bytes32", "uint256", "address")
+	depositWalletTypedDataSignABIArgs = mustABIArgs("bytes32", "bytes32", "bytes32", "bytes32", "uint256", "address", "bytes32")
+)
+
+func mustABIArgs(typeNames ...string) abi.Arguments {
+	args := make(abi.Arguments, 0, len(typeNames))
+	for _, typeName := range typeNames {
+		t, err := abi.NewType(typeName, "", nil)
+		if err != nil {
+			panic(fmt.Sprintf("polymarket: invalid static abi type %q: %v", typeName, err))
+		}
+		args = append(args, abi.Argument{Type: t})
+	}
+	return args
+}
+
+// WrapSessionSignerOrderSignature wraps an ERC-7739 Deposit Wallet order signature
+// with the Session Signer envelope and ERC-6492 magic suffix.
+func WrapSessionSignerOrderSignature(sessionSigner common.Address, depositWalletOrderSig []byte) (string, error) {
+	if sessionSigner == (common.Address{}) {
+		return "", errors.New("polymarket: session signer address is required")
+	}
+	if len(depositWalletOrderSig) == 0 {
+		return "", errors.New("polymarket: deposit wallet order signature is required")
+	}
+	var signerID common.Hash
+	copy(signerID[12:], sessionSigner.Bytes())
+	payload, err := sessionSignerEnvelopeABIArgs.Pack(signerID, common.Hash{}, depositWalletOrderSig)
+	if err != nil {
+		return "", fmt.Errorf("polymarket: encode session signer envelope: %w", err)
+	}
+	out := make([]byte, 0, len(payload)+len(erc6492MagicSuffix))
+	out = append(out, payload...)
+	out = append(out, erc6492MagicSuffix[:]...)
+	return "0x" + hex.EncodeToString(out), nil
+}
+
+func depositWalletOrderContentsHash(order *SignedOrder) (common.Hash, error) {
 	salt := big.NewInt(int64(order.Salt))
 
 	tokenID, err := parseUint256Big("tokenId", order.TokenID.String())
@@ -296,10 +321,17 @@ func depositWalletOrderContentsHash(order SignedOrder) (common.Hash, error) {
 }
 
 func ctfExchangeV2DomainSeparator(chainID int64, exchange common.Address) (common.Hash, error) {
+	return ctfExchangeDomainSeparator(chainID, exchange, orderProtocolVersion)
+}
+
+func ctfExchangeDomainSeparator(chainID int64, exchange common.Address, domainVersion string) (common.Hash, error) {
+	if domainVersion == "" {
+		domainVersion = orderProtocolVersion
+	}
 	encoded, err := abiEncodeDepositWalletDomain(
 		depositWalletDomainTypeHash,
 		crypto.Keccak256Hash([]byte(orderProtocolName)),
-		crypto.Keccak256Hash([]byte(orderProtocolVersion)),
+		crypto.Keccak256Hash([]byte(domainVersion)),
 		big.NewInt(chainID),
 		exchange,
 	)
@@ -332,8 +364,13 @@ func depositWalletTypedDataSignStructHash(chainID int64, depositWallet common.Ad
 // This is useful for debugging and golden-vector comparison. Deposit wallet
 // orders are not signed directly with this typed data; they are signed through
 // the ERC-7739 wrapper implemented by SignDepositWalletOrder.
-func BuildDepositWalletOrderTypedData(chainID int64, verifyingContract common.Address, order SignedOrder) apitypes.TypedData {
+func BuildDepositWalletOrderTypedData(chainID int64, verifyingContract common.Address, order *SignedOrder) apitypes.TypedData {
 	return buildOrderTypedData(chainID, verifyingContract, order)
+}
+
+// BuildDepositWalletOrderTypedDataWithVersion returns the Order typed data for a specific EIP-712 domain version ("2" or "3").
+func BuildDepositWalletOrderTypedDataWithVersion(chainID int64, verifyingContract common.Address, domainVersion string, order *SignedOrder) apitypes.TypedData {
+	return buildOrderTypedDataWithVersion(chainID, verifyingContract, domainVersion, order)
 }
 
 func abiEncodeDepositWalletOrderContents(
@@ -350,36 +387,24 @@ func abiEncodeDepositWalletOrderContents(
 	metadata common.Hash,
 	builder common.Hash,
 ) ([]byte, error) {
-	return abiEncodeByTypes(
-		[]string{
-			"bytes32",
-			"uint256",
-			"address",
-			"address",
-			"uint256",
-			"uint256",
-			"uint256",
-			"uint8",
-			"uint8",
-			"uint256",
-			"bytes32",
-			"bytes32",
-		},
-		[]any{
-			hashBytes32(typeHash),
-			salt,
-			maker,
-			signer,
-			tokenID,
-			makerAmount,
-			takerAmount,
-			side,
-			signatureType,
-			timestamp,
-			hashBytes32(metadata),
-			hashBytes32(builder),
-		},
+	encoded, err := depositWalletOrderContentsABIArgs.Pack(
+		hashBytes32(typeHash),
+		salt,
+		maker,
+		signer,
+		tokenID,
+		makerAmount,
+		takerAmount,
+		side,
+		signatureType,
+		timestamp,
+		hashBytes32(metadata),
+		hashBytes32(builder),
 	)
+	if err != nil {
+		return nil, fmt.Errorf("polymarket: abi encode: %w", err)
+	}
+	return encoded, nil
 }
 
 func abiEncodeDepositWalletDomain(
@@ -389,22 +414,17 @@ func abiEncodeDepositWalletDomain(
 	chainID *big.Int,
 	verifyingContract common.Address,
 ) ([]byte, error) {
-	return abiEncodeByTypes(
-		[]string{
-			"bytes32",
-			"bytes32",
-			"bytes32",
-			"uint256",
-			"address",
-		},
-		[]any{
-			hashBytes32(typeHash),
-			hashBytes32(nameHash),
-			hashBytes32(versionHash),
-			chainID,
-			verifyingContract,
-		},
+	encoded, err := depositWalletDomainABIArgs.Pack(
+		hashBytes32(typeHash),
+		hashBytes32(nameHash),
+		hashBytes32(versionHash),
+		chainID,
+		verifyingContract,
 	)
+	if err != nil {
+		return nil, fmt.Errorf("polymarket: abi encode: %w", err)
+	}
+	return encoded, nil
 }
 
 func abiEncodeDepositWalletTypedDataSign(
@@ -416,43 +436,15 @@ func abiEncodeDepositWalletTypedDataSign(
 	verifyingContract common.Address,
 	salt common.Hash,
 ) ([]byte, error) {
-	return abiEncodeByTypes(
-		[]string{
-			"bytes32",
-			"bytes32",
-			"bytes32",
-			"bytes32",
-			"uint256",
-			"address",
-			"bytes32",
-		},
-		[]any{
-			hashBytes32(typeHash),
-			hashBytes32(contentsHash),
-			hashBytes32(nameHash),
-			hashBytes32(versionHash),
-			chainID,
-			verifyingContract,
-			hashBytes32(salt),
-		},
+	encoded, err := depositWalletTypedDataSignABIArgs.Pack(
+		hashBytes32(typeHash),
+		hashBytes32(contentsHash),
+		hashBytes32(nameHash),
+		hashBytes32(versionHash),
+		chainID,
+		verifyingContract,
+		hashBytes32(salt),
 	)
-}
-
-func abiEncodeByTypes(typeNames []string, values []any) ([]byte, error) {
-	if len(typeNames) != len(values) {
-		return nil, fmt.Errorf("polymarket: abi type/value length mismatch: %d types, %d values", len(typeNames), len(values))
-	}
-
-	args := make(abi.Arguments, 0, len(typeNames))
-	for _, typeName := range typeNames {
-		t, err := abi.NewType(typeName, "", nil)
-		if err != nil {
-			return nil, fmt.Errorf("polymarket: create abi type %q: %w", typeName, err)
-		}
-		args = append(args, abi.Argument{Type: t})
-	}
-
-	encoded, err := args.Pack(values...)
 	if err != nil {
 		return nil, fmt.Errorf("polymarket: abi encode: %w", err)
 	}

@@ -30,7 +30,7 @@ func TestBuildSplitPositionTx(t *testing.T) {
 		common.HexToHash("0x1234"),
 		big.NewInt(1_000_000),
 	)
-	err = client.BuildSplitPositionTx(&req, &tx)
+	err = client.BuildSplitPositionTx(req, &tx)
 	if err != nil {
 		t.Fatal(err)
 	}

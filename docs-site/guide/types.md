@@ -1,71 +1,69 @@
 # Working with Types
 
-## Float64 vs String
+## Numeric values and strings
 
-Polymarket's API returns decimal prices as strings (`"0.50"`) in some endpoints and raw numbers (`0.5`) in others. The SDK provides two types to handle this:
+Polymarket's API returns decimal prices as strings (`"0.50"`) in some endpoints and raw numbers (`0.5`) in others. Choose a type based on how you use the value.
+
+### Decimal
+
+Use [shared.Decimal](../api/types.md#decimal) for exact amounts. It embeds `decimal.Decimal` and supports methods such as `Equal`, `Mul` and `Shift`. The API packages export aliases, so `clob.Decimal` and `shared.Decimal` are interchangeable.
+
+```go
+if resp.MakingAmount != nil {
+    fmt.Println(resp.MakingAmount.Shift(-6))
+}
+```
+
+For rejection details, check [the placement error code](../api/clob.md#order-rejection-codes) and read `resp.ErrorMsg` directly.
 
 ### Float64
 
-Always unmarshals to `float64`, regardless of input format:
-
 ```go
-type Price struct {
-    Value float64
-}
-
 // Accepts: "0.50" → 0.5, 0.5 → 0.5, null → 0
 var p shared.Float64
-json.Unmarshal([]byte(`"0.50"`), &p) // p.Value = 0.5
+json.Unmarshal([]byte(`"0.50"`), &p)
+fmt.Println(float64(p)) // 0.5
 ```
 
 ### String
 
-Converts strings, numbers, and booleans into a stable string form:
-
 ```go
 var id shared.String
-json.Unmarshal([]byte(`12345`), &id) // id.String() == "12345"
+json.Unmarshal([]byte(`12345`), &id)
+fmt.Println(string(id)) // "12345"
 ```
 
 Use `String` for IDs, nonces, or fields that are documented as strings but sometimes arrive as JSON numbers.
 
-## Page[T] Pagination
+## Pagination
 
-Most list endpoints return paginated results:
+- **CLOB**: `clob.Page[T]` (`Data []T`, `NextCursor string`, `Limit shared.Int`, `Count shared.Int`)
+- **Data API v2**: `data.Page[T]` (`Data []T`, `Pagination data.Pagination{HasMore bool, NextCursor *string}`)
 
 ```go
-type Page[T any] struct {
-    Data       []T
-    NextCursor string
-    Limit      shared.Int
-    Count      shared.Int
-}
-
-// Paginate through all results
 cursor := ""
 for {
-    page, err := client.GetMarkets(ctx, cursor)
-    if err != nil { break }
-    
+    var page clob.Page[clob.SimplifiedMarket]
+    if err := client.GetSimplifiedMarkets(ctx, cursor, &page); err != nil {
+        break
+    }
     for _, market := range page.Data {
         fmt.Println(market.ConditionID)
     }
-    
-    if page.NextCursor == "" { break }
+    if page.NextCursor == "" || page.NextCursor == "LTE=" {
+        break
+    }
     cursor = page.NextCursor
 }
 ```
 
 ## URL Query Parameters
 
-Request structs use `url` tags for automatic query parameter encoding:
+Filter and request parameter structs are passed by pointer (`*TradeParams`, `*PositionParams`, `*MarketFilterParams`, etc.) and encoded with typed `toQuery()` / `appendQuery()` / `values()` helpers (no runtime reflection):
 
 ```go
-type TradeParams struct {
-    User  string `url:"user,omitempty"`
-    Limit int    `url:"limit,omitempty"`
-}
-// → ?user=0x...&limit=100
+trades, err := client.GetTrades(ctx, &clob.TradeParams{
+    Market: "0xconditionID",
+    Before: 1760000000,
+})
 ```
-
-Empty/zero values are omitted from the query string.

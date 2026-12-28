@@ -144,7 +144,7 @@ func TestEIP712TypedData_ExcludesV2ForbiddenFields(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	td := buildOrderTypedData(PolygonChainID, contracts.Exchange, SignedOrder{
+	td := buildOrderTypedData(PolygonChainID, contracts.Exchange, &SignedOrder{
 		Salt:          42,
 		Maker:         "0x0000000000000000000000000000000000000001",
 		Signer:        "0x0000000000000000000000000000000000000002",
@@ -200,7 +200,7 @@ func TestEIP712TypedData_HashMatchesV2Schema(t *testing.T) {
 		Metadata:      ZeroBytes32,
 		Builder:       ZeroBytes32,
 	}
-	td := buildOrderTypedData(PolygonChainID, contracts.Exchange, order)
+	td := buildOrderTypedData(PolygonChainID, contracts.Exchange, &order)
 	hash, _, err := apitypes.TypedDataAndHash(td)
 	if err != nil {
 		t.Fatal(err)
@@ -229,7 +229,7 @@ func TestEIP712TypedData_WithExpirationExcluded(t *testing.T) {
 		Metadata:      ZeroBytes32,
 		Builder:       ZeroBytes32,
 	}
-	td := buildOrderTypedData(PolygonChainID, contracts.Exchange, order)
+	td := buildOrderTypedData(PolygonChainID, contracts.Exchange, &order)
 	msg := td.Message
 	if _, hasExpiration := msg["expiration"]; hasExpiration {
 		t.Fatal("EIP-712 Message must not contain expiration even when set on order")

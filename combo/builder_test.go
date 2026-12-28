@@ -17,7 +17,8 @@ func TestQuoteBuilderBuyCollateral(t *testing.T) {
 	identity := Identity{SignerAddress: signer.Address().Hex(), MakerAddress: signer.Address().Hex(), SignatureType: clob.SignatureTypeEOA}
 	client := NewClient("", WithSigner(signer), WithIdentity(identity))
 	request := QuoteRequest{RFQID: "r", ConditionID: "0x03aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", YesPositionID: "11", NoPositionID: "22", Direction: DirectionBuy, Side: SideYes, RequestedSize: RequestedSize{Unit: RequestedSizeNotional, ValueE6: "1000000"}}
-	quote, err := NewQuoteBuilder(client).BuildAndSign(request, QuoteOptions{Price: "0.45", Source: QuoteSourceCollateral})
+	var quote BuiltQuote
+	err = NewQuoteBuilder(client).BuildAndSign(&request, &QuoteOptions{Price: "0.45", Source: QuoteSourceCollateral}, &quote)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -35,7 +36,7 @@ func TestQuoteBuilderUsesConfiguredComboExchange(t *testing.T) {
 		t.Fatal(err)
 	}
 	order := SignedOrder{}
-	typed := buildTypedData(clob.PolygonChainID, contracts.ComboExchange, order)
+	typed := buildTypedData(clob.PolygonChainID, contracts.ComboExchange, &order)
 	if !strings.EqualFold(typed.Domain.VerifyingContract, contracts.ComboExchange.Hex()) {
 		t.Fatalf("verifying contract = %s", typed.Domain.VerifyingContract)
 	}
@@ -51,7 +52,8 @@ func TestQuoteBuilderRejectsUnsupportedChain(t *testing.T) {
 				address = "0x2222222222222222222222222222222222222222"
 			}
 			identity := Identity{SignerAddress: address, MakerAddress: address, SignatureType: signatureType}
-			_, err := NewQuoteBuilder(NewClient("", WithSigner(signer), WithIdentity(identity), WithChainID(80002))).BuildAndSign(request, QuoteOptions{Price: "0.45"})
+			var quote BuiltQuote
+			err := NewQuoteBuilder(NewClient("", WithSigner(signer), WithIdentity(identity), WithChainID(80002))).BuildAndSign(&request, &QuoteOptions{Price: "0.45"}, &quote)
 			if err == nil || !strings.Contains(err.Error(), "unsupported chain id") {
 				t.Fatalf("error = %v", err)
 			}
@@ -63,11 +65,11 @@ func TestSignPoly1271UsesProvidedExchange(t *testing.T) {
 	signer, _ := clob.ParsePrivateKey("4f3edf983ac636a65a842ce7c78d9aa706d3b113bce036f06f60d7fd4d0d0d01")
 	wallet := common.HexToAddress("0x2222222222222222222222222222222222222222")
 	order := SignedOrder{Salt: "1", Maker: wallet.Hex(), Signer: wallet.Hex(), TokenID: "2", MakerAmount: "3", TakerAmount: "4", SignatureType: clob.SignatureTypePoly1271, Timestamp: "5", Metadata: ZeroBytes32, Builder: ZeroBytes32}
-	sigA, err := signPoly1271(signer, clob.PolygonChainID, common.HexToAddress(clob.ContractAddressComboExchange), wallet, order)
+	sigA, err := signPoly1271(signer, clob.PolygonChainID, common.HexToAddress(clob.ContractAddressComboExchange), wallet, &order)
 	if err != nil {
 		t.Fatal(err)
 	}
-	sigB, err := signPoly1271(signer, clob.PolygonChainID, common.HexToAddress("0x3333333333333333333333333333333333333333"), wallet, order)
+	sigB, err := signPoly1271(signer, clob.PolygonChainID, common.HexToAddress("0x3333333333333333333333333333333333333333"), wallet, &order)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -80,7 +82,8 @@ func TestQuoteBuilderInventoryUsesSellAmounts(t *testing.T) {
 	signer, _ := clob.ParsePrivateKey("4f3edf983ac636a65a842ce7c78d9aa706d3b113bce036f06f60d7fd4d0d0d01")
 	identity := Identity{SignerAddress: signer.Address().Hex(), MakerAddress: signer.Address().Hex(), SignatureType: clob.SignatureTypeEOA}
 	request := QuoteRequest{ConditionID: "0x03aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", YesPositionID: "11", NoPositionID: "22", Direction: DirectionSell, Side: SideYes, RequestedSize: RequestedSize{Unit: RequestedSizeShares, ValueE6: "1000000"}}
-	quote, err := NewQuoteBuilder(NewClient("", WithSigner(signer), WithIdentity(identity))).BuildAndSign(request, QuoteOptions{Price: "0.45", Source: QuoteSourceInventory})
+	var quote BuiltQuote
+	err := NewQuoteBuilder(NewClient("", WithSigner(signer), WithIdentity(identity))).BuildAndSign(&request, &QuoteOptions{Price: "0.45", Source: QuoteSourceInventory}, &quote)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -93,7 +96,8 @@ func TestQuoteBuilderRejectsZeroOrderAmount(t *testing.T) {
 	signer, _ := clob.ParsePrivateKey("4f3edf983ac636a65a842ce7c78d9aa706d3b113bce036f06f60d7fd4d0d0d01")
 	identity := Identity{SignerAddress: signer.Address().Hex(), MakerAddress: signer.Address().Hex(), SignatureType: clob.SignatureTypeEOA}
 	request := QuoteRequest{ConditionID: "0x03aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", YesPositionID: "11", NoPositionID: "22", Direction: DirectionSell, Side: SideYes, RequestedSize: RequestedSize{Unit: RequestedSizeShares, ValueE6: "1"}}
-	_, err := NewQuoteBuilder(NewClient("", WithSigner(signer), WithIdentity(identity))).BuildAndSign(request, QuoteOptions{Price: "0.999999", Size: "0.000001", Source: QuoteSourceInventory})
+	var quote BuiltQuote
+	err := NewQuoteBuilder(NewClient("", WithSigner(signer), WithIdentity(identity))).BuildAndSign(&request, &QuoteOptions{Price: "0.999999", Size: "0.000001", Source: QuoteSourceInventory}, &quote)
 	if err == nil || !strings.Contains(err.Error(), "zero order amount") {
 		t.Fatalf("error = %v", err)
 	}
@@ -117,7 +121,8 @@ func TestQuoteBuilderValidatesOrderIdentity(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			_, err := NewQuoteBuilder(NewClient("", WithSigner(signer), WithIdentity(tt.identity))).BuildAndSign(request, QuoteOptions{Price: "0.45"})
+			var quote BuiltQuote
+			err := NewQuoteBuilder(NewClient("", WithSigner(signer), WithIdentity(tt.identity))).BuildAndSign(&request, &QuoteOptions{Price: "0.45"}, &quote)
 			if err == nil || !strings.Contains(err.Error(), tt.want) {
 				t.Fatalf("error = %v, want %q", err, tt.want)
 			}
@@ -130,7 +135,8 @@ func TestQuoteBuilderPoly1271(t *testing.T) {
 	wallet := "0x2222222222222222222222222222222222222222"
 	identity := Identity{SignerAddress: wallet, MakerAddress: wallet, SignatureType: clob.SignatureTypePoly1271}
 	request := QuoteRequest{ConditionID: "0x03aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", YesPositionID: "11", NoPositionID: "22", Direction: DirectionSell, Side: SideYes, RequestedSize: RequestedSize{Unit: RequestedSizeShares, ValueE6: "1000000"}}
-	quote, err := NewQuoteBuilder(NewClient("", WithSigner(signer), WithIdentity(identity))).BuildAndSign(request, QuoteOptions{Price: "0.45"})
+	var quote BuiltQuote
+	err := NewQuoteBuilder(NewClient("", WithSigner(signer), WithIdentity(identity))).BuildAndSign(&request, &QuoteOptions{Price: "0.45"}, &quote)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -149,7 +155,8 @@ func TestQuoteBuilderLegacySignatureTypes(t *testing.T) {
 				maker = signer.Address().Hex()
 			}
 			identity := Identity{SignerAddress: signer.Address().Hex(), MakerAddress: maker, SignatureType: signatureType}
-			quote, err := NewQuoteBuilder(NewClient("", WithSigner(signer), WithIdentity(identity))).BuildAndSign(request, QuoteOptions{Price: "0.45"})
+			var quote BuiltQuote
+			err := NewQuoteBuilder(NewClient("", WithSigner(signer), WithIdentity(identity))).BuildAndSign(&request, &QuoteOptions{Price: "0.45"}, &quote)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -157,5 +164,32 @@ func TestQuoteBuilderLegacySignatureTypes(t *testing.T) {
 				t.Fatalf("order = %+v", quote.SignedOrder)
 			}
 		})
+	}
+}
+
+func TestQuoteBuilderSessionSignerERC6492(t *testing.T) {
+	signer, _ := clob.ParsePrivateKey("4f3edf983ac636a65a842ce7c78d9aa706d3b113bce036f06f60d7fd4d0d0d01")
+	wallet := "0x2222222222222222222222222222222222222222"
+	request := QuoteRequest{ConditionID: "0x03aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", YesPositionID: "11", NoPositionID: "22", Direction: DirectionSell, Side: SideYes, RequestedSize: RequestedSize{Unit: RequestedSizeShares, ValueE6: "1000000"}}
+
+	polyIdentity := Identity{SignerAddress: wallet, MakerAddress: wallet, SignatureType: clob.SignatureTypePoly1271}
+	var quote BuiltQuote
+	err := NewQuoteBuilder(NewClient("", WithSigner(signer), WithIdentity(polyIdentity))).BuildAndSign(&request, &QuoteOptions{Price: "0.45", SessionSigner: true}, &quote)
+	if err != nil {
+		t.Fatalf("BuildAndSign(SessionSigner): %v", err)
+	}
+	const erc6492Magic = "6492649264926492649264926492649264926492649264926492649264926492"
+	if !strings.HasSuffix(strings.ToLower(quote.SignedOrder.Signature), erc6492Magic) {
+		t.Fatalf("expected ERC-6492 magic suffix, got %q", quote.SignedOrder.Signature)
+	}
+	if err := validateSubmitQuote(&SubmitQuoteRequest{
+		RFQID: "r1", QuoteID: "q1", Identity: polyIdentity, PriceE6: quote.PriceE6, SizeE6: quote.SizeE6, SignedOrder: quote.SignedOrder,
+	}); err != nil {
+		t.Fatalf("validateSubmitQuote rejected ERC-6492 session signer quote: %v", err)
+	}
+
+	eoaIdentity := Identity{SignerAddress: signer.Address().Hex(), MakerAddress: signer.Address().Hex(), SignatureType: clob.SignatureTypeEOA}
+	if err := NewQuoteBuilder(NewClient("", WithSigner(signer), WithIdentity(eoaIdentity))).BuildAndSign(&request, &QuoteOptions{Price: "0.45", SessionSigner: true}, &quote); err == nil {
+		t.Fatal("expected error when SessionSigner=true with non-POLY_1271 identity")
 	}
 }

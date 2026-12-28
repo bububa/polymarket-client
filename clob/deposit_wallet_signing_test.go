@@ -140,7 +140,7 @@ func TestSignDepositWalletOrder_WrappedSignatureContainsExpectedHashes(t *testin
 		t.Fatalf("domain separator mismatch: got %s, want %s", gotDomainSeparator.Hex(), wantDomainSeparator.Hex())
 	}
 
-	wantContentsHash, err := depositWalletOrderContentsHash(*order)
+	wantContentsHash, err := depositWalletOrderContentsHash(order)
 	if err != nil {
 		t.Fatalf("depositWalletOrderContentsHash: %v", err)
 	}
@@ -244,7 +244,7 @@ func TestBuildDepositWalletOrderTypedData_UsesNormalOrderTypedData(t *testing.T)
 		t.Fatalf("Contracts: %v", err)
 	}
 
-	typedData := BuildDepositWalletOrderTypedData(PolygonChainID, contracts.Exchange, *order)
+	typedData := BuildDepositWalletOrderTypedData(PolygonChainID, contracts.Exchange, order)
 
 	if typedData.PrimaryType != "Order" {
 		t.Fatalf("primaryType = %s, want Order", typedData.PrimaryType)
@@ -425,14 +425,15 @@ func TestBuildOrder_Poly1271UsesMakerAsSigner(t *testing.T) {
 	builder := NewOrderBuilder(client)
 
 	sigType := SignatureTypePoly1271
-	order, err := builder.BuildOrder(OrderArgsV2{
+	var order SignedOrder
+	err = builder.BuildOrder(&OrderArgsV2{
 		TokenID:       depositWalletTestTokenID,
 		Price:         "0.42",
 		Size:          "10",
 		Side:          Buy,
 		SignatureType: &sigType,
 		Maker:         depositWalletTestAddress.Hex(),
-	}, CreateOrderOptions{TickSize: "0.01"})
+	}, &CreateOrderOptions{TickSize: "0.01"}, &order)
 	if err != nil {
 		t.Fatalf("BuildOrder: %v", err)
 	}
@@ -446,7 +447,7 @@ func TestBuildOrder_Poly1271UsesMakerAsSigner(t *testing.T) {
 	if !strings.EqualFold(order.Signer, depositWalletTestAddress.Hex()) {
 		t.Fatalf("signer = %s, want %s", order.Signer, depositWalletTestAddress.Hex())
 	}
-	assertDepositWalletWrappedSignatureShape(t, order)
+	assertDepositWalletWrappedSignatureShape(t, &order)
 }
 
 func TestBuildMarketOrder_Poly1271UsesMakerAsSigner(t *testing.T) {
@@ -463,14 +464,15 @@ func TestBuildMarketOrder_Poly1271UsesMakerAsSigner(t *testing.T) {
 	builder := NewOrderBuilder(client)
 
 	sigType := SignatureTypePoly1271
-	order, err := builder.BuildMarketOrder(MarketOrderArgsV2{
+	var order SignedOrder
+	err = builder.BuildMarketOrder(&MarketOrderArgsV2{
 		TokenID:       depositWalletTestTokenID,
 		Price:         "0.42",
 		Amount:        "25",
 		Side:          Buy,
 		SignatureType: &sigType,
 		Maker:         depositWalletTestAddress.Hex(),
-	}, CreateOrderOptions{TickSize: "0.01"})
+	}, &CreateOrderOptions{TickSize: "0.01"}, &order)
 	if err != nil {
 		t.Fatalf("BuildMarketOrder: %v", err)
 	}
@@ -484,7 +486,7 @@ func TestBuildMarketOrder_Poly1271UsesMakerAsSigner(t *testing.T) {
 	if !strings.EqualFold(order.Signer, depositWalletTestAddress.Hex()) {
 		t.Fatalf("signer = %s, want %s", order.Signer, depositWalletTestAddress.Hex())
 	}
-	assertDepositWalletWrappedSignatureShape(t, order)
+	assertDepositWalletWrappedSignatureShape(t, &order)
 }
 
 func TestBuildOrder_Poly1271RequiresMakerDepositWallet(t *testing.T) {
@@ -501,14 +503,15 @@ func TestBuildOrder_Poly1271RequiresMakerDepositWallet(t *testing.T) {
 	builder := NewOrderBuilder(client)
 
 	sigType := SignatureTypePoly1271
-	_, err = builder.BuildOrder(OrderArgsV2{
+	var order SignedOrder
+	err = builder.BuildOrder(&OrderArgsV2{
 		TokenID:       depositWalletTestTokenID,
 		Price:         "0.42",
 		Size:          "10",
 		Side:          Buy,
 		SignatureType: &sigType,
 		// Maker intentionally empty.
-	}, CreateOrderOptions{TickSize: "0.01"})
+	}, &CreateOrderOptions{TickSize: "0.01"}, &order)
 	if err == nil {
 		t.Fatal("expected error")
 	}

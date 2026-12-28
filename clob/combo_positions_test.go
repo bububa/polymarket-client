@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/bububa/polymarket-client/relayer"
 	"github.com/ethereum/go-ethereum/common"
 )
 
@@ -212,5 +213,54 @@ func assertComboSelector(t *testing.T, data, selector []byte) {
 	t.Helper()
 	if len(data) < 4 || string(data[:4]) != string(selector) {
 		t.Fatalf("selector = %x, want %x", data, selector)
+	}
+}
+
+func TestSubmitComboDepositWalletForwardsSessionSignerERC6492(t *testing.T) {
+	signer := testKey()
+	var captured *relayer.SubmitTransactionRequest
+	relayerSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/account/transactions/params":
+			_, _ = w.Write([]byte(`{"nonce":"5"}`))
+		case "/submit":
+			var req relayer.SubmitTransactionRequest
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				t.Errorf("decode submit: %v", err)
+			}
+			captured = &req
+			_, _ = w.Write([]byte(`{"transactionID":"tx-combo-1","state":"STATE_NEW"}`))
+		default:
+			t.Errorf("unexpected relayer path: %s", r.URL.Path)
+		}
+	}))
+	defer relayerSrv.Close()
+
+	rc := relayer.New(relayer.Config{Host: relayerSrv.URL, Credentials: &relayer.Credentials{APIKey: "k", Address: signer.Address().Hex()}})
+	client := NewClient("", WithSigner(signer), WithChainID(PolygonChainID), WithRelayerClient(rc))
+	depositWallet, err := DeriveDepositWalletAddress(signer.Address(), PolygonChainID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var out relayer.SubmitTransactionResponse
+	err = client.ComboSplitPositionWithDepositWallet(context.Background(),
+		&ComboSplitPositionRequest{
+			LegPositionIDs: []string{comboTestLeg(1, 0), comboTestLeg(2, 1)},
+			Amount:         big.NewInt(1_000_000),
+		},
+		&DepositWalletCTFArgs{
+			DepositWallet: depositWallet.Hex(),
+			Deadline:      "1760000000",
+			SessionSigner: true,
+		},
+		&out,
+	)
+	if err != nil {
+		t.Fatalf("ComboSplitPositionWithDepositWallet: %v", err)
+	}
+	const erc6492Suffix = "6492649264926492649264926492649264926492649264926492649264926492"
+	if captured == nil || !strings.HasSuffix(strings.ToLower(captured.Signature), erc6492Suffix) {
+		t.Fatalf("expected ERC-6492 wrapped signature on combo deposit wallet batch, got %+v", captured)
 	}
 }

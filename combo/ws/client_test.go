@@ -62,12 +62,12 @@ func TestSessionQuoteAndAck(t *testing.T) {
 	defer session.Close()
 	select {
 	case raw := <-session.Events():
-		event, ok := raw.(QuoteRequestEvent)
+		event, ok := raw.(*QuoteRequestEvent)
 		if !ok {
 			t.Fatalf("event = %T", raw)
 		}
-		ref, err := session.Quote(context.Background(), event, QuoteOptions{Price: "0.45"})
-		if err != nil {
+		var ref QuoteReference
+		if err := session.Quote(context.Background(), event, &QuoteOptions{Price: "0.45"}, &ref); err != nil {
 			t.Fatal(err)
 		}
 		if ref.QuoteID != "q1" {
@@ -95,36 +95,36 @@ func TestSessionOperationsRejectMissingIDsBeforeRegisteringPending(t *testing.T)
 		{
 			name: "quote missing rfq id",
 			call: func() error {
-				_, err := session.Quote(context.Background(), QuoteRequestEvent{}, QuoteOptions{})
-				return err
+				var out QuoteReference
+				return session.Quote(context.Background(), &QuoteRequestEvent{}, &QuoteOptions{}, &out)
 			},
 		},
 		{
 			name: "cancel missing rfq id",
 			call: func() error {
-				_, err := session.CancelQuote(context.Background(), QuoteReference{QuoteID: "q1"})
-				return err
+				var out CancelQuoteAck
+				return session.CancelQuote(context.Background(), &QuoteReference{QuoteID: "q1"}, &out)
 			},
 		},
 		{
 			name: "cancel missing quote id",
 			call: func() error {
-				_, err := session.CancelQuote(context.Background(), QuoteReference{RFQID: "r1"})
-				return err
+				var out CancelQuoteAck
+				return session.CancelQuote(context.Background(), &QuoteReference{RFQID: "r1"}, &out)
 			},
 		},
 		{
 			name: "confirmation missing rfq id",
 			call: func() error {
-				_, err := session.RespondConfirmation(context.Background(), "", "q1", combo.ConfirmationConfirm)
-				return err
+				var out ConfirmationAck
+				return session.RespondConfirmation(context.Background(), "", "q1", combo.ConfirmationConfirm, &out)
 			},
 		},
 		{
 			name: "confirmation missing quote id",
 			call: func() error {
-				_, err := session.RespondConfirmation(context.Background(), "r1", "", combo.ConfirmationConfirm)
-				return err
+				var out ConfirmationAck
+				return session.RespondConfirmation(context.Background(), "r1", "", combo.ConfirmationConfirm, &out)
 			},
 		},
 	}
@@ -302,8 +302,8 @@ func TestSessionCloseRejectsPendingAndClosesOutputs(t *testing.T) {
 	for i, wait := range waits {
 		select {
 		case result := <-wait:
-			if result.err == nil || !strings.Contains(result.err.Error(), "session closed") {
-				t.Fatalf("pending %d error = %v", i, result.err)
+			if !errors.Is(result.err, ErrSessionClosed) {
+				t.Fatalf("pending %d error = %v, want ErrSessionClosed", i, result.err)
 			}
 		default:
 			t.Fatalf("pending %d was not rejected", i)
@@ -386,4 +386,104 @@ func openSession(t *testing.T, serverURL string) *Session {
 		t.Fatal(err)
 	}
 	return session
+}
+
+func TestOpenReturnsImmediatelyOnEarlyDisconnect(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		_, _, _ = conn.Read(context.Background())
+		_ = conn.Close(websocket.StatusNormalClosure, "bye")
+	}))
+	defer server.Close()
+
+	signer, err := clob.ParsePrivateKey("4f3edf983ac636a65a842ce7c78d9aa706d3b113bce036f06f60d7fd4d0d0d01")
+	if err != nil {
+		t.Fatal(err)
+	}
+	identity := combo.Identity{SignerAddress: signer.Address().Hex(), MakerAddress: signer.Address().Hex(), SignatureType: clob.SignatureTypeEOA}
+	host := "ws" + strings.TrimPrefix(server.URL, "http")
+
+	start := time.Now()
+	_, err = New(
+		WithHost(host),
+		WithCredentials(clob.Credentials{Key: "key", Secret: "secret", Passphrase: "pass"}),
+		WithSigner(signer),
+		WithIdentity(identity),
+		WithAuthTimeout(10*time.Second),
+	).Open(context.Background())
+	if err == nil {
+		t.Fatal("expected error on early disconnect")
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("Open took %v on early disconnect; expected immediate return", elapsed)
+	}
+}
+
+func TestDuplicateAuthFrameDoesNotDeadlockClose(t *testing.T) {
+	secondSent := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.CloseNow()
+		ctx := context.Background()
+		if _, _, err := conn.Read(ctx); err != nil {
+			return
+		}
+		_ = conn.Write(ctx, websocket.MessageText, []byte(`{"type":"auth","success":true}`))
+		_ = conn.Write(ctx, websocket.MessageText, []byte(`{"type":"auth","success":true}`))
+		_ = conn.Write(ctx, websocket.MessageText, []byte(`{"type":"auth","success":false,"error":"dup"}`))
+		close(secondSent)
+		_, _, _ = conn.Read(ctx)
+	}))
+	defer server.Close()
+
+	session := openSession(t, server.URL)
+	<-secondSent
+	done := make(chan error, 1)
+	go func() {
+		done <- session.Close()
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("session.Close deadlocked after duplicate auth frames")
+	}
+}
+
+func TestUnmatchedCorrelatedRFQErrorReportsToErrorsChannel(t *testing.T) {
+	session := &Session{
+		pending: make(map[string][]chan pendingResult),
+		errs:    make(chan error, 1),
+		done:    make(chan struct{}),
+	}
+	payload := `{"type":"RFQ_ERROR","code":"QUOTE_EXPIRED","error":"late error","request_type":"RFQ_QUOTE","rfq_id":"r-late"}`
+	if err := session.handle([]byte(payload)); err != nil {
+		t.Fatalf("handle: %v", err)
+	}
+	select {
+	case got := <-session.errs:
+		var rfqErr *RFQError
+		if !errors.As(got, &rfqErr) || rfqErr.Code != "QUOTE_EXPIRED" || rfqErr.RFQID != "r-late" {
+			t.Fatalf("unexpected reported error: %v", got)
+		}
+	default:
+		t.Fatal("expected unmatched correlated RFQ_ERROR to be forwarded to Errors()")
+	}
+	if err := session.Quote(context.Background(), &QuoteRequestEvent{}, &QuoteOptions{}, nil); !errors.Is(err, ErrNilOutput) {
+		t.Fatalf("Quote(nil out) = %v, want ErrNilOutput", err)
+	}
+	if err := session.CancelQuote(context.Background(), &QuoteReference{RFQID: "r1", QuoteID: "q1"}, nil); !errors.Is(err, ErrNilOutput) {
+		t.Fatalf("CancelQuote(nil out) = %v, want ErrNilOutput", err)
+	}
+	if err := session.RespondConfirmation(context.Background(), "r1", "q1", combo.ConfirmationConfirm, nil); !errors.Is(err, ErrNilOutput) {
+		t.Fatalf("RespondConfirmation(nil out) = %v, want ErrNilOutput", err)
+	}
 }

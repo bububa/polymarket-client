@@ -1,6 +1,7 @@
 package clob
 
 import (
+	"math/big"
 	"testing"
 )
 
@@ -251,5 +252,32 @@ func TestValidateBytes32Hex(t *testing.T) {
 
 	if err := ValidateBytes32Hex("test", ""); err != nil {
 		t.Errorf("empty string should be valid, got %v", err)
+	}
+}
+
+func TestMarketSellTickPrecisionAndMinimumPrice(t *testing.T) {
+	builder := NewOrderBuilder(NewClient("", WithSigner(testKey())))
+	for _, tc := range []struct{ tick, price, want string }{
+		{"0.1", "0.3", "303000"},
+		{"0.01", "0.37", "373700"},
+		{"0.005", "0.375", "378750"},
+		{"0.0025", "0.3725", "376225"},
+		{"0.001", "0.373", "376730"},
+		{"0.0001", "0.3721", "375821"},
+		{"", "0.3725", "376300"},
+	} {
+		args := MarketOrderArgsV2{TokenID: "42", Amount: "1.019", Side: Sell, Price: tc.price}
+		var order SignedOrder
+		if err := builder.BuildMarketOrder(&args, &CreateOrderOptions{TickSize: tc.tick}, &order); err != nil {
+			t.Fatalf("tick %q: %v", tc.tick, err)
+		}
+		if order.MakerAmount != "1010000" || order.TakerAmount.String() != tc.want {
+			t.Fatalf("tick %q: got %s/%s", tc.tick, order.MakerAmount, order.TakerAmount)
+		}
+		price, _ := new(big.Rat).SetString(tc.price)
+		implied, ok := new(big.Rat).SetString(order.TakerAmount.String() + "/" + order.MakerAmount.String())
+		if !ok || implied.Cmp(price) < 0 {
+			t.Fatalf("tick %q: price %v below %v", tc.tick, implied, price)
+		}
 	}
 }

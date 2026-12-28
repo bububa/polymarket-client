@@ -17,23 +17,68 @@ import (
 )
 
 const (
-	orderProtocolName    = "Polymarket CTF Exchange"
-	orderProtocolVersion = "2"
+	orderProtocolName      = "Polymarket CTF Exchange"
+	orderProtocolVersion   = "2"
+	orderProtocolVersionV2 = "3"
+)
+
+// MarketVersion identifies whether a market uses legacy CTF (v1) or Polymarket Protocol V2 (v2).
+type MarketVersion string
+
+const (
+	MarketVersionV1 MarketVersion = "v1"
+	MarketVersionV2 MarketVersion = "v2"
 )
 
 // SignOrderOption customizes how SignOrder builds the EIP-712 domain and defaults.
 type SignOrderOption func(*signOrderConfig)
 
+type orderDomain struct {
+	chainID  int64
+	exchange common.Address
+	version  string
+}
+
 type signOrderConfig struct {
 	negRisk           bool
+	protocolV2        bool
+	domainVersion     string
 	verifyingContract common.Address
+	sessionSigner     bool
 	now               func() time.Time
 	salt              *big.Int
 }
 
-// WithSignOrderNegRisk signs against the neg-risk exchange contract.
+// WithSignOrderNegRisk signs against the neg-risk exchange contract (for CTF v1 markets).
 func WithSignOrderNegRisk(enabled bool) SignOrderOption {
 	return func(c *signOrderConfig) { c.negRisk = enabled }
+}
+
+// WithSignOrderProtocolV2 signs against Polymarket Protocol V2 ExchangeV3 using EIP-712 domain version "3".
+func WithSignOrderProtocolV2(enabled bool) SignOrderOption {
+	return func(c *signOrderConfig) {
+		c.protocolV2 = enabled
+		c.domainVersion = ""
+	}
+}
+
+// WithSignOrderDomainVersion overrides the EIP-712 domain version ("2" for CTF v1, "3" for Protocol V2).
+func WithSignOrderDomainVersion(version string) SignOrderOption {
+	return func(c *signOrderConfig) {
+		c.domainVersion = strings.TrimSpace(version)
+		switch c.domainVersion {
+		case orderProtocolVersionV2:
+			c.protocolV2 = true
+		case orderProtocolVersion:
+			c.protocolV2 = false
+		}
+	}
+}
+
+// WithSignOrderSessionSigner wraps a Deposit Wallet POLY_1271 signature in the
+// Session Signer ERC-6492 envelope using signer.Address() as the session signer.
+func WithSignOrderSessionSigner(enabled bool) SignOrderOption {
+	return func(c *signOrderConfig) { c.sessionSigner = enabled }
 }
 
 // WithSignOrderVerifyingContract signs against a custom exchange contract address.
@@ -57,14 +102,32 @@ func WithSignOrderSalt(salt *big.Int) SignOrderOption {
 
 // SignOrder fills missing v2 order defaults and signs order with the client's signer.
 func (c *Client) SignOrder(order *SignedOrder, opts ...SignOrderOption) error {
-	if c.auth.Signer == nil {
-		return errors.New("polymarket: signer is required to sign order")
-	}
-	return SignOrder(c.auth.Signer, c.auth.ChainID, order, opts...)
+	return c.signOrder(order, nil, opts...)
 }
 
-// SignOrder fills missing v2 order defaults and writes the EIP-712 signature into order.
+func (c *Client) signOrder(order *SignedOrder, wallet *common.Address, opts ...SignOrderOption) error {
+	if c.sessionSigner {
+		if wallet != nil {
+			if err := c.checkSessionWallet(*wallet); err != nil {
+				return err
+			}
+		} else if c.sessionWallet != nil {
+			// The POLY_1271 signing path validates both maker and signer
+			// against this wallet before signing.
+			wallet = c.sessionWallet
+		}
+		opts = append(opts, WithSignOrderSessionSigner(true))
+	}
+	return signOrder(c.auth.Signer, c.auth.ChainID, order, wallet, opts...)
+}
+
+// SignOrder selects the protocol from the asset ID unless explicitly overridden,
+// fills missing defaults and writes the EIP-712 signature into order.
 func SignOrder(signer *polyauth.Signer, chainID int64, order *SignedOrder, opts ...SignOrderOption) error {
+	return signOrder(signer, chainID, order, nil, opts...)
+}
+
+func signOrder(signer *polyauth.Signer, chainID int64, order *SignedOrder, wallet *common.Address, opts ...SignOrderOption) error {
 	if signer == nil {
 		return errors.New("polymarket: signer is required to sign order")
 	}
@@ -72,50 +135,82 @@ func SignOrder(signer *polyauth.Signer, chainID int64, order *SignedOrder, opts 
 		return errors.New("polymarket: order is nil")
 	}
 
-	config := signOrderConfig{now: time.Now}
+	config := signOrderConfig{now: time.Now, protocolV2: IsV2PositionID(order.TokenID.String())}
 	for _, opt := range opts {
-		opt(&config)
+		if opt != nil {
+			opt(&config)
+		}
 	}
 
-	contracts, err := Contracts(chainID)
+	contracts, err := contractsReadOnly(chainID)
 	if err != nil {
 		return err
 	}
-	verifyingContract := contracts.Exchange
-	if config.negRisk {
-		verifyingContract = contracts.NegRiskExchange
-	}
-	if config.verifyingContract != (common.Address{}) {
-		verifyingContract = config.verifyingContract
+	verifyingContract, domainVersion := resolveOrderSigningDomain(contracts, config)
+	if verifyingContract == (common.Address{}) {
+		return fmt.Errorf("polymarket: exchange is not configured for chain %d", chainID)
 	}
 
-	if order.SignatureType == SignatureTypePoly1271 {
-		depositWallet, err := inferDepositWalletForSigning(order)
-		if err != nil {
-			return err
+	domain := orderDomain{chainID: chainID, exchange: verifyingContract, version: domainVersion}
+	if wallet != nil || order.SignatureType == SignatureTypePoly1271 {
+		var depositWallet common.Address
+		if wallet != nil {
+			depositWallet = *wallet
+		} else {
+			depositWallet, err = inferDepositWalletForSigning(order)
+			if err != nil {
+				return err
+			}
+		}
+		if depositWallet == (common.Address{}) {
+			return errors.New("polymarket: deposit wallet address is required")
 		}
 
 		if err := prepareDepositWalletOrderForSigning(order, depositWallet, config); err != nil {
 			return err
 		}
 
-		signature, err := buildDepositWalletOrderSignature(signer, chainID, verifyingContract, depositWallet, *order)
+		signature, err := buildDepositWalletOrderSignature(signer, chainID, verifyingContract, domainVersion, depositWallet, order, config.sessionSigner)
 		if err != nil {
 			return err
 		}
 		order.Signature = signature
+		order.signedDomain = domain
 		return nil
+	}
+	if config.sessionSigner {
+		return errors.New("polymarket: session signer wrapping requires SignatureTypePoly1271")
 	}
 
 	if err := prepareOrderForSigning(signer, order, config); err != nil {
 		return err
 	}
-	signature, err := polyauth.SignTypedData(signer, buildOrderTypedData(chainID, verifyingContract, *order))
+	typedData := buildOrderTypedDataWithVersion(chainID, verifyingContract, domainVersion, order)
+	signature, err := polyauth.SignTypedData(signer, &typedData)
 	if err != nil {
 		return err
 	}
 	order.Signature = signature
+	order.signedDomain = domain
 	return nil
+}
+
+func resolveOrderSigningDomain(contracts *ContractConfig, config signOrderConfig) (common.Address, string) {
+	verifyingContract := contracts.Exchange
+	domainVersion := orderProtocolVersion
+	if config.protocolV2 {
+		verifyingContract = contracts.ExchangeV3
+		domainVersion = orderProtocolVersionV2
+	} else if config.negRisk {
+		verifyingContract = contracts.NegRiskExchange
+	}
+	if config.verifyingContract != (common.Address{}) {
+		verifyingContract = config.verifyingContract
+	}
+	if config.domainVersion != "" {
+		domainVersion = config.domainVersion
+	}
+	return verifyingContract, domainVersion
 }
 
 func prepareOrderForSigning(signer *polyauth.Signer, order *SignedOrder, config signOrderConfig) error {
@@ -148,22 +243,8 @@ func prepareOrderForSigning(signer *polyauth.Signer, order *SignedOrder, config 
 	} else if err := ValidateBytes32Hex("builder", order.Builder); err != nil {
 		return err
 	}
-	if err := validateUint256String("tokenId", order.TokenID, true, false); err != nil {
+	if err := validateOrderFields(order); err != nil {
 		return err
-	}
-	if err := validateUint256String("makerAmount", order.MakerAmount, true, true); err != nil {
-		return err
-	}
-	if err := validateUint256String("takerAmount", order.TakerAmount, true, true); err != nil {
-		return err
-	}
-	if order.Side != Buy && order.Side != Sell {
-		return fmt.Errorf("polymarket: invalid side %q", order.Side)
-	}
-	switch order.SignatureType {
-	case SignatureTypeEOA, SignatureTypeProxy, SignatureTypeGnosisSafe, SignatureTypePoly1271:
-	default:
-		return fmt.Errorf("polymarket: invalid signatureType %d", order.SignatureType)
 	}
 	if order.Salt == 0 {
 		salt := config.salt
@@ -173,14 +254,28 @@ func prepareOrderForSigning(signer *polyauth.Signer, order *SignedOrder, config 
 				return err
 			}
 			salt = generated
+		} else {
+			if salt.Sign() < 0 {
+				return fmt.Errorf("polymarket: salt must be non-negative")
+			}
+			if !salt.IsInt64() || salt.Int64() > MaxSafeOrderSalt {
+				return fmt.Errorf("polymarket: salt exceeds max safe integer (%d)", MaxSafeOrderSalt)
+			}
 		}
 		order.Salt = Int64(salt.Int64())
 	} else if order.Salt < 0 {
 		return fmt.Errorf("polymarket: salt must be non-negative")
+	} else if int64(order.Salt) > MaxSafeOrderSalt {
+		return fmt.Errorf("polymarket: salt exceeds max safe integer (%d)", MaxSafeOrderSalt)
 	}
 	if order.Timestamp == "" {
 		order.Timestamp = String(strconv.FormatInt(config.now().UnixMilli(), 10))
 	} else if err := validateUint256String("timestamp", order.Timestamp, true, true); err != nil {
+		return err
+	}
+	if order.Expiration == "" {
+		order.Expiration = "0"
+	} else if err := validateUint256String("expiration", order.Expiration, false, false); err != nil {
 		return err
 	}
 	return nil
@@ -212,7 +307,14 @@ func inferDepositWalletForSigning(order *SignedOrder) (common.Address, error) {
 	}
 }
 
-func buildOrderTypedData(chainID int64, verifyingContract common.Address, order SignedOrder) apitypes.TypedData {
+func buildOrderTypedData(chainID int64, verifyingContract common.Address, order *SignedOrder) apitypes.TypedData {
+	return buildOrderTypedDataWithVersion(chainID, verifyingContract, orderProtocolVersion, order)
+}
+
+func buildOrderTypedDataWithVersion(chainID int64, verifyingContract common.Address, domainVersion string, order *SignedOrder) apitypes.TypedData {
+	if domainVersion == "" {
+		domainVersion = orderProtocolVersion
+	}
 	return apitypes.TypedData{
 		Types: apitypes.Types{
 			"EIP712Domain": {
@@ -238,7 +340,7 @@ func buildOrderTypedData(chainID int64, verifyingContract common.Address, order 
 		PrimaryType: "Order",
 		Domain: apitypes.TypedDataDomain{
 			Name:              orderProtocolName,
-			Version:           orderProtocolVersion,
+			Version:           domainVersion,
 			ChainId:           ethmath.NewHexOrDecimal256(chainID),
 			VerifyingContract: verifyingContract.Hex(),
 		},

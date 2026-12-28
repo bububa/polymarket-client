@@ -14,6 +14,14 @@ func NewDefaultHTTPClient() *http.Client {
 	}
 }
 
+// NewLongRequestClient allows the server to spend the request budget
+// preparing the response before sending headers.
+func NewLongRequestClient(timeout time.Duration) *http.Client {
+	transport := NewDefaultTransport()
+	transport.ResponseHeaderTimeout = timeout
+	return &http.Client{Timeout: timeout, Transport: transport}
+}
+
 // NewDefaultTransport creates the default HTTP transport used by Polymarket API clients.
 func NewDefaultTransport() *http.Transport {
 	return &http.Transport{
