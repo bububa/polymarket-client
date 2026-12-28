@@ -191,7 +191,7 @@ type Market struct {
 	ClosedTime                   *pmtypes.Time        `json:"closedTime,omitempty"`
 	TakerDelayMs                 *pmtypes.Int         `json:"takerDelayMs,omitempty"`
 	FeesEnabled                  *bool                `json:"feesEnabled,omitempty"`
-	FeeType                      string               `json:"feeType,omitempty"`
+	FeeType                      *string              `json:"feeType,omitempty"`
 	MakerRebatesFeeShareBps      *pmtypes.Float64     `json:"makerRebatesFeeShareBps,omitempty"`
 	FeeSchedule                  *FeeSchedule         `json:"feeSchedule,omitempty"`
 	CLOBRewards                  []ClobReward         `json:"clobRewards,omitempty"`

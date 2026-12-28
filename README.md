@@ -160,13 +160,13 @@ err := client.PostOrder(ctx, &clob.PostOrderRequest{
 
 ### Read placement results
 
-Always check the returned error before inspecting a receipt. If `errors.Is(err, clob.ErrOrderResultUnknown)`, reconcile affected orders before retrying. When response and request counts match, valid receipts keep their indices even if another element is invalid. If counts differ, results are in server order only. Reconcile every order before retrying. For a valid receipt use `resp.IsAccepted()` to distinguish an accepted order from a placement rejection.
+Always check the returned error before inspecting a receipt. If `errors.Is(err, clob.ErrInvalidOrderDetails)`, keep the accepted receipt and reconcile its fills before taking further action. A negative amount or blank trade ID does not reverse acceptance. If `errors.Is(err, clob.ErrOrderResultUnknown)`, reconcile affected orders before retrying. When response and request counts match, valid receipts keep their indices even if another element is invalid. If counts differ, results are in server order only. Reconcile every order before retrying. For a valid receipt use `resp.IsAccepted()` to distinguish an accepted order from a placement rejection.
 
 `resp.ErrorCode()` classifies single and batch receipts without changing their JSON fields. It returns `clob.OrderErrorNone` for accepted orders and `clob.OrderErrorUnknown` for unrecognized rejections. Use the [typed rejection codes](docs-site/api/clob.md#order-rejection-codes) for branching. `resp.ErrorMsg` is a plain string containing the venue's text. It may be empty for a canceled or unmatched order. JSON exports include `errorMsg` even when empty. Acceptance requires the exact lowercase placement status and an empty message. Reconcile a connection loss after writing the request before retrying.
 
-`MakingAmount` and `TakingAmount` are optional `*clob.Decimal` values. The alias points to `shared.Decimal`, which embeds `decimal.Decimal` and writes exact values as JSON strings in wire units. Check for `nil` before using them. A supplied empty string counts as zero. For six-decimal fixed-point values, `resp.MakingAmount.Shift(-6)` converts to display units. Read `OpenOrder.SizeMatched` for cumulative fills.
+`MakingAmount` and `TakingAmount` are optional `*clob.Decimal` values. The alias points to `shared.Decimal`, which embeds `decimal.Decimal` and writes exact values as JSON strings in wire units. Check for `nil` before using them. A supplied empty string counts as zero. For six-decimal fixed-point values, `resp.MakingAmount.Shift(-6)` converts to display units. Read `OpenOrder.SizeMatched` for cumulative fills. Order queries return `Price`, `OriginalSize` and `SizeMatched` as exact `clob.Decimal` values. CLOB `Trade` and user-channel `TradeEvent` use the same type for price and size, as do `MakerOrder.Price` and `MakerOrder.MatchedAmount`. Compare them using `Equal` or `Cmp` on the embedded decimal. See the [migration notes](docs/predictions-migration-2026-12-27.md) for nullable market fields.
 
-`hashes, err := client.WaitForOrderFillSettlement(ctx, &resp)` waits only for trade IDs in the placement receipt. It skips failed fills, returns `clob.ErrOrderFillsFailed` when all fail and defaults to a 30-second timeout if the context has no deadline. A timeout leaves the placement unchanged.
+`hashes, err := client.WaitForOrderFillSettlement(ctx, &resp)` waits only for trade IDs in the placement receipt. It recognizes both `TRADE_STATUS_CONFIRMED` and `CONFIRMED`, skips failed fills, returns `clob.ErrOrderFillsFailed` when all fail and defaults to a 30-second timeout if the context has no deadline. A timeout leaves the placement unchanged.
 
 ### Check approvals before posting
 
@@ -538,20 +538,22 @@ err = client.UpdateBalanceAllowance(ctx, &clob.BalanceAllowanceParams{
 | `GetMarketByToken`             | `/markets-by-token/:id`        | Single market by token ID                   |
 | `GetClobMarketInfo`            | `/clob-markets/:id`            | CLOB metadata for market                    |
 | `GetOrderBook`                 | `/book`                        | Order book for token                        |
-| `GetOrderBooks` / `GetOrderBooksByQuery` | `/books` (POST/GET)  | Batch order books                           |
+| `GetOrderBooks` / `GetOrderBooksByQuery` | `/books` (POST)  | Batch order books                           |
 | `GetMidpoint`                  | `/midpoint`                    | Midpoint price for token                    |
-| `GetMidpoints` / `GetMidpointsByQuery` | `/midpoints` (POST/GET)| Batch midpoint prices                       |
-| `GetPrice`                     | `/price`                       | Last price by token + side                  |
-| `GetPrices` / `GetPricesByQuery` | `/prices` (POST/GET)         | Batch last prices                           |
+| `GetMidpoints` / `GetMidpointsByQuery` | `/midpoints` (POST)| Batch midpoint prices                       |
+| `GetPrice`                     | `/price`                       | Quote by token + side                  |
+| `GetPrices` / `GetPricesByQuery` | `/prices` (POST)         | Batch quotes by side                           |
 | `GetSpread`                    | `/spread`                      | Bid-ask spread for token                    |
 | `GetSpreads`                   | `/spreads`                     | Batch spreads (POST)                        |
 | `GetLastTradePrice`            | `/last-trade-price`            | Most recent trade for token                 |
-| `GetLastTradesPrices` / `GetLastTradesPricesByQuery` | `/last-trades-prices` (POST/GET) | Batch last trade prices (max 500)     |
+| `GetLastTradesPrices` / `GetLastTradesPricesByQuery` | `/last-trades-prices` (POST) | Batch last trade prices (max 500)     |
 | `GetTickSize`                  | `/tick-size`                   | Min price increment by token                |
 | `GetTickSizeByTokenID`         | `/tick-size/:id`               | Min price increment by token ID             |
 | `GetNegRisk` / `GetNegRiskByTokenID` | `/neg-risk`, `/neg-risk/:id` | Neg-risk flag for token                   |
 | `GetMarketTradesEvents`        | `/markets/live-activity/:id`   | Live trade activity for market              |
 | `GetMarketsLiveActivity`       | `/markets/live-activity`       | Batch live trade activity (POST)            |
+
+The four market-data `ByQuery` methods above send read-only POST arrays because the documented GET queries returned HTTP 400. Supply a side for every price request. For both quotes, pass `[]clob.BookParams{{TokenID: id, Side: clob.Buy}, {TokenID: id, Side: clob.Sell}}` to `GetPrices`. Check returned token IDs because a batch may omit unavailable books.
 
 ### Orders & Trading (AuthL2)
 
@@ -624,7 +626,7 @@ err = b.CreateAndPostMarketOrderForToken(ctx, &clob.MarketOrderArgsV2{
 }, clob.FOK, nil, &resp)
 ```
 
-`MaxSpend` on market BUYs estimates a fee-inclusive budget. Token-based builders require `Price` by default. Set `AutoPrice: true` to derive an omitted price from order-book depth. Depth uses the two-decimal maker amount and accounts for `MaxSpend` and fees at each candidate ask. An explicit `Price` always sets the maximum BUY price or minimum SELL price, even with `AutoPrice` enabled. See [market order pricing and fee inputs](docs-site/api/clob.md#market-orders).
+`MaxSpend` on market BUYs estimates a fee-inclusive budget. Token-based builders require `Price` by default. Set `AutoPrice: true` to derive an omitted price from order-book depth. Depth pricing accumulates fees across consumed asks and rounds the final maker amount down to cents. For a price alone, call `client.EstimateMarketPrice(ctx, &args, clob.FOK)` with an empty price. To keep the budgeted principal, call `client.PreviewMarketOrder(ctx, &args, clob.FOK, &preview)` and check `preview.CanBuildExplicit` before passing `&preview.Order` to the builder. A positive `min_order_size` is required for depth pricing. Set `ConservativeBudget: true` with `MaxSpend` to reserve fees across the price grid. This is still an estimate. Copying only the price loses the per-level fee calculation. An explicit `Price` always sets the maximum BUY price or minimum SELL price, even with `AutoPrice` enabled. See [market order pricing and fee inputs](docs-site/api/clob.md#market-orders).
 
 **Token-based builders** (auto-fetch market options, build + sign only):
 
@@ -654,6 +656,8 @@ err = b.CreateAndPostMarketOrder(ctx, mktArgs, opts, clob.FOK, nil, &resp)
 > `postOnly` (`PostOrderOptions{PostOnly: &t}`) is only valid with `GTC`/`GTD`. Pairing `postOnly` with `FOK`/`FAK` returns an error. `deferExec` is an independent flag and may be used with `FOK`/`FAK`.
 
 ### Combo package
+
+For the [Builder Gateway](docs-site/api/combo.md), inspect `FailureReason()` on create and status responses. An invalid quote with a known ID returns `*combo.RFQValidationError`. Check the reported ID before retrying. `combo.ErrRemoteBuilderSigning` indicates a failure before submission.
 
 ```go
 identity := combo.Identity{

@@ -480,6 +480,22 @@ func (c *Client) GetPricesHistory(ctx context.Context, params *PriceHistoryParam
 	return c.http.GetJSON(ctx, "/v2/prices-history", params.valuesWith(tokenID), polyhttp.AuthNone, polyhttp.Fresh(out))
 }
 
+func validPnlInterval(value string) bool {
+	switch strings.ToLower(value) {
+	case "max", "all", "1m", "1w", "1d", "12h", "6h":
+		return true
+	}
+	return false
+}
+
+func validPnlFidelity(value string) bool {
+	switch strings.ToLower(value) {
+	case "1d", "18h", "12h", "3h", "1h":
+		return true
+	}
+	return false
+}
+
 // GetUserPnL returns a wallet's cumulative PnL series via GET /v2/user-pnl.
 func (c *Client) GetUserPnL(ctx context.Context, params *UserPnlParams, out *UserPnlSeries) error {
 	if params == nil {
@@ -492,21 +508,37 @@ func (c *Client) GetUserPnL(ctx context.Context, params *UserPnlParams, out *Use
 	if err := validateUser(user); err != nil {
 		return err
 	}
-	switch params.Interval {
-	case "", "max", "all", "1m", "1w", "1d", "12h", "6h":
-	default:
+	query := *params
+	query.Interval = strings.ToLower(query.Interval)
+	query.Fidelity = strings.ToLower(query.Fidelity)
+	if query.Interval != "" && !validPnlInterval(query.Interval) {
 		return fmt.Errorf("data: invalid user pnl interval %q", params.Interval)
 	}
-	switch params.Fidelity {
-	case "", "1d", "18h", "12h", "3h", "1h":
-	default:
+	if query.Fidelity != "" && !validPnlFidelity(query.Fidelity) {
 		return fmt.Errorf("data: invalid user pnl fidelity %q", params.Fidelity)
 	}
-	var env Envelope[UserPnlSeries]
-	if err := c.http.GetJSON(ctx, "/v2/user-pnl", params.valuesWith(user), polyhttp.AuthNone, &env); err != nil {
+	var env Envelope[*struct {
+		UserPnlSeries
+		Points []pnlPoint `json:"points"`
+	}]
+	if err := c.http.GetJSON(ctx, "/v2/user-pnl", query.valuesWith(user), polyhttp.AuthNone, &env); err != nil {
 		return err
 	}
-	*out = env.Data
+	series := env.Data
+	if series == nil || series.Points == nil || strings.TrimSpace(series.ProxyWallet) == "" || !validPnlInterval(series.Interval) ||
+		!validPnlFidelity(series.Fidelity) || !validPnlFidelity(series.SourceFidelity) {
+		return errors.New("data: incomplete user pnl series")
+	}
+	if (query.Interval != "" && !strings.EqualFold(series.Interval, query.Interval)) ||
+		(query.Fidelity != "" && !strings.EqualFold(series.Fidelity, query.Fidelity)) {
+		return errors.New("data: user pnl response does not match requested window")
+	}
+	result := series.UserPnlSeries
+	result.Points = make([]UserPnlPoint, len(series.Points))
+	for i := range series.Points {
+		result.Points[i] = UserPnlPoint(series.Points[i])
+	}
+	*out = result
 	return nil
 }
 
@@ -520,14 +552,18 @@ func (c *Client) GetUserStats(ctx context.Context, user string, out *UserStats) 
 	if err := validateUser(user); err != nil {
 		return err
 	}
-	var env Envelope[*UserStats]
+	var env Envelope[*struct {
+		UserStats
+		AllTimePnL *pnlPoint `json:"all_time_pnl"`
+	}]
 	if err := c.http.GetJSON(ctx, "/v2/user-stats", url.Values{"user": []string{user}}, polyhttp.AuthNone, &env); err != nil {
 		return err
 	}
 	if env.Data == nil {
 		return ErrNotFound
 	}
-	*out = *env.Data
+	*out = env.Data.UserStats
+	out.AllTimePnL = (*UserPnlPoint)(env.Data.AllTimePnL)
 	return nil
 }
 
@@ -546,11 +582,15 @@ func (c *Client) GetUserVolume(ctx context.Context, params *UserVolumeParams, ou
 	if err := validateRange(params.Start, params.End); err != nil {
 		return err
 	}
-	var env Envelope[UserVolume]
+	var env Envelope[walletActivity]
 	if err := c.http.GetJSON(ctx, "/v2/user-volume", params.valuesWith(user), polyhttp.AuthNone, &env); err != nil {
 		return err
 	}
-	*out = env.Data
+	volume, err := env.Data.volume()
+	if err != nil {
+		return err
+	}
+	*out = volume
 	return nil
 }
 

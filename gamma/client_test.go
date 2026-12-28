@@ -631,3 +631,12 @@ func TestGammaUnmarshalReuseClearsStaleFieldsAndNilOutGuards(t *testing.T) {
 		t.Fatalf("Search(nil out) = %v, want ErrNilOutput", err)
 	}
 }
+
+func TestNullableMarketFeeType(t *testing.T) {
+	for _, raw := range []string{`""`, `null`} {
+		var m Market
+		if err := json.Unmarshal([]byte(`{"feeType":`+raw+`}`), &m); err != nil || (m.FeeType == nil) != (raw == "null") {
+			t.Fatal(raw, m.FeeType, err)
+		}
+	}
+}

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -24,6 +25,9 @@ var (
 	// ErrOrderResultUnknown means the venue did not return a usable placement receipt.
 	// Reconcile the affected orders before submitting again.
 	ErrOrderResultUnknown = errors.New("polymarket: order placement result unknown")
+	// ErrInvalidOrderDetails means placement was accepted but its fill details
+	// are inconsistent. The receipt and order ID remain available for reconciliation.
+	ErrInvalidOrderDetails = errors.New("polymarket: invalid accepted order details")
 	// ErrTradeCursorRepeated indicates an incomplete trade history.
 	ErrTradeCursorRepeated = errors.New("polymarket: repeated trade cursor")
 	// ErrNilOutput is returned when a caller passes a nil output pointer.
@@ -431,10 +435,18 @@ func (c *Client) GetOrderBook(ctx context.Context, out *OrderBookSummary) error 
 	if out == nil {
 		return ErrNilOutput
 	}
-	if out.AssetID == "" {
+	if strings.TrimSpace(string(out.AssetID)) == "" {
 		return errMissingIdentifier
 	}
-	return c.getBook(ctx, out.AssetID, polyhttp.Seeded(out, OrderBookSummary{AssetID: out.AssetID}))
+	var book OrderBookSummary
+	if err := c.getBook(ctx, out.AssetID, &book); err != nil {
+		return err
+	}
+	if book.AssetID != out.AssetID {
+		return errors.New("polymarket: missing or mismatched order book asset_id")
+	}
+	*out = book
+	return nil
 }
 
 func (c *Client) getBook(ctx context.Context, assetID String, out any) error {
@@ -442,20 +454,42 @@ func (c *Client) getBook(ctx context.Context, assetID String, out any) error {
 	return c.do(ctx, http.MethodGet, "/book", q, nil, 0, out)
 }
 
+func bookParams(tokenIDs []string) []BookParams {
+	books := make([]BookParams, len(tokenIDs))
+	for i, id := range tokenIDs {
+		books[i].TokenID = id
+	}
+	return books
+}
+
+func validateBookParams(books []BookParams, requireSide bool) error {
+	if len(books) == 0 {
+		return errors.New("polymarket: at least one token_id is required")
+	}
+	for i, book := range books {
+		if strings.TrimSpace(book.TokenID) == "" {
+			return fmt.Errorf("polymarket: missing token_id at index %d", i)
+		}
+		if (requireSide || book.Side != "") && book.Side != Buy && book.Side != Sell {
+			return fmt.Errorf("polymarket: expected BUY or SELL at index %d", i)
+		}
+	}
+	return nil
+}
+
 // GetOrderBooks fetches order books for multiple tokens in a single batch POST request.
 func (c *Client) GetOrderBooks(ctx context.Context, books []BookParams) ([]OrderBookSummary, error) {
+	if err := validateBookParams(books, false); err != nil {
+		return nil, err
+	}
 	var out []OrderBookSummary
 	return out, c.do(ctx, http.MethodPost, "/books", nil, books, 0, &out)
 }
 
-// GetOrderBooksByQuery fetches order books for multiple tokens via GET /books?token_ids=...
+// GetOrderBooksByQuery uses read-only POST /books because the venue
+// rejects the documented GET query parameters.
 func (c *Client) GetOrderBooksByQuery(ctx context.Context, tokenIDs []string) ([]OrderBookSummary, error) {
-	if len(tokenIDs) == 0 {
-		return nil, errors.New("polymarket: at least one token_id is required")
-	}
-	var out []OrderBookSummary
-	q := url.Values{"token_ids": []string{strings.Join(tokenIDs, ",")}}
-	return out, c.do(ctx, http.MethodGet, "/books", q, nil, 0, &out)
+	return c.GetOrderBooks(ctx, bookParams(tokenIDs))
 }
 
 // GetMidpoint calculates the midpoint price for a single token.
@@ -468,18 +502,17 @@ func (c *Client) GetMidpoint(ctx context.Context, tokenID string, out *MidpointR
 
 // GetMidpoints calculates midpoint prices for multiple tokens in a batch POST request.
 func (c *Client) GetMidpoints(ctx context.Context, books []BookParams) (map[string]Float64, error) {
+	if err := validateBookParams(books, false); err != nil {
+		return nil, err
+	}
 	var out map[string]Float64
 	return out, c.do(ctx, http.MethodPost, "/midpoints", nil, books, 0, &out)
 }
 
-// GetMidpointsByQuery calculates midpoint prices for multiple tokens via GET /midpoints?token_ids=...
+// GetMidpointsByQuery uses read-only POST /midpoints because the venue
+// rejects the documented GET query parameters.
 func (c *Client) GetMidpointsByQuery(ctx context.Context, tokenIDs []string) (map[string]Float64, error) {
-	if len(tokenIDs) == 0 {
-		return nil, errors.New("polymarket: at least one token_id is required")
-	}
-	var out map[string]Float64
-	q := url.Values{"token_ids": []string{strings.Join(tokenIDs, ",")}}
-	return out, c.do(ctx, http.MethodGet, "/midpoints", q, nil, 0, &out)
+	return c.GetMidpoints(ctx, bookParams(tokenIDs))
 }
 
 // GetPrice returns the best market price for a specific token and side (buy/sell).
@@ -487,36 +520,32 @@ func (c *Client) GetPrice(ctx context.Context, tokenID string, side Side, out *P
 	if out == nil {
 		return ErrNilOutput
 	}
+	if err := validateBookParams([]BookParams{{TokenID: tokenID, Side: side}}, true); err != nil {
+		return err
+	}
 	return c.do(ctx, http.MethodGet, "/price", url.Values{"token_id": []string{tokenID}, "side": []string{string(side)}}, nil, 0, polyhttp.Fresh(out))
 }
 
 // GetPrices returns market prices for multiple tokens and sides in a batch POST request.
 func (c *Client) GetPrices(ctx context.Context, books []BookParams) (map[string]map[Side]Float64, error) {
+	if err := validateBookParams(books, true); err != nil {
+		return nil, err
+	}
 	var out map[string]map[Side]Float64
 	return out, c.do(ctx, http.MethodPost, "/prices", nil, books, 0, &out)
 }
 
-// GetPricesByQuery returns market prices for multiple tokens and sides via GET /prices?token_ids=...&sides=...
+// GetPricesByQuery uses read-only POST /prices because the venue
+// rejects the documented GET query parameters.
 func (c *Client) GetPricesByQuery(ctx context.Context, tokenIDs []string, sides []Side) (map[string]map[Side]Float64, error) {
-	if len(tokenIDs) == 0 {
-		return nil, errors.New("polymarket: at least one token_id is required")
-	}
-	if len(sides) == 0 {
-		return nil, errors.New("polymarket: sides are required for GET /prices")
-	}
 	if len(sides) != len(tokenIDs) {
 		return nil, fmt.Errorf("polymarket: sides length (%d) must match tokenIDs length (%d)", len(sides), len(tokenIDs))
 	}
-	sideStrings := make([]string, len(sides))
-	for i, s := range sides {
-		sideStrings[i] = string(s)
+	books := bookParams(tokenIDs)
+	for i, side := range sides {
+		books[i].Side = side
 	}
-	q := url.Values{
-		"token_ids": []string{strings.Join(tokenIDs, ",")},
-		"sides":     []string{strings.Join(sideStrings, ",")},
-	}
-	var out map[string]map[Side]Float64
-	return out, c.do(ctx, http.MethodGet, "/prices", q, nil, 0, &out)
+	return c.GetPrices(ctx, books)
 }
 
 // GetSpread returns the bid-ask spread for a single token.
@@ -546,21 +575,17 @@ func (c *Client) GetLastTradesPrices(ctx context.Context, books []BookParams) ([
 	if len(books) > MaxBatchLastTradePrices {
 		return nil, fmt.Errorf("polymarket: last-trades-prices supports at most %d tokens, got %d", MaxBatchLastTradePrices, len(books))
 	}
+	if err := validateBookParams(books, false); err != nil {
+		return nil, err
+	}
 	var out []LastTradesPricesResponse
 	return out, c.do(ctx, http.MethodPost, "/last-trades-prices", nil, books, 0, &out)
 }
 
-// GetLastTradesPricesByQuery returns the most recent trade prices for multiple tokens via GET /last-trades-prices?token_ids=... (max 500).
+// GetLastTradesPricesByQuery uses read-only POST /last-trades-prices because the venue
+// rejects the documented GET query parameters.
 func (c *Client) GetLastTradesPricesByQuery(ctx context.Context, tokenIDs []string) ([]LastTradesPricesResponse, error) {
-	if len(tokenIDs) == 0 {
-		return nil, errors.New("polymarket: at least one token_id is required")
-	}
-	if len(tokenIDs) > MaxBatchLastTradePrices {
-		return nil, fmt.Errorf("polymarket: last-trades-prices supports at most %d tokens, got %d", MaxBatchLastTradePrices, len(tokenIDs))
-	}
-	var out []LastTradesPricesResponse
-	q := url.Values{"token_ids": []string{strings.Join(tokenIDs, ",")}}
-	return out, c.do(ctx, http.MethodGet, "/last-trades-prices", q, nil, 0, &out)
+	return c.GetLastTradesPrices(ctx, bookParams(tokenIDs))
 }
 
 // GetTickSize returns the minimum price increment for a single token.
@@ -723,18 +748,23 @@ func (c *Client) GetOpenOrdersPage(ctx context.Context, params *OpenOrderParams,
 	if params != nil && strings.TrimSpace(params.AssetID) != "" && strings.TrimSpace(params.Market) == "" {
 		return errors.New("polymarket: asset_id filter requires market (condition ID)")
 	}
-	var raw openOrdersResponse
+	raw := accountPage[orderRow]{listKey: "orders"}
 	if err := c.do(ctx, http.MethodGet, "/data/orders", params.toQuery(), nil, c.orderReadAuthLevel(), &raw); err != nil {
 		return err
 	}
-	if raw.Orders == nil {
+	if raw.Data == nil {
 		return errors.New("polymarket: missing open orders response")
 	}
-	orders := make([]OpenOrder, len(raw.Orders))
-	for i, row := range raw.Orders {
+	orders := make([]OpenOrder, len(raw.Data))
+	for i, row := range raw.Data {
 		order, err := row.order(false)
 		if err != nil {
 			return fmt.Errorf("open order %d: %w", i, err)
+		}
+		if params != nil && ((params.ID != "" && params.ID != order.ID) ||
+			(params.Market != "" && !strings.EqualFold(params.Market, order.Market)) ||
+			(params.AssetID != "" && params.AssetID != string(order.AssetID))) {
+			return fmt.Errorf("polymarket: open order %d does not match filters", i)
 		}
 		orders[i] = order
 	}
@@ -800,6 +830,15 @@ func (c *Client) GetWalletOpenOrders(ctx context.Context, params *WalletOpenOrde
 		if err != nil {
 			return fmt.Errorf("wallet order %d: %w", i, err)
 		}
+		if params != nil {
+			if (params.Market != "" && !strings.EqualFold(params.Market, order.Market)) ||
+				(params.AssetID != "" && params.AssetID != string(order.AssetID)) ||
+				(len(params.SessionKeys) > 0 && !slices.ContainsFunc(params.SessionKeys, func(key string) bool {
+					return strings.EqualFold(key, row.SignerAddress)
+				})) {
+				return fmt.Errorf("polymarket: wallet order %d does not match filters", i)
+			}
+		}
 		orders[i] = WalletOpenOrder{
 			ID: order.ID, Status: order.Status, Owner: order.Owner,
 			SignerAddress: row.SignerAddress, MakerAddress: order.MakerAddress,
@@ -858,16 +897,30 @@ func (c *Client) GetTradesPage(ctx context.Context, params *TradeParams, out *Pa
 	if c.auth.Credentials == nil && c.readonlyAPIKey != "" {
 		authLevel = authLevelReadonly
 	}
-	var raw tradesResponse
+	if err := params.validate(); err != nil {
+		return err
+	}
+	raw := accountPage[tradeRow]{listKey: "trades"}
 	if err := c.do(ctx, http.MethodGet, "/data/trades", params.toQuery(), nil, authLevel, &raw); err != nil {
 		return err
 	}
-	*out = Page[Trade]{
-		Data:       raw.Trades,
-		Limit:      raw.Limit,
-		Count:      raw.Count,
-		NextCursor: raw.NextCursor,
+	if raw.Data == nil {
+		return errors.New("polymarket: missing trades response")
 	}
+	page := Page[Trade]{Limit: raw.Limit, Count: raw.Count, NextCursor: raw.NextCursor, Data: make([]Trade, len(raw.Data))}
+	for i := range raw.Data {
+		if err := raw.Data[i].validate(); err != nil {
+			return fmt.Errorf("trade %d: %w", i, err)
+		}
+		trade := raw.Data[i].Trade
+		if params != nil && ((params.ID != "" && params.ID != trade.ID) ||
+			(params.Market != "" && !strings.EqualFold(params.Market, trade.Market)) ||
+			(params.AssetID != "" && params.AssetID != string(trade.AssetID))) {
+			return fmt.Errorf("polymarket: trade %d does not match filters", i)
+		}
+		page.Data[i] = trade
+	}
+	*out = page
 	return nil
 }
 
@@ -888,30 +941,63 @@ func (c *Client) PostOrder(ctx context.Context, req *PostOrderRequest, out *Post
 		return polyhttp.SubmissionError(err, ErrOrderResultUnknown)
 	}
 	response, err := decodeOrderReceipt(raw)
-	if err != nil {
-		return err
+	if err == nil || errors.Is(err, ErrInvalidOrderDetails) {
+		*out = response
 	}
-	*out = response
-	return nil
+	return err
+}
+
+// OrderReceiptError carries an unverified order ID from an unusable receipt.
+// Use it only for reconciliation. It does not prove acceptance.
+type OrderReceiptError struct {
+	OrderID string
+	Err     error
+}
+
+func (e *OrderReceiptError) Error() string {
+	return fmt.Sprintf("%v (reported order ID %q): %v", ErrOrderResultUnknown, e.OrderID, e.Err)
+}
+
+func (e *OrderReceiptError) Unwrap() []error {
+	return []error{ErrOrderResultUnknown, e.Err}
 }
 
 func decodeOrderReceipt(raw []byte) (PostOrderResponse, error) {
 	var result PostOrderResponse
 	if err := result.decode(raw); err != nil {
+		// A malformed amount can stop decoding before orderID is reached.
+		var diagnostic struct {
+			OrderID string `json:"orderID"`
+		}
+		if json.Unmarshal(raw, &diagnostic) == nil && strings.TrimSpace(diagnostic.OrderID) != "" {
+			return PostOrderResponse{}, &OrderReceiptError{OrderID: diagnostic.OrderID, Err: err}
+		}
 		return PostOrderResponse{}, fmt.Errorf("%w: %w", ErrOrderResultUnknown, err)
 	}
 	if result.Success && result.ErrorMsg == "" && !result.IsAccepted() {
 		switch result.Status {
 		case OrderPostStatusCanceled, OrderPostStatusUnmatched:
 		default:
-			return PostOrderResponse{}, fmt.Errorf("%w: invalid acceptance status or orderID", ErrOrderResultUnknown)
+			return PostOrderResponse{}, &OrderReceiptError{OrderID: result.OrderID, Err: errors.New("invalid acceptance status or orderID")}
+		}
+	}
+	if result.IsAccepted() {
+		if (result.MakingAmount != nil && result.MakingAmount.IsNegative()) ||
+			(result.TakingAmount != nil && result.TakingAmount.IsNegative()) {
+			return result, fmt.Errorf("%w: negative amount", ErrInvalidOrderDetails)
+		}
+		for _, id := range result.TradeIDs {
+			if strings.TrimSpace(id) == "" {
+				return result, fmt.Errorf("%w: empty trade ID", ErrInvalidOrderDetails)
+			}
 		}
 	}
 	return result, nil
 }
 
 // PostOrders submits multiple orders in a single batch request (1 to 15 orders).
-// With equal counts, invalid receipts leave holes at their response indices.
+// With equal counts, undecodable receipts leave holes at their response indices.
+// ErrInvalidOrderDetails preserves the affected accepted receipts.
 // On a count mismatch the slice is in server order only. Reconcile each order
 // before retrying. Do not index the results by request position.
 // Set PostOnly and DeferExec directly on each PostOrderRequest item.
@@ -945,7 +1031,6 @@ func (c *Client) PostOrders(ctx context.Context, reqs []PostOrderRequest) ([]Pos
 		result, err := decodeOrderReceipt(receipt)
 		if err != nil {
 			problems = append(problems, fmt.Errorf("order %d: %w", i, err))
-			continue
 		}
 		out[i] = result
 	}

@@ -1,9 +1,43 @@
 package clob
 
 import (
+	"errors"
 	"net/url"
 	"strconv"
+	"strings"
 )
+
+func (p *TradeParams) validate() error {
+	if p == nil {
+		return nil
+	}
+	for _, s := range []string{p.ID, p.AssetID, p.Market, p.NextCursor} {
+		if strings.TrimSpace(s) != s {
+			return errors.New("polymarket: unexpected whitespace in trade filter")
+		}
+	}
+	if p.MakerAddress != "" {
+		if !strings.HasPrefix(p.MakerAddress, "0x") {
+			return errors.New("polymarket: maker_address must use 0x-prefixed hex")
+		}
+		if err := ValidateHexAddress("maker_address", p.MakerAddress, false); err != nil {
+			return err
+		}
+	}
+	if p.Market != "" {
+		if len(p.Market) == 64 {
+			if _, err := NormalizeV2ConditionID(p.Market); err != nil {
+				return err
+			}
+		} else if !strings.HasPrefix(p.Market, "0x") || ValidateBytes32Hex("market", p.Market) != nil {
+			return errors.New("polymarket: invalid trade market condition ID")
+		}
+	}
+	if p.Before < 0 || p.After < 0 {
+		return errors.New("polymarket: trade timestamps cannot be negative")
+	}
+	return nil
+}
 
 func (p *TradeParams) toQuery() url.Values {
 	if p == nil {
@@ -22,10 +56,10 @@ func (p *TradeParams) toQuery() url.Values {
 	if p.AssetID != "" {
 		q.Set("asset_id", p.AssetID)
 	}
-	if p.Before != 0 {
+	if p.Before != 0 || p.BeforeSet {
 		q.Set("before", strconv.FormatInt(p.Before, 10))
 	}
-	if p.After != 0 {
+	if p.After != 0 || p.AfterSet {
 		q.Set("after", strconv.FormatInt(p.After, 10))
 	}
 	if p.NextCursor != "" {
@@ -278,8 +312,12 @@ type TradeParams struct {
 	AssetID string `url:"asset_id,omitempty"`
 	// Before filters trades before this Unix timestamp.
 	Before int64 `url:"before,omitempty"`
+	// BeforeSet includes Before even when it is Unix epoch zero.
+	BeforeSet bool `url:"-"`
 	// After filters trades after this Unix timestamp.
 	After int64 `url:"after,omitempty"`
+	// AfterSet includes After even when it is Unix epoch zero.
+	AfterSet bool `url:"-"`
 	// NextCursor is the pagination cursor.
 	NextCursor string `url:"next_cursor,omitempty"`
 }

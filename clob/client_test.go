@@ -69,7 +69,7 @@ func TestCLOBAdditionalMarketDataEndpoints(t *testing.T) {
 	}
 }
 
-const openOrderJSON = `{"id":"order-1","status":"LIVE","owner":"key","maker_address":"0xmaker","market":"0xabc","asset_id":"123","side":"BUY","price":"0.42","original_size":"10","size_matched":"0","outcome":"Yes","order_type":"GTC","created_at":1780315200}`
+const openOrderJSON = `{"id":"order-1","status":"LIVE","owner":"key","maker_address":"0xmaker","market":"0xabc","asset_id":"123","side":"BUY","price":"0.42","original_size":"10","size_matched":"0","outcome":"Yes","order_type":"GTC","expiration":"0","created_at":1780315200}`
 
 func TestGetOpenOrdersAcceptsPagedAndArrayResponses(t *testing.T) {
 	tests := []struct {
@@ -78,7 +78,7 @@ func TestGetOpenOrdersAcceptsPagedAndArrayResponses(t *testing.T) {
 	}{
 		{
 			name: "data page",
-			body: `{"data":[` + openOrderJSON + `],"next_cursor":"LTE="}`,
+			body: `{"count":1,"limit":10,"data":[` + openOrderJSON + `],"next_cursor":"LTE="}`,
 		},
 		{
 			name: "orders page",
@@ -188,7 +188,7 @@ func TestGetOpenOrdersPageDecodesPaginationMetadata(t *testing.T) {
 	if page.Data[0].AssetID.String() != "123" {
 		t.Fatalf("AssetID = %q, want %q", page.Data[0].AssetID.String(), "123")
 	}
-	if page.Data[0].Price != 0.42 {
+	if page.Data[0].Price.String() != "0.42" {
 		t.Fatalf("Price = %v, want %q", page.Data[0].Price, "0.42")
 	}
 }
@@ -284,7 +284,7 @@ func TestGetOpenOrdersPageSendsNextCursor(t *testing.T) {
 			t.Fatalf("next_cursor query = %q, want %q", r.URL.Query().Get("next_cursor"), "LTE=")
 		}
 
-		_, _ = w.Write([]byte(`{"data":[]}`))
+		_, _ = w.Write([]byte(`{"data":[],"limit":10,"count":0,"next_cursor":"LTE="}`))
 	}))
 	defer srv.Close()
 
@@ -316,7 +316,7 @@ func TestGetTradesPageUsesOfficialParamsAndEnvelope(t *testing.T) {
 			t.Fatalf("unexpected request: %s %s", r.Method, r.URL.String())
 		}
 		q := r.URL.Query()
-		if q.Get("maker_address") != "0xmaker" || q.Get("market") != "0xabc" || q.Get("next_cursor") != "MA==" {
+		if q.Get("maker_address") != "0x1234567890123456789012345678901234567890" || q.Get("market") != "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" || q.Get("next_cursor") != "MA==" {
 			t.Fatalf("trade query = %s", r.URL.RawQuery)
 		}
 		if q.Get("maker") != "" || q.Get("taker") != "" {
@@ -326,13 +326,8 @@ func TestGetTradesPageUsesOfficialParamsAndEnvelope(t *testing.T) {
 		_, _ = w.Write([]byte(`{
 			"data": [
 				{
-					"id":"trade-1",
-					"market":"0xabc",
-					"asset_id":"123",
-					"side":"BUY",
-					"size":"10",
-					"price":"0.42",
-					"match_time":"2024-05-01T12:00:00Z",
+					` + tradeIdentity + `,"id":"trade-1","market":"0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","asset_id":"123",
+					"status":"CONFIRMED","maker_orders":[],"size":"10","price":"0.42",
 					"err_msg":null
 				}
 			],
@@ -355,8 +350,8 @@ func TestGetTradesPageUsesOfficialParamsAndEnvelope(t *testing.T) {
 
 	var page Page[Trade]
 	if err := client.GetTradesPage(context.Background(), &TradeParams{
-		MakerAddress: "0xmaker",
-		Market:       "0xabc",
+		MakerAddress: "0x1234567890123456789012345678901234567890",
+		Market:       "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
 		NextCursor:   "MA==",
 	}, &page); err != nil {
 		t.Fatal(err)
@@ -379,9 +374,9 @@ func TestGetTradesAggregatesPages(t *testing.T) {
 		cursors = append(cursors, cursor)
 		switch cursor {
 		case "MA==":
-			_, _ = w.Write([]byte(`{"data":[{"id":"trade-1","asset_id":"1","match_time":"2024-05-01T12:00:00Z"}],"next_cursor":"cursor-2"}`))
+			_, _ = w.Write([]byte(`{"limit":10,"count":1,"data":[{` + tradeFields + `,"id":"trade-1","status":"CONFIRMED"}],"next_cursor":"cursor-2"}`))
 		case "cursor-2":
-			_, _ = w.Write([]byte(`{"data":[{"id":"trade-2","asset_id":"2","match_time":"2024-05-01T12:00:01Z"}],"next_cursor":"LTE="}`))
+			_, _ = w.Write([]byte(`{"limit":10,"count":1,"data":[{` + tradeFields + `,"id":"trade-2","status":"CONFIRMED"}],"next_cursor":"LTE="}`))
 		default:
 			t.Fatalf("unexpected cursor %q", cursor)
 		}
@@ -522,7 +517,7 @@ func TestBuildOrder_UsesDefaultSignatureType(t *testing.T) {
 			t.Fatalf("next_cursor query = %q, want %q", r.URL.Query().Get("next_cursor"), "LTE=")
 		}
 
-		_, _ = w.Write([]byte(`{"data":[]}`))
+		_, _ = w.Write([]byte(`{"data":[],"limit":10,"count":0,"next_cursor":"LTE="}`))
 	}))
 	defer srv.Close()
 	client := NewClient(
@@ -567,7 +562,7 @@ func TestBuildOrder_ExplicitSignatureTypeOverridesDefault(t *testing.T) {
 			t.Fatalf("next_cursor query = %q, want %q", r.URL.Query().Get("next_cursor"), "LTE=")
 		}
 
-		_, _ = w.Write([]byte(`{"data":[]}`))
+		_, _ = w.Write([]byte(`{"data":[],"limit":10,"count":0,"next_cursor":"LTE="}`))
 	}))
 	defer srv.Close()
 	client := NewClient(
@@ -612,7 +607,7 @@ func TestBuildMarketOrder_UsesDefaultSignatureType(t *testing.T) {
 			t.Fatalf("next_cursor query = %q, want %q", r.URL.Query().Get("next_cursor"), "LTE=")
 		}
 
-		_, _ = w.Write([]byte(`{"data":[]}`))
+		_, _ = w.Write([]byte(`{"data":[],"limit":10,"count":0,"next_cursor":"LTE="}`))
 	}))
 	defer srv.Close()
 	client := NewClient(
@@ -657,7 +652,7 @@ func TestBuildMarketOrder_ExplicitSignatureTypeOverridesDefault(t *testing.T) {
 			t.Fatalf("next_cursor query = %q, want %q", r.URL.Query().Get("next_cursor"), "LTE=")
 		}
 
-		_, _ = w.Write([]byte(`{"data":[]}`))
+		_, _ = w.Write([]byte(`{"data":[],"limit":10,"count":0,"next_cursor":"LTE="}`))
 	}))
 	defer srv.Close()
 	client := NewClient(

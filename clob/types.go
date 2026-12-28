@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/bububa/polymarket-client/relayer"
+	"github.com/shopspring/decimal"
 )
 
 const (
@@ -140,14 +141,30 @@ type apiKeysResponse struct {
 	APIKeys []string `json:"apiKeys"`
 }
 
-// Keep required numeric fields distinct from a valid zero during HTTP decoding.
-// json.Number accepts quoted decimals and bare numbers.
+// A nil field means missing or null. Empty strings are invalid even for
+// size_matched, where an explicit zero is a valid value.
+type orderDecimal Decimal
+
+func (v *orderDecimal) UnmarshalJSON(data []byte) error {
+	if len(data) > 0 && data[0] == '"' {
+		var text string
+		if err := json.Unmarshal(data, &text); err != nil {
+			return err
+		}
+		if strings.TrimSpace(text) == "" {
+			return errors.New("polymarket: empty order number")
+		}
+	}
+	return (*Decimal)(v).UnmarshalJSON(data)
+}
+
 type orderRow struct {
 	OpenOrder
-	SignerAddress string      `json:"signer_address"`
-	OriginalSize  json.Number `json:"original_size"`
-	SizeMatched   json.Number `json:"size_matched"`
-	Price         json.Number `json:"price"`
+	SignerAddress string        `json:"signer_address"`
+	OriginalSize  *orderDecimal `json:"original_size"`
+	SizeMatched   *orderDecimal `json:"size_matched"`
+	Price         *orderDecimal `json:"price"`
+	Expiration    *Time         `json:"expiration"`
 }
 
 func (row orderRow) order(wallet bool) (OpenOrder, error) {
@@ -165,97 +182,96 @@ func (row orderRow) order(wallet bool) (OpenOrder, error) {
 	if !wallet && strings.TrimSpace(order.Owner) == "" {
 		return OpenOrder{}, errors.New("polymarket: order missing owner")
 	}
-	original, err := row.OriginalSize.Float64()
-	if err != nil {
-		return OpenOrder{}, errors.New("polymarket: missing or invalid original_size")
+	// GTC responses use null, "", Unix zero or no field for no expiry.
+	if row.Expiration != nil && !row.Expiration.IsZero() {
+		if row.Expiration.Time().Unix() < 0 {
+			return OpenOrder{}, errors.New("polymarket: invalid order expiration")
+		}
+		if row.Expiration.Time().Unix() > 0 {
+			order.Expiration = *row.Expiration
+		}
 	}
-	matched, err := row.SizeMatched.Float64()
-	if err != nil {
-		return OpenOrder{}, errors.New("polymarket: missing or invalid size_matched")
+	if order.OrderType == GTD && order.Expiration.IsZero() {
+		return OpenOrder{}, errors.New("polymarket: missing GTD expiration")
 	}
-	price, err := row.Price.Float64()
-	if err != nil {
-		return OpenOrder{}, errors.New("polymarket: missing or invalid price")
+	if order.Side != Buy && order.Side != Sell {
+		return OpenOrder{}, errors.New("polymarket: invalid order side")
 	}
-	order.OriginalSize = Float64(original)
-	order.SizeMatched = Float64(matched)
-	order.Price = Float64(price)
+	if row.OriginalSize == nil || !row.OriginalSize.IsPositive() || row.SizeMatched == nil ||
+		row.SizeMatched.IsNegative() || row.SizeMatched.GreaterThan(row.OriginalSize.Decimal) {
+		return OpenOrder{}, errors.New("polymarket: missing or invalid order sizes")
+	}
+	if row.Price == nil || !row.Price.IsPositive() || row.Price.GreaterThan(decimal.NewFromInt(1)) {
+		return OpenOrder{}, errors.New("polymarket: missing or invalid order price")
+	}
+	order.OriginalSize = Decimal(*row.OriginalSize)
+	order.SizeMatched = Decimal(*row.SizeMatched)
+	order.Price = Decimal(*row.Price)
 	return order, nil
 }
 
-type openOrdersResponse struct {
-	Orders     []orderRow
-	Limit      Int
-	Count      Int
-	NextCursor string
+// Account endpoints also return unpaged arrays and named list wrappers.
+// Only the standard data envelope requires all pagination fields.
+type accountPage[T any] struct {
+	Page[T]
+	listKey string
 }
 
-func (r *openOrdersResponse) UnmarshalJSON(data []byte) error {
-	var raw []orderRow
-	if err := json.Unmarshal(data, &raw); err == nil {
-		r.Orders = raw
-		return nil
+func (r *accountPage[T]) UnmarshalJSON(data []byte) error {
+	if len(data) > 0 && data[0] == '[' {
+		return json.Unmarshal(data, &r.Data)
 	}
-
-	var wrapped struct {
-		Data       []orderRow `json:"data"`
-		Orders     []orderRow `json:"orders"`
-		Limit      Int        `json:"limit"`
-		Count      Int        `json:"count"`
-		NextCursor string     `json:"next_cursor"`
+	var wire struct {
+		Data       json.RawMessage `json:"data"`
+		Orders     []T             `json:"orders"`
+		Trades     []T             `json:"trades"`
+		Limit      *json.Number    `json:"limit"`
+		Count      *json.Number    `json:"count"`
+		NextCursor *string         `json:"next_cursor"`
 	}
-	if err := json.Unmarshal(data, &wrapped); err != nil {
+	if err := json.Unmarshal(data, &wire); err != nil {
 		return err
 	}
 	switch {
-	case wrapped.Data != nil:
-		r.Orders = wrapped.Data
-	case wrapped.Orders != nil:
-		r.Orders = wrapped.Orders
+	case wire.Data != nil:
+		if wire.Limit == nil || wire.Count == nil || wire.NextCursor == nil {
+			return errors.New("polymarket: incomplete account pagination")
+		}
+		if err := json.Unmarshal(wire.Data, &r.Data); err != nil {
+			return err
+		}
+		if r.Data == nil {
+			return errors.New("polymarket: null account list")
+		}
+	case r.listKey == "orders" && wire.Orders != nil:
+		r.Data = wire.Orders
+	case r.listKey == "trades" && wire.Trades != nil:
+		r.Data = wire.Trades
 	default:
-		return errors.New("polymarket: response missing order list")
+		return errors.New("polymarket: missing account list")
 	}
-	r.Limit = wrapped.Limit
-	r.Count = wrapped.Count
-	r.NextCursor = wrapped.NextCursor
-	return nil
-}
-
-type tradesResponse struct {
-	Trades     []Trade
-	Limit      Int
-	Count      Int
-	NextCursor string
-}
-
-func (r *tradesResponse) UnmarshalJSON(data []byte) error {
-	var raw []Trade
-	if err := json.Unmarshal(data, &raw); err == nil {
-		r.Trades = raw
-		return nil
+	if wire.Limit != nil {
+		limit, err := strconv.Atoi(wire.Limit.String())
+		if err != nil || limit <= 0 || len(r.Data) > limit {
+			return errors.New("polymarket: invalid account page limit")
+		}
+		r.Limit = Int(limit)
 	}
-
-	var wrapped struct {
-		Data       []Trade `json:"data"`
-		Trades     []Trade `json:"trades"`
-		Limit      Int     `json:"limit"`
-		Count      Int     `json:"count"`
-		NextCursor string  `json:"next_cursor"`
+	if wire.Count != nil {
+		count, err := strconv.Atoi(wire.Count.String())
+		// The published trade example has count=2 with one trade.
+		exactCount := r.listKey == "orders" || len(r.Data) == 0
+		if err != nil || count < len(r.Data) || (exactCount && count != len(r.Data)) {
+			return errors.New("polymarket: invalid account page count")
+		}
+		r.Count = Int(count)
 	}
-	if err := json.Unmarshal(data, &wrapped); err != nil {
-		return err
+	if wire.NextCursor != nil {
+		if strings.TrimSpace(*wire.NextCursor) != *wire.NextCursor {
+			return errors.New("polymarket: invalid account page cursor")
+		}
+		r.NextCursor = *wire.NextCursor
 	}
-	switch {
-	case wrapped.Data != nil:
-		r.Trades = wrapped.Data
-	case wrapped.Trades != nil:
-		r.Trades = wrapped.Trades
-	default:
-		r.Trades = nil
-	}
-	r.Limit = wrapped.Limit
-	r.Count = wrapped.Count
-	r.NextCursor = wrapped.NextCursor
 	return nil
 }
 
@@ -263,7 +279,7 @@ func (r *tradesResponse) UnmarshalJSON(data []byte) error {
 type BookParams struct {
 	// TokenID is the conditional token identifier.
 	TokenID string `json:"token_id" url:"token_id"`
-	// Side filters by buy or sell, empty means both.
+	// Side is required for prices. Request both sides using two entries.
 	Side Side `json:"side,omitempty" url:"side,omitempty"`
 }
 
@@ -378,7 +394,7 @@ type Market struct {
 	// AcceptingOrders indicates the order book is accepting new orders.
 	AcceptingOrders bool `json:"accepting_orders"`
 	// AcceptingOrderTimestamp is when the market started accepting orders.
-	AcceptingOrderTimestamp Time `json:"accepting_order_timestamp"`
+	AcceptingOrderTimestamp *Time `json:"accepting_order_timestamp"`
 	// MinimumOrderSize is the smallest allowed order.
 	MinimumOrderSize Float64 `json:"minimum_order_size"`
 	// MinimumTickSize is the price increment granularity.
@@ -394,9 +410,9 @@ type Market struct {
 	// MarketSlug is the URL-friendly market slug.
 	MarketSlug string `json:"market_slug"`
 	// EndDateISO is the market resolution date.
-	EndDateISO Time `json:"end_date_iso"`
+	EndDateISO *Time `json:"end_date_iso"`
 	// GameStartTime is the event start time.
-	GameStartTime Time `json:"game_start_time"`
+	GameStartTime *Time `json:"game_start_time"`
 	// SecondsDelay is the delay period before order book acceptance.
 	SecondsDelay Uint64 `json:"seconds_delay"`
 	// FPMM is the Fixed Product Market Maker address.
@@ -447,9 +463,9 @@ type SimplifiedMarket struct {
 type MarketByToken struct {
 	// ConditionID is the CTF condition identifier.
 	ConditionID string `json:"condition_id"`
-	// PrimaryTokenID is the winning outcome token ID.
+	// PrimaryTokenID is the primary outcome token ID (e.g. Yes or Over).
 	PrimaryTokenID String `json:"primary_token_id"`
-	// SecondaryTokenID is the losing outcome token ID.
+	// SecondaryTokenID is the secondary outcome token ID (e.g. No or Under).
 	SecondaryTokenID String `json:"secondary_token_id"`
 }
 
@@ -749,7 +765,7 @@ type OpenOrder struct {
 	ID string `json:"id"`
 	// Status is the current order status.
 	Status string `json:"status"`
-	// Owner is the order owner address.
+	// Owner is the order owner UUID. MakerAddress identifies the wallet.
 	Owner string `json:"owner"`
 	// MakerAddress is the maker wallet address.
 	MakerAddress string `json:"maker_address"`
@@ -760,16 +776,16 @@ type OpenOrder struct {
 	// Side is the order direction.
 	Side Side `json:"side"`
 	// OriginalSize is the initial order quantity.
-	OriginalSize Float64 `json:"original_size"`
+	OriginalSize Decimal `json:"original_size"`
 	// SizeMatched is the quantity already filled.
-	SizeMatched Float64 `json:"size_matched"`
+	SizeMatched Decimal `json:"size_matched"`
 	// Price is the limit price.
-	Price Float64 `json:"price"`
+	Price Decimal `json:"price"`
 	// Outcome is the outcome label.
 	Outcome string `json:"outcome"`
 	// CreatedAt is when the order was placed.
 	CreatedAt Time `json:"created_at"`
-	// Expiration is the order expiry time.
+	// Expiration is zero for a missing or zero GTC expiry. GTD requires a positive expiry.
 	Expiration Time `json:"expiration"`
 	// OrderType is the execution type.
 	OrderType OrderType `json:"order_type"`
@@ -794,16 +810,16 @@ type WalletOpenOrder struct {
 	// Side is the order direction.
 	Side Side `json:"side"`
 	// OriginalSize is the initial order quantity.
-	OriginalSize Float64 `json:"original_size"`
+	OriginalSize Decimal `json:"original_size"`
 	// SizeMatched is the quantity already filled.
-	SizeMatched Float64 `json:"size_matched"`
+	SizeMatched Decimal `json:"size_matched"`
 	// Price is the limit price.
-	Price Float64 `json:"price"`
+	Price Decimal `json:"price"`
 	// Outcome is the outcome label.
 	Outcome string `json:"outcome"`
 	// CreatedAt is when the order was placed.
 	CreatedAt Time `json:"created_at"`
-	// Expiration is the order expiry time.
+	// Expiration is zero for a missing or zero GTC expiry. GTD requires a positive expiry.
 	Expiration Time `json:"expiration"`
 	// OrderType is the execution type.
 	OrderType OrderType `json:"order_type"`
@@ -852,14 +868,14 @@ type RateLimitTierResponse struct {
 type MakerOrder struct {
 	// OrderID is the order that was filled.
 	OrderID string `json:"order_id"`
-	// Owner is the order owner address.
+	// Owner is the order owner identifier (API key UUID).
 	Owner string `json:"owner"`
 	// MakerAddress is the maker wallet address.
 	MakerAddress string `json:"maker_address"`
 	// MatchedAmount is the quantity matched.
-	MatchedAmount Float64 `json:"matched_amount"`
+	MatchedAmount Decimal `json:"matched_amount"`
 	// Price is the fill price.
-	Price Float64 `json:"price"`
+	Price Decimal `json:"price"`
 	// AssetID is the conditional token identifier.
 	AssetID String `json:"asset_id"`
 	// Outcome is the outcome label.
@@ -872,6 +888,46 @@ type MakerOrder struct {
 	BuilderFee Float64 `json:"builder_fee,omitempty"`
 	// BuilderCode is the builder attribution code.
 	BuilderCode string `json:"builder_code,omitempty"`
+}
+
+// tradeRow keeps the required zero-valued bucket distinct from a missing field.
+// Price and size must be positive, so missing, null and blank values all fail.
+type tradeRow struct {
+	Trade
+	Bucket json.Number `json:"bucket_index"`
+}
+
+func (row *tradeRow) validate() error {
+	t := &row.Trade
+	if strings.TrimSpace(t.ID) == "" || strings.TrimSpace(t.TakerOrderID) == "" ||
+		strings.TrimSpace(t.Market) == "" || strings.TrimSpace(string(t.AssetID)) == "" ||
+		strings.TrimSpace(t.Owner) == "" || strings.TrimSpace(t.MakerAddress) == "" ||
+		strings.TrimSpace(t.Outcome) == "" || strings.TrimSpace(t.Status) == "" ||
+		t.MatchTime.IsZero() || t.LastUpdate.IsZero() || t.MakerOrders == nil {
+		return errors.New("polymarket: incomplete trade")
+	}
+	if (t.Side != Buy && t.Side != Sell) || (t.TraderSide != "MAKER" && t.TraderSide != "TAKER") {
+		return errors.New("polymarket: invalid trade side or trader_side")
+	}
+	one := decimal.NewFromInt(1)
+	if !t.Size.IsPositive() || !t.Price.IsPositive() || t.Price.GreaterThan(one) {
+		return errors.New("polymarket: invalid trade size or price")
+	}
+	bucket, err := strconv.Atoi(row.Bucket.String())
+	if err != nil || bucket < 0 {
+		return errors.New("polymarket: missing or invalid trade bucket_index")
+	}
+	t.BucketIndex = Int(bucket)
+	for i := range t.MakerOrders {
+		m := &t.MakerOrders[i]
+		if strings.TrimSpace(m.OrderID) == "" || strings.TrimSpace(m.MakerAddress) == "" ||
+			strings.TrimSpace(m.Owner) == "" || strings.TrimSpace(string(m.AssetID)) == "" ||
+			strings.TrimSpace(m.Outcome) == "" || (m.Side != Buy && m.Side != Sell) ||
+			!m.MatchedAmount.IsPositive() || !m.Price.IsPositive() || m.Price.GreaterThan(one) {
+			return errors.New("polymarket: incomplete or invalid maker fill")
+		}
+	}
+	return nil
 }
 
 // Trade represents a matched fill between maker and taker.
@@ -887,9 +943,9 @@ type Trade struct {
 	// Side is the trade direction.
 	Side Side `json:"side"`
 	// Size is the matched quantity.
-	Size Float64 `json:"size"`
+	Size Decimal `json:"size"`
 	// Price is the execution price.
-	Price Float64 `json:"price"`
+	Price Decimal `json:"price"`
 	// Status is the trade processing status.
 	Status string `json:"status"`
 	// MatchTime is when the trade was matched.
@@ -904,7 +960,7 @@ type Trade struct {
 	Outcome string `json:"outcome"`
 	// BucketIndex is the price bucket index.
 	BucketIndex Int `json:"bucket_index"`
-	// Owner is the trade owner address.
+	// Owner is the trade owner identifier (API key UUID).
 	Owner string `json:"owner"`
 	// MakerAddress is the maker wallet address.
 	MakerAddress string `json:"maker_address"`

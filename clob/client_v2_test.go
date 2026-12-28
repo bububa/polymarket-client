@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -19,23 +20,27 @@ func TestCLOBNewEndpointsAndValidations(t *testing.T) {
 		case "/v1/user/rate-limit-tier":
 			_, _ = w.Write([]byte(`{"tier":"gold","usdc_volume":"612345.67","next_tier_threshold":2500000,"period":30,"tier_details":{"name":"gold","volume_threshold":500000,"cancel_rate_per_sec":800,"order_rate_per_sec":400,"order_burst":600,"cancel_burst":1200,"allow_negative":true}}`))
 		case "/books":
-			if r.Method != http.MethodGet || r.URL.Query().Get("token_ids") != "t1,t2" {
-				t.Fatalf("unexpected /books: %s %s", r.Method, r.URL.RawQuery)
+			body, err := io.ReadAll(r.Body)
+			if err != nil || r.Method != http.MethodPost || r.URL.RawQuery != "" || string(body) != `[{"token_id":"t1"},{"token_id":"t2"}]` {
+				t.Errorf("unexpected books request %s %v %s: %v", r.Method, r.URL, body, err)
 			}
 			_, _ = w.Write([]byte(`[{"asset_id":"t1","bids":[{"price":"0.01","size":"10"},{"price":"0.49","size":"20"}],"asks":[{"price":"0.99","size":"10"},{"price":"0.51","size":"15"}]}]`))
 		case "/midpoints":
-			if r.Method != http.MethodGet || r.URL.Query().Get("token_ids") != "t1,t2" {
-				t.Fatalf("unexpected /midpoints: %s %s", r.Method, r.URL.RawQuery)
+			body, err := io.ReadAll(r.Body)
+			if err != nil || r.Method != http.MethodPost || r.URL.RawQuery != "" || string(body) != `[{"token_id":"t1"},{"token_id":"t2"}]` {
+				t.Errorf("unexpected midpoints request %s %v %s: %v", r.Method, r.URL, body, err)
 			}
 			_, _ = w.Write([]byte(`{"t1":"0.50","t2":"0.25"}`))
 		case "/prices":
-			if r.Method != http.MethodGet || r.URL.Query().Get("token_ids") != "t1" || r.URL.Query().Get("sides") != "BUY" {
-				t.Fatalf("unexpected /prices: %s %s", r.Method, r.URL.RawQuery)
+			body, err := io.ReadAll(r.Body)
+			if err != nil || r.Method != http.MethodPost || r.URL.RawQuery != "" || string(body) != `[{"token_id":"t1","side":"BUY"}]` {
+				t.Errorf("unexpected prices request %s %v %s: %v", r.Method, r.URL, body, err)
 			}
 			_, _ = w.Write([]byte(`{"t1":{"BUY":"0.49"}}`))
 		case "/last-trades-prices":
-			if r.Method != http.MethodGet || r.URL.Query().Get("token_ids") != "t1" {
-				t.Fatalf("unexpected /last-trades-prices: %s %s", r.Method, r.URL.RawQuery)
+			body, err := io.ReadAll(r.Body)
+			if err != nil || r.Method != http.MethodPost || r.URL.RawQuery != "" || string(body) != `[{"token_id":"t1"}]` {
+				t.Errorf("unexpected last-trades-prices request %s %v %s: %v", r.Method, r.URL, body, err)
 			}
 			_, _ = w.Write([]byte(`[{"token_id":"t1","price":"0.50","side":"BUY"}]`))
 		case "/neg-risk/t1":
@@ -234,5 +239,42 @@ func TestCLOBNewEndpointsAndValidations(t *testing.T) {
 	}
 	if info.NegRisk != nil || info.Version != "v2" || !info.TakerOrderDelayEnabled || !info.BlockaidCheckEnabled || info.MinOrderAgeSeconds == nil || *info.MinOrderAgeSeconds != 3 || info.FeeDetails == nil || info.FeeDetails.Rate != nil || info.FeeDetails.Exponent == nil || *info.FeeDetails.Exponent != 2 || info.AcceptingOrders == nil || !*info.AcceptingOrders || info.AcceptingOrderTimestamp == nil || info.GameStartTime == nil {
 		t.Fatalf("unexpected ClobMarketInfo: %+v", info)
+	}
+}
+
+func TestPriceDirectionsAndBookIdentity(t *testing.T) {
+	c := migrationClient(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/prices":
+			body, err := io.ReadAll(r.Body)
+			if err != nil || r.Method != http.MethodPost || string(body) != `[{"token_id":"42","side":"BUY"},{"token_id":"42","side":"SELL"}]` {
+				t.Errorf("unexpected prices %s %s %v", r.Method, body, err)
+			}
+			w.Write([]byte(`{"42":{"BUY":"0.46","SELL":"0.47"}}`))
+		case "/book":
+			w.Write([]byte(`{"asset_id":"99","market":"unexpected"}`))
+		default:
+			t.Error("unexpected request", r.URL)
+		}
+	})
+	ctx := t.Context()
+	prices, err := c.GetPricesByQuery(ctx, []string{"42", "42"}, []Side{Buy, Sell})
+	if err != nil || prices["42"][Buy] != 0.46 || prices["42"][Sell] != 0.47 {
+		t.Fatal(prices, err)
+	}
+	for _, p := range []BookParams{{TokenID: "42"}, {TokenID: "42", Side: "BID"}, {TokenID: " ", Side: Buy}} {
+		if err := c.GetPrice(ctx, p.TokenID, p.Side, &PriceResponse{}); err == nil {
+			t.Error("accepted price", p)
+		}
+		if _, err := c.GetPrices(ctx, []BookParams{p}); err == nil {
+			t.Error("accepted prices", p)
+		}
+	}
+	if _, err := c.GetPrices(ctx, nil); err == nil {
+		t.Error("accepted empty price batch")
+	}
+	book := OrderBookSummary{AssetID: "42", Market: "old"}
+	if err := c.GetOrderBook(ctx, &book); err == nil || book.AssetID != "42" || book.Market != "old" {
+		t.Fatal(book, err)
 	}
 }

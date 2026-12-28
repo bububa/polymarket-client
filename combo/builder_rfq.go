@@ -77,20 +77,22 @@ type BuilderRFQQuote struct {
 
 // BuilderRFQResponseRequest echoes the resolved request parameters on a quote-ready response.
 type BuilderRFQResponseRequest struct {
-	CreatedAt      pmtypes.Int64    `json:"created_at,omitempty"` // Unix milliseconds
-	RFQID          RFQID            `json:"rfq_id"`
-	LegPositionIDs []pmtypes.String `json:"leg_position_ids"`
-	ConditionID    ComboConditionID `json:"condition_id"`
-	YesPositionID  pmtypes.String   `json:"yes_position_id"`
-	NoPositionID   pmtypes.String   `json:"no_position_id"`
-	Direction      Direction        `json:"direction"`
-	Side           Side             `json:"side"`
-	RequestedSize  RequestedSize    `json:"requested_size"`
+	MakerAddress      string            `json:"maker_address,omitempty"`
+	RequestorPublicID RequestorPublicID `json:"requestor_public_id,omitempty"`
+	CreatedAt         pmtypes.Int64     `json:"created_at,omitempty"` // Unix milliseconds
+	RFQID             RFQID             `json:"rfq_id"`
+	LegPositionIDs    []pmtypes.String  `json:"leg_position_ids"`
+	ConditionID       ComboConditionID  `json:"condition_id"`
+	YesPositionID     pmtypes.String    `json:"yes_position_id"`
+	NoPositionID      pmtypes.String    `json:"no_position_id"`
+	Direction         Direction         `json:"direction"`
+	Side              Side              `json:"side"`
+	RequestedSize     RequestedSize     `json:"requested_size"`
 }
 
 // BuilderRFQCreateResponse is returned by POST /v1/builder/rfq/requests.
 // When Status == RFQStatusAwaitingRequesterAcceptance, Request and Quote are populated.
-// When Status is a terminal state (FAILED, EXPIRED, CANCELED), Error may be populated.
+// When Status is a terminal state (FAILED, EXPIRED, CANCELED, REJECTED), Error may be populated.
 type BuilderRFQCreateResponse struct {
 	binding     *rfqBinding
 	RFQID       RFQID                      `json:"rfq_id"`
@@ -110,6 +112,8 @@ type rfqBinding struct {
 	id          RFQID
 	expiresAt   pmtypes.Int64
 	builderCode string
+	maker       string
+	requestor   RequestorPublicID
 	condition   ComboConditionID
 	yes, no     pmtypes.String
 	quote       BuilderRFQQuote
@@ -133,10 +137,30 @@ type BuilderRFQStatusResponse struct {
 
 // SignTakerOrderOptions overrides optional fields when signing a builder RFQ acceptance order.
 type SignTakerOrderOptions struct {
+	// MinReceiveE6 is a local floor in millionths of shares (BUY) or net collateral (SELL).
+	MinReceiveE6  pmtypes.String
 	Metadata      string
 	Now           func() time.Time
 	SessionSigner bool
 }
+
+// BuilderSigningRequest contains only the exact request inputs needed by a remote Builder signer.
+type BuilderSigningRequest struct {
+	Method string `json:"method"`
+	Path   string `json:"path"`
+	Body   string `json:"body"`
+}
+
+// BuilderSigningHeaders holds the four headers returned by the Builder signing service.
+type BuilderSigningHeaders struct {
+	APIKey     string `json:"POLY_BUILDER_API_KEY"`
+	Timestamp  string `json:"POLY_BUILDER_TIMESTAMP"`
+	Passphrase string `json:"POLY_BUILDER_PASSPHRASE"`
+	Signature  string `json:"POLY_BUILDER_SIGNATURE"`
+}
+
+// RemoteBuilderSigner signs RFQ writes without receiving CLOB credentials.
+type RemoteBuilderSigner func(context.Context, *BuilderSigningRequest, *BuilderSigningHeaders) error
 
 // BuilderRFQConfig configures a Combos Builder Gateway RFQ Requester client.
 type BuilderRFQConfig struct {
@@ -145,24 +169,27 @@ type BuilderRFQConfig struct {
 	UserAgent          string
 	Credentials        *clob.Credentials
 	BuilderCredentials *relayer.BuilderCredentials
-	Signer             *polyauth.Signer
-	AuthAddress        string
-	Identity           Identity
-	ChainID            int64
+	// RemoteBuilderSigner and BuilderCredentials are mutually exclusive.
+	RemoteBuilderSigner RemoteBuilderSigner
+	Signer              *polyauth.Signer
+	AuthAddress         string
+	Identity            Identity
+	ChainID             int64
 }
 
 // BuilderRFQClient interacts with Polymarket's Combos Builder Gateway RFQ Requester API.
 // Mutating requests (POST) authenticate with both Builder HMAC headers and CLOB L2 headers;
 // status reads (GET) authenticate with CLOB L2 headers only (matching official ts-sdk).
 type BuilderRFQClient struct {
-	host        string
-	http        *polyhttp.Client
-	credentials *clob.Credentials
-	builder     *relayer.BuilderCredentials
-	signer      *polyauth.Signer
-	authAddress string
-	identity    Identity
-	chainID     int64
+	host         string
+	http         *polyhttp.Client
+	credentials  *clob.Credentials
+	builder      *relayer.BuilderCredentials
+	remoteSigner RemoteBuilderSigner
+	signer       *polyauth.Signer
+	authAddress  string
+	identity     Identity
+	chainID      int64
 }
 
 // NewBuilderRFQClient creates a Builder Gateway RFQ Requester client.
@@ -189,13 +216,14 @@ func NewBuilderRFQClient(cfg BuilderRFQConfig) *BuilderRFQClient {
 		authAddr = cfg.Signer.Address().Hex()
 	}
 	c := &BuilderRFQClient{
-		host:        host,
-		credentials: cfg.Credentials,
-		builder:     cfg.BuilderCredentials,
-		signer:      cfg.Signer,
-		authAddress: authAddr,
-		identity:    cfg.Identity,
-		chainID:     chainID,
+		host:         host,
+		credentials:  cfg.Credentials,
+		builder:      cfg.BuilderCredentials,
+		remoteSigner: cfg.RemoteBuilderSigner,
+		signer:       cfg.Signer,
+		authAddress:  authAddr,
+		identity:     cfg.Identity,
+		chainID:      chainID,
 	}
 	c.http = &polyhttp.Client{
 		BaseURL:      host,
@@ -292,10 +320,25 @@ func (c *BuilderRFQClient) CreateRequest(ctx context.Context, req *BuilderRFQCre
 	}
 	var response BuilderRFQCreateResponse
 	if err := json.Unmarshal(raw, &response); err != nil {
+		// A malformed nested value can stop decoding before rfq_id.
+		var header struct {
+			ID RFQID `json:"rfq_id"`
+		}
+		if json.Unmarshal(raw, &header) == nil && strings.TrimSpace(string(header.ID)) != "" {
+			field := "response"
+			var typeErr *json.UnmarshalTypeError
+			if errors.As(err, &typeErr) && typeErr.Field != "" {
+				field = typeErr.Field
+			}
+			return &RFQValidationError{RFQID: header.ID, Field: field, Err: err}
+		}
 		return fmt.Errorf("%w: %w", ErrRFQResultUnknown, err)
 	}
 	if err := response.validateEcho(&wireReq); err != nil {
-		return fmt.Errorf("%w: %w", ErrRFQResultUnknown, err)
+		if strings.TrimSpace(string(response.RFQID)) == "" {
+			return fmt.Errorf("%w: %w", ErrRFQResultUnknown, err)
+		}
+		return err
 	}
 	if response.Quote != nil {
 		response.binding = &rfqBinding{
@@ -304,6 +347,8 @@ func (c *BuilderRFQClient) CreateRequest(ctx context.Context, req *BuilderRFQCre
 			id:          response.RFQID,
 			expiresAt:   response.ExpiresAt,
 			builderCode: response.BuilderCode,
+			maker:       response.Request.MakerAddress,
+			requestor:   response.Request.RequestorPublicID,
 			condition:   response.Request.ConditionID,
 			yes:         response.Request.YesPositionID,
 			no:          response.Request.NoPositionID,
@@ -319,9 +364,9 @@ func (r *BuilderRFQCreateResponse) validateEcho(sent *BuilderRFQCreateRequest) e
 		return errors.New("combo: missing rfq_id")
 	}
 	switch r.Status {
-	case RFQStatusFailed, RFQStatusExpired, RFQStatusCanceled:
+	case RFQStatusFailed, RFQStatusExpired, RFQStatusCanceled, RFQStatusRejected:
 		if r.Quote != nil {
-			return errors.New("combo: terminal RFQ response contains a quote")
+			return r.invalid("quote", errors.New("terminal RFQ response contains a quote"))
 		}
 		return nil
 	}
@@ -329,8 +374,18 @@ func (r *BuilderRFQCreateResponse) validateEcho(sent *BuilderRFQCreateRequest) e
 		return err
 	}
 	echo := r.Request
-	if echo.Direction != sent.Direction || echo.Side != sent.Side || !slices.Equal(echo.LegPositionIDs, sent.LegPositionIDs) || echo.RequestedSize != sent.RequestedSize {
-		return errors.New("combo: RFQ direction, side, legs or size do not match submitted request")
+	if echo.MakerAddress != "" && !strings.EqualFold(echo.MakerAddress, sent.MakerAddress) {
+		return r.invalid("request.maker_address", errors.New("does not match submitted wallet"))
+	}
+	switch {
+	case echo.Direction != sent.Direction:
+		return r.invalid("request.direction", errors.New("does not match submitted direction"))
+	case echo.Side != sent.Side:
+		return r.invalid("request.side", errors.New("does not match submitted side"))
+	case !slices.Equal(echo.LegPositionIDs, sent.LegPositionIDs):
+		return r.invalid("request.leg_position_ids", errors.New("does not match submitted legs"))
+	case echo.RequestedSize != sent.RequestedSize:
+		return r.invalid("request.requested_size", errors.New("does not match submitted size"))
 	}
 	// The first quote is untrusted too. Derive both outcomes from the
 	// submitted legs before binding the quote or signing its YES token.
@@ -340,87 +395,150 @@ func (r *BuilderRFQCreateResponse) validateEcho(sent *BuilderRFQCreateRequest) e
 	}
 	expected, err := clob.DeriveComboPositionContext(legs)
 	if err != nil {
-		return fmt.Errorf("combo: cannot verify RFQ legs: %w", err)
+		return r.invalid("request.leg_position_ids", err)
 	}
 	condition, err := NormalizeConditionID(string(echo.ConditionID))
 	if err != nil {
-		return err
+		return r.invalid("request.condition_id", err)
 	}
-	if string(condition) != fmt.Sprintf("0x%x", expected.ConditionID[:]) ||
-		string(echo.YesPositionID) != expected.PositionIDs[0] ||
-		string(echo.NoPositionID) != expected.PositionIDs[1] {
-		return errors.New("combo: RFQ condition or outcome IDs do not match submitted legs")
+	switch {
+	case string(condition) != fmt.Sprintf("0x%x", expected.ConditionID[:]):
+		return r.invalid("request.condition_id", errors.New("does not match submitted legs"))
+	case string(echo.YesPositionID) != expected.PositionIDs[0]:
+		return r.invalid("request.yes_position_id", errors.New("does not match submitted legs"))
+	case string(echo.NoPositionID) != expected.PositionIDs[1]:
+		return r.invalid("request.no_position_id", errors.New("does not match submitted legs"))
 	}
 	return nil
 }
 
 func (r *BuilderRFQCreateResponse) validateReady() error {
-	if r == nil || r.Status != RFQStatusAwaitingRequesterAcceptance || r.Request == nil || r.Quote == nil || r.ExpiresAt <= 0 {
-		return errors.New("combo: a quote-ready RFQ with an expiration is required")
+	switch {
+	case r == nil || strings.TrimSpace(string(r.RFQID)) == "":
+		return errors.New("combo: missing rfq_id")
+	case r.Status != RFQStatusAwaitingRequesterAcceptance:
+		return r.invalid("status", errors.New("expected a quote-ready RFQ"))
+	case r.Error != nil:
+		return r.invalid("error", errors.New("quote-ready RFQ contains an error"))
+	case r.Request == nil:
+		return r.invalid("request", errors.New("missing echoed request"))
+	case r.Quote == nil:
+		return r.invalid("quote", errors.New("missing quote"))
+	case r.ExpiresAt <= 0:
+		return r.invalid("expires_at", errors.New("missing or invalid expiration"))
 	}
 	req, q := r.Request, r.Quote
-	if strings.TrimSpace(string(r.RFQID)) == "" || req.RFQID != r.RFQID || strings.TrimSpace(string(q.QuoteID)) == "" {
-		return errors.New("combo: invalid rfq_id or quote_id")
-	}
-	if req.Side != SideYes || len(req.LegPositionIDs) < 2 || len(req.LegPositionIDs) > 50 {
-		return errors.New("combo: invalid RFQ side or legs")
+	switch {
+	case req.RFQID != r.RFQID:
+		return r.invalid("request.rfq_id", errors.New("does not match rfq_id"))
+	case strings.TrimSpace(string(q.QuoteID)) == "":
+		return r.invalid("quote.quote_id", errors.New("missing quote_id"))
+	case req.Side != SideYes:
+		return r.invalid("request.side", errors.New("expected YES"))
+	case len(req.LegPositionIDs) < 2 || len(req.LegPositionIDs) > 50:
+		return r.invalid("request.leg_position_ids", errors.New("invalid RFQ leg count"))
 	}
 	var previous *big.Int
 	for _, id := range req.LegPositionIDs {
 		leg, err := parseUint256Field("leg_position_id", id, true)
 		if err != nil {
-			return err
+			return r.invalid("request.leg_position_ids", err)
 		}
 		if previous != nil && previous.Cmp(leg) >= 0 {
-			return errors.New("combo: expected distinct sorted RFQ legs")
+			return r.invalid("request.leg_position_ids", errors.New("expected distinct sorted RFQ legs"))
 		}
 		previous = leg
 	}
 	if err := validateBytes32Field("builder_code", r.BuilderCode); err != nil {
-		return err
+		return r.invalid("builder_code", err)
 	}
 	switch req.Direction {
 	case DirectionBuy:
 		if req.RequestedSize.Unit != RequestedSizeNotional {
-			return errors.New("combo: expected BUY notional")
+			return r.invalid("request.requested_size.unit", errors.New("expected BUY notional"))
 		}
 	case DirectionSell:
 		if req.RequestedSize.Unit != RequestedSizeShares {
-			return errors.New("combo: expected SELL shares")
-		}
-		if _, err := parseUint256Field("net_receive_e6", q.NetReceiveE6, false); err != nil {
-			return err
+			return r.invalid("request.requested_size.unit", errors.New("expected SELL shares"))
 		}
 	default:
-		return errors.New("combo: invalid RFQ direction")
+		return r.invalid("request.direction", errors.New("invalid RFQ direction"))
 	}
 	for _, field := range []struct {
 		name  string
 		value pmtypes.String
 	}{
 		{"yes_position_id", req.YesPositionID}, {"no_position_id", req.NoPositionID},
-		{"blended_price_e6", q.BlendedPriceE6}, {"taker_amount_e6", q.TakerAmountE6},
 	} {
 		if _, err := parseUint256Field(field.name, field.value, true); err != nil {
-			return err
+			return r.invalid("request."+field.name, err)
 		}
 	}
 	limit, err := parseUint256Field("requested_size.value_e6", req.RequestedSize.ValueE6, true)
 	if err != nil {
-		return err
+		return r.invalid("request.requested_size.value_e6", err)
 	}
 	maker, err := parseUint256Field("maker_amount_e6", q.MakerAmountE6, true)
 	if err != nil {
-		return err
+		return r.invalid("quote.maker_amount_e6", err)
 	}
 	total, err := parseUint256Field("total_required_e6", q.TotalRequiredE6, true)
 	if err != nil {
-		return err
+		return r.invalid("quote.total_required_e6", err)
 	}
 	// BUY pays collateral including fees. SELL offers shares. A smaller fill
 	// is fine, but neither the signed offer nor the debit may exceed the cap.
-	if maker.Cmp(limit) > 0 || total.Cmp(limit) > 0 || maker.Cmp(total) > 0 {
-		return errors.New("combo: quote exceeds requested size or understates required balance")
+	if maker.Cmp(limit) > 0 {
+		return r.invalid("quote.maker_amount_e6", errors.New("quote exceeds requested size"))
+	}
+	if total.Cmp(limit) > 0 || maker.Cmp(total) > 0 {
+		return r.invalid("quote.total_required_e6", errors.New("quote exceeds requested size or understates required balance"))
+	}
+	taker, err := parseUint256Field("taker_amount_e6", q.TakerAmountE6, true)
+	if err != nil {
+		return r.invalid("quote.taker_amount_e6", err)
+	}
+	price, err := parseUint256Field("blended_price_e6", q.BlendedPriceE6, true)
+	if err != nil {
+		return r.invalid("quote.blended_price_e6", err)
+	}
+	if req.Direction == DirectionSell || q.NetReceiveE6 != "" {
+		net, err := parseUint256Field("net_receive_e6", q.NetReceiveE6, true)
+		if err != nil {
+			return r.invalid("quote.net_receive_e6", err)
+		}
+		if net.Cmp(taker) > 0 || (req.Direction == DirectionBuy && net.Cmp(taker) != 0) {
+			return r.invalid("quote.net_receive_e6", errors.New("net_receive_e6 conflicts with taker_amount_e6"))
+		}
+	}
+	collateral, shares := maker, taker
+	if req.Direction == DirectionSell {
+		collateral, shares = taker, maker
+	}
+	scale := big.NewInt(1_000_000)
+	if price.Cmp(scale) > 0 || collateral.Cmp(shares) > 0 {
+		return r.invalid("quote.blended_price_e6", errors.New("quote price exceeds one"))
+	}
+	// Allow one unit of rounding in both the e6 price and e6 collateral.
+	// Cross-multiply to avoid rounding the implied price a second time.
+	delta := new(big.Int).Mul(collateral, scale)
+	implied := new(big.Int).Mul(price, shares)
+	delta.Sub(delta, implied)
+	tolerance := new(big.Int).Add(scale, shares)
+	// When one collateral quantum covers the entire payment, permitting
+	// that much error could validate almost any price. In that case allow
+	// only the rounding of the displayed price itself.
+	if collateral.Cmp(big.NewInt(1)) == 0 || implied.Cmp(scale) <= 0 {
+		tolerance = shares
+	}
+	// A single rounding unit can dominate a tiny payment. Also cap the
+	// discrepancy at one basis point of the signed collateral, on either
+	// side. Exact quotes remain valid at every size.
+	// The cross product is scaled by 1e6, so 1 bp is 100 scaled units.
+	relativeLimit := new(big.Int).Mul(collateral, big.NewInt(100))
+	delta.Abs(delta)
+	if delta.Cmp(tolerance) > 0 || delta.Cmp(relativeLimit) > 0 {
+		return r.invalid("quote.blended_price_e6", errors.New("blended_price_e6 conflicts with signed amounts"))
 	}
 	return nil
 }
@@ -520,6 +638,7 @@ func (c *BuilderRFQClient) SignTakerOrder(quoteResp *BuilderRFQCreateResponse, o
 	bound := quoteResp.binding
 	if bound.sent.Identity != c.identity || bound.chainID != c.chainID || bound.id != quoteResp.RFQID ||
 		bound.expiresAt != quoteResp.ExpiresAt || bound.builderCode != quoteResp.BuilderCode ||
+		bound.maker != quoteResp.Request.MakerAddress || bound.requestor != quoteResp.Request.RequestorPublicID ||
 		bound.condition != quoteResp.Request.ConditionID || bound.yes != quoteResp.Request.YesPositionID ||
 		bound.no != quoteResp.Request.NoPositionID || bound.quote != *quoteResp.Quote {
 		return errors.New("combo: signing requires an unchanged quote from CreateRequest for this wallet and chain")
@@ -536,7 +655,7 @@ func (c *BuilderRFQClient) SignTakerOrder(quoteResp *BuilderRFQCreateResponse, o
 	}
 
 	orderSide := 0
-	if quoteResp.Request.Direction == DirectionSell {
+	if bound.sent.Direction == DirectionSell {
 		orderSide = 1
 	}
 
@@ -544,6 +663,23 @@ func (c *BuilderRFQClient) SignTakerOrder(quoteResp *BuilderRFQCreateResponse, o
 	nowFn := time.Now
 	sessionSigner := false
 	if opts != nil {
+		if opts.MinReceiveE6 != "" {
+			minimum, err := parseUint256Field("min_receive_e6", opts.MinReceiveE6, true)
+			if err != nil {
+				return err
+			}
+			received := bound.quote.TakerAmountE6
+			if bound.sent.Direction == DirectionSell {
+				received = bound.quote.NetReceiveE6
+			}
+			net, err := parseUint256Field("receive_e6", received, true)
+			if err != nil {
+				return err
+			}
+			if net.Cmp(minimum) < 0 {
+				return errors.New("combo: quote below minimum receive amount")
+			}
+		}
 		if strings.TrimSpace(opts.Metadata) != "" {
 			metadata = strings.TrimSpace(opts.Metadata)
 		}
@@ -560,7 +696,7 @@ func (c *BuilderRFQClient) SignTakerOrder(quoteResp *BuilderRFQCreateResponse, o
 	}
 
 	now := nowFn()
-	if now.UnixMilli() >= int64(quoteResp.ExpiresAt) {
+	if now.UnixMilli() >= int64(bound.expiresAt) {
 		return errors.New("combo: RFQ quote expired")
 	}
 	salt, err := randomSalt()
@@ -572,14 +708,14 @@ func (c *BuilderRFQClient) SignTakerOrder(quoteResp *BuilderRFQCreateResponse, o
 		Salt:          pmtypes.String(salt.String()),
 		Maker:         c.identity.MakerAddress,
 		Signer:        c.identity.SignerAddress,
-		TokenID:       quoteResp.Request.YesPositionID,
-		MakerAmount:   quoteResp.Quote.MakerAmountE6,
-		TakerAmount:   quoteResp.Quote.TakerAmountE6,
+		TokenID:       bound.yes,
+		MakerAmount:   bound.quote.MakerAmountE6,
+		TakerAmount:   bound.quote.TakerAmountE6,
 		Side:          orderSide,
 		SignatureType: c.identity.SignatureType,
 		Timestamp:     pmtypes.String(strconv.FormatInt(now.Unix(), 10)),
 		Metadata:      metadata,
-		Builder:       quoteResp.BuilderCode,
+		Builder:       bound.builderCode,
 	}
 
 	if c.identity.SignatureType == clob.SignatureTypePoly1271 {
@@ -596,12 +732,12 @@ func (c *BuilderRFQClient) SignTakerOrder(quoteResp *BuilderRFQCreateResponse, o
 	return nil
 }
 
-func (c *BuilderRFQClient) writeHeaders(_ context.Context, dst http.Header, method, path string, payload []byte, _ polyhttp.AuthLevel, _ *int64) error {
+func (c *BuilderRFQClient) writeHeaders(ctx context.Context, dst http.Header, method, path string, payload []byte, _ polyhttp.AuthLevel, _ *int64) error {
 	if c.credentials == nil {
 		return errors.New("combo: CLOB api credentials are required for builder gateway")
 	}
 	requiresBuilderHeaders := method != http.MethodGet
-	if requiresBuilderHeaders && c.builder == nil {
+	if requiresBuilderHeaders && c.builder == nil && c.remoteSigner == nil {
 		return errors.New("combo: builder credentials are required for builder gateway mutating requests")
 	}
 	if !common.IsHexAddress(c.authAddress) {
@@ -610,7 +746,25 @@ func (c *BuilderRFQClient) writeHeaders(_ context.Context, dst http.Header, meth
 
 	ts := time.Now().Unix()
 	tsStr := strconv.FormatInt(ts, 10)
-	if requiresBuilderHeaders {
+	if requiresBuilderHeaders && c.remoteSigner != nil {
+		if c.builder != nil {
+			return errors.New("combo: configure only one builder signing method")
+		}
+		var headers BuilderSigningHeaders
+		req := BuilderSigningRequest{Method: method, Path: path, Body: string(payload)}
+		if err := c.remoteSigner(ctx, &req, &headers); err != nil {
+			return fmt.Errorf("%w: %w", ErrRemoteBuilderSigning, err)
+		}
+		for _, value := range []string{headers.APIKey, headers.Timestamp, headers.Passphrase, headers.Signature} {
+			if strings.TrimSpace(value) == "" || strings.ContainsAny(value, "\r\n") {
+				return fmt.Errorf("%w: invalid remote builder headers", ErrRemoteBuilderSigning)
+			}
+		}
+		dst.Set("POLY_BUILDER_API_KEY", headers.APIKey)
+		dst.Set("POLY_BUILDER_TIMESTAMP", headers.Timestamp)
+		dst.Set("POLY_BUILDER_PASSPHRASE", headers.Passphrase)
+		dst.Set("POLY_BUILDER_SIGNATURE", headers.Signature)
+	} else if requiresBuilderHeaders {
 		if err := polyauth.WriteBuilderHeaders(dst, c.builder.APIKey, c.builder.Secret, c.builder.Passphrase, ts, method, path, payload); err != nil {
 			return fmt.Errorf("combo: sign builder gateway headers: %w", err)
 		}

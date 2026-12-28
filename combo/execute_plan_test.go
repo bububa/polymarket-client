@@ -117,7 +117,9 @@ func TestWaitForComboFillOnlyPolls(t *testing.T) {
 		if r.Method != "GET" || r.URL.Path != "/v1/builder/rfq/requests/id" {
 			t.Error(r.URL)
 		}
-		switch reads.Add(1) {
+		switch reads.Add(1) - 1 {
+		case 0:
+			fmt.Fprint(w, `{"rfq_id":"id","status":"AWAITING_MAKER_CONFIRMATION"}`)
 		case 1:
 			fmt.Fprint(w, `{"rfq_id":"id","status":"MATCHED"}`)
 		case 2:

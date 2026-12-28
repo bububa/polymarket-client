@@ -313,11 +313,11 @@ type OrderEvent struct {
 	// OrderOwner is the owner UUID attached to the order.
 	OrderOwner string `json:"order_owner"`
 	// Price is the order price.
-	Price clob.Float64 `json:"price"`
+	Price clob.Decimal `json:"price"`
 	// OriginalSize is the initial order quantity.
-	OriginalSize clob.Float64 `json:"original_size"`
+	OriginalSize clob.Decimal `json:"original_size"`
 	// SizeMatched is the quantity already matched.
-	SizeMatched clob.Float64 `json:"size_matched"`
+	SizeMatched clob.Decimal `json:"size_matched"`
 	// Side is the order direction.
 	Side clob.Side `json:"side"`
 	// Outcome is the outcome label.
@@ -376,9 +376,9 @@ type TradeEvent struct {
 	// Market is the condition ID.
 	Market string `json:"market"`
 	// Price is the execution price.
-	Price clob.Float64 `json:"price"`
+	Price clob.Decimal `json:"price"`
 	// Size is the matched quantity.
-	Size clob.Float64 `json:"size"`
+	Size clob.Decimal `json:"size"`
 	// Side is the trade direction.
 	Side clob.Side `json:"side"`
 	// Status is the trade processing status.

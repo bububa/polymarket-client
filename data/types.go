@@ -2,6 +2,7 @@ package data
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/url"
 	"strings"
 
@@ -746,6 +747,103 @@ type UserPnlPoint struct {
 	ReferralIncome    *pmtypes.Float64 `json:"referral_income,omitempty"`
 	WalletIncome      *pmtypes.Float64 `json:"wallet_income,omitempty"`
 	YieldIncome       *pmtypes.Float64 `json:"yield_income,omitempty"`
+}
+
+// walletFloat accepts the same decimal strings as Float64, including ".42",
+// but a blank API observation must not silently become zero.
+type walletFloat pmtypes.Float64
+
+func (v *walletFloat) UnmarshalJSON(raw []byte) error {
+	if len(raw) > 0 && raw[0] == '"' {
+		var text string
+		if err := json.Unmarshal(raw, &text); err != nil {
+			return err
+		}
+		if strings.TrimSpace(text) == "" {
+			return fmt.Errorf("data: blank wallet observation")
+		}
+	}
+	return (*pmtypes.Float64)(v).UnmarshalJSON(raw)
+}
+
+// walletActivity is shared by the volume response and every PnL point.
+// Pointers and json.Number distinguish absent or null fields from explicit zero.
+type walletActivity struct {
+	TradeCount json.Number  `json:"trade_count"`
+	Volume     *walletFloat `json:"volume"`
+	VolumeUSDC *walletFloat `json:"volume_usdc"`
+}
+
+func (a walletActivity) volume() (UserVolume, error) {
+	count, err := a.TradeCount.Int64()
+	if err != nil || count < 0 {
+		return UserVolume{}, fmt.Errorf("data: missing or invalid trade_count")
+	}
+	if a.Volume == nil || *a.Volume < 0 {
+		return UserVolume{}, fmt.Errorf("data: missing or invalid volume")
+	}
+	if a.VolumeUSDC == nil || *a.VolumeUSDC < 0 {
+		return UserVolume{}, fmt.Errorf("data: missing or invalid volume_usdc")
+	}
+	return UserVolume{TradeCount: pmtypes.Int64(count), Volume: pmtypes.Float64(*a.Volume), VolumeUSDC: pmtypes.Float64(*a.VolumeUSDC)}, nil
+}
+
+// Keep strict API decoding private so embedding UserPnlPoint does not take
+// over the enclosing object's JSON decoder.
+type pnlPoint UserPnlPoint
+
+func (p *pnlPoint) UnmarshalJSON(data []byte) error {
+	var wire struct {
+		UserPnlPoint
+		Fees              *walletFloat `json:"fees"`
+		TradeCount        json.Number  `json:"trade_count"`
+		Volume            *walletFloat `json:"volume"`
+		VolumeUSDC        *walletFloat `json:"volume_usdc"`
+		Timestamp         json.Number  `json:"timestamp"`
+		SourceBlock       json.Number  `json:"source_block"`
+		RealizedPnL       *walletFloat `json:"realized_pnl"`
+		RealizedMarketPnL *walletFloat `json:"realized_market_pnl"`
+		RealizedComboPnL  *walletFloat `json:"realized_combo_pnl"`
+		RealizedLPPnL     *walletFloat `json:"realized_lp_pnl"`
+	}
+	if err := json.Unmarshal(data, &wire); err != nil {
+		return err
+	}
+	activity := walletActivity{TradeCount: wire.TradeCount, Volume: wire.Volume, VolumeUSDC: wire.VolumeUSDC}
+	v, err := activity.volume()
+	if err != nil {
+		return err
+	}
+	timestamp, err := wire.Timestamp.Int64()
+	if err != nil || timestamp < 0 {
+		return fmt.Errorf("data: missing or invalid timestamp")
+	}
+	block, err := wire.SourceBlock.Int64()
+	if err != nil || block < 0 {
+		return fmt.Errorf("data: missing or invalid source_block")
+	}
+	result := pnlPoint(wire.UserPnlPoint)
+	result.Fees = (*pmtypes.Float64)(wire.Fees)
+	result.Timestamp = pmtypes.Int64(timestamp)
+	result.SourceBlock = pmtypes.Int64(block)
+	result.TradeCount, result.Volume, result.VolumeUSDC = v.TradeCount, v.Volume, v.VolumeUSDC
+	for _, field := range []struct {
+		name   string
+		number *walletFloat
+		dst    *pmtypes.Float64
+	}{
+		{"realized_pnl", wire.RealizedPnL, &result.RealizedPnL},
+		{"realized_market_pnl", wire.RealizedMarketPnL, &result.RealizedMarketPnL},
+		{"realized_combo_pnl", wire.RealizedComboPnL, &result.RealizedComboPnL},
+		{"realized_lp_pnl", wire.RealizedLPPnL, &result.RealizedLPPnL},
+	} {
+		if field.number == nil {
+			return fmt.Errorf("data: missing or invalid %s", field.name)
+		}
+		*field.dst = pmtypes.Float64(*field.number)
+	}
+	*p = result
+	return nil
 }
 
 // UserPnlSeries is returned inside Envelope by GET /v2/user-pnl.

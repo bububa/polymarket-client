@@ -37,17 +37,20 @@ type OrderArgsV2 struct {
 type MarketOrderArgsV2 struct {
 	// AutoPrice opts into book pricing for ForToken methods only when Price is empty.
 	// Explicit prices always take precedence. Offline builds require Price.
-	AutoPrice      bool
-	priceEstimated bool // Only set on a private copy after reading the book.
+	AutoPrice bool
+	depth     *marketDepth // Only set on a private copy after reading the book.
 	// BUY: max price you're willing to pay. SELL: min price you'll accept.
 	Price   string
 	TokenID string
 	Amount  string // BUY: USDC (pUSD) to spend, SELL: shares to sell
 	// MaxSpend estimates a BUY budget including platform and builder fees.
 	// Leave empty to use Amount directly.
-	MaxSpend      string
-	Side          Side
-	SignatureType *SignatureType
+	MaxSpend string
+	// ConservativeBudget reserves fees across all prices on the tick grid.
+	// Requires MaxSpend and a tick size. This remains an estimate.
+	ConservativeBudget bool
+	Side               Side
+	SignatureType      *SignatureType
 
 	// Maker is the wallet address that owns/funds the order.
 	//
@@ -152,7 +155,7 @@ func (b *OrderBuilder) BuildOrder(args *OrderArgsV2, opts *CreateOrderOptions, o
 		return err
 	}
 
-	*out = SignedOrder{
+	order := SignedOrder{
 		TokenID:       String(args.TokenID),
 		MakerAmount:   String(makerAmount),
 		TakerAmount:   String(takerAmount),
@@ -165,16 +168,10 @@ func (b *OrderBuilder) BuildOrder(args *OrderArgsV2, opts *CreateOrderOptions, o
 	}
 
 	if args.Expiration != "" {
-		out.Expiration = String(args.Expiration)
+		order.Expiration = String(args.Expiration)
 	}
 
-	applyOrderBuilderSignatureShape(out)
-
-	return b.client.SignOrder(out,
-		WithSignOrderNegRisk(createOpts.NegRisk),
-		WithSignOrderProtocolV2(createOpts.usesProtocolV2(args.TokenID)),
-		WithSignOrderSessionSigner(createOpts.SessionSigner || b.sessionSigner),
-	)
+	return b.signBuiltOrder(&order, &createOpts, out)
 }
 
 func (b *OrderBuilder) BuildMarketOrder(args *MarketOrderArgsV2, opts *CreateOrderOptions, out *SignedOrder) error {
@@ -188,31 +185,12 @@ func (b *OrderBuilder) BuildMarketOrder(args *MarketOrderArgsV2, opts *CreateOrd
 	if opts != nil {
 		createOpts = *opts
 	}
-	priceRat, err := parseAndValidatePrice(args.Price, true)
-	if err != nil {
-		return err
-	}
-	tickRat, err := parseAndValidateTickSize(priceRat, args.Price, createOpts.TickSize)
+	makerAmount, takerAmount, err := args.marketOrderAmounts(&createOpts)
 	if err != nil {
 		return err
 	}
 
-	amount := args.Amount
-	if args.MaxSpend != "" {
-		if args.Side != Buy {
-			return fmt.Errorf("polymarket: maxSpend is only valid for market BUY")
-		}
-		amount, err = createOpts.BuyFees.budgetedAmount(args)
-		if err != nil {
-			return err
-		}
-	}
-	makerAmount, takerAmount, err := computeMarketOrderAmountsRat(priceRat, args.Price, amount, args.Side, tickRat, args.priceEstimated)
-	if err != nil {
-		return err
-	}
-
-	*out = SignedOrder{
+	order := SignedOrder{
 		TokenID:       String(args.TokenID),
 		MakerAmount:   String(makerAmount),
 		TakerAmount:   String(takerAmount),
@@ -224,13 +202,20 @@ func (b *OrderBuilder) BuildMarketOrder(args *MarketOrderArgsV2, opts *CreateOrd
 		Metadata:      args.Metadata,
 	}
 
-	applyOrderBuilderSignatureShape(out)
+	return b.signBuiltOrder(&order, &createOpts, out)
+}
 
-	return b.client.SignOrder(out,
-		WithSignOrderNegRisk(createOpts.NegRisk),
-		WithSignOrderProtocolV2(createOpts.usesProtocolV2(args.TokenID)),
-		WithSignOrderSessionSigner(createOpts.SessionSigner || b.sessionSigner),
-	)
+func (b *OrderBuilder) signBuiltOrder(order *SignedOrder, opts *CreateOrderOptions, out *SignedOrder) error {
+	applyOrderBuilderSignatureShape(order)
+	if err := b.client.SignOrder(order,
+		WithSignOrderNegRisk(opts.NegRisk),
+		WithSignOrderProtocolV2(opts.usesProtocolV2(string(order.TokenID))),
+		WithSignOrderSessionSigner(opts.SessionSigner || b.sessionSigner),
+	); err != nil {
+		return err
+	}
+	*out = *order
+	return nil
 }
 
 func (b *OrderBuilder) CreateAndPostOrder(ctx context.Context, args *OrderArgsV2, opts *CreateOrderOptions, orderType OrderType, postOpts *PostOrderOptions, out *PostOrderResponse) error {

@@ -366,7 +366,7 @@ func TestWithSignOrderSaltValidationAndGetOrderNullAndTradesReadonly(t *testing.
 				t.Errorf("expected readonly api key header, got %q", r.Header.Get("POLY_READONLY_API_KEY"))
 			}
 			// Repeat same next_cursor to exercise cycle guard
-			_, _ = w.Write([]byte(`{"data":[{"id":"t1"}],"next_cursor":"CUR1"}`))
+			_, _ = w.Write([]byte(`{"limit":10,"count":1,"data":[{` + tradeFields + `,"id":"t1","status":"CONFIRMED"}],"next_cursor":"CUR1"}`))
 		case r.URL.Path == "/ok":
 			w.Header().Set("Poly-RateLimit-Remaining", "199")
 			w.Header().Set("Poly-RateLimit-Reset", "1760000060")

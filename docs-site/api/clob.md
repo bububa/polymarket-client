@@ -18,17 +18,45 @@ Go client for Polymarket CLOB v2 & Protocol V2 API.
 | `GetClobMarketInfo` | Single market details (`GET /clob-markets/:id`, incl. `Version`, `NegRisk *bool`, `AcceptingOrders`) |
 | `GetMarketByToken` | Market by token ID (`GET /markets-by-token/:id`) |
 | `GetOrderBook` | Order book for a token (`GET /book` — use `BestBid()` / `BestAsk()`) |
-| `GetOrderBooks` / `GetOrderBooksByQuery` | Batch order books (`POST /books` / `GET /books`) |
+| `GetOrderBooks` / `GetOrderBooksByQuery` | Batch order books (`POST /books`) |
 | `GetMidpoint` | Midpoint price (`GET /midpoint`) |
-| `GetMidpoints` / `GetMidpointsByQuery` | Batch midpoints (`POST /midpoints` / `GET /midpoints`) |
+| `GetMidpoints` / `GetMidpointsByQuery` | Batch midpoints (`POST /midpoints`) |
 | `GetPrice` | Price by side (`GET /price`) |
-| `GetPrices` / `GetPricesByQuery` | Batch prices (`POST /prices` / `GET /prices`) |
+| `GetPrices` / `GetPricesByQuery` | Batch prices (`POST /prices`) |
 | `GetSpread` / `GetSpreads` | Bid-ask spread (`GET /spread`, `POST /spreads`) |
 | `GetLastTradePrice` | Last trade (`GET /last-trade-price`) |
-| `GetLastTradesPrices` / `GetLastTradesPricesByQuery` | Batch last trades (`POST` / `GET` max 500) |
+| `GetLastTradesPrices` / `GetLastTradesPricesByQuery` | Batch last trades (`POST /last-trades-prices`, max 500) |
 | `GetTickSize` / `GetTickSizeByTokenID` | Tick size (`GET /tick-size`, `/tick-size/:id`) |
 | `GetNegRisk` / `GetNegRiskByTokenID` | Neg-risk flag (`GET /neg-risk`, `/neg-risk/:id`) |
 | `GetMarketTradesEvents` / `GetMarketsLiveActivity` | Live market activity snapshot (`GET /markets/live-activity/:id` / `POST /markets/live-activity`) |
+
+### Batch market data
+
+`GetOrderBooksByQuery`, `GetMidpointsByQuery`, `GetPricesByQuery` and `GetLastTradesPricesByQuery` accept the same Go inputs as before. They send read-only POST arrays directly. The [documented GET queries](https://docs.polymarket.com/api-reference/market-data/get-market-prices-query-parameters) returned HTTP 400 during verification. The SDK does not send GET bodies or retry after failure. This change does not affect order scoring.
+
+Specify `Buy` or `Sell` for `GetPrice` and every [price batch](https://docs.polymarket.com/api-reference/market-data/get-market-prices-request-body) entry. Use two entries for both directions. Omitting a side on the wire returned only SELL in public checks. Books, midpoints and last trades can omit the side.
+
+```go
+prices, err := client.GetPrices(ctx, []clob.BookParams{
+    {TokenID: id, Side: clob.Buy},
+    {TokenID: id, Side: clob.Sell},
+})
+if err != nil {
+    return err
+}
+bid, hasBid := prices[id][clob.Buy]
+ask, hasAsk := prices[id][clob.Sell]
+if !hasBid || !hasAsk {
+    return fmt.Errorf("missing quote for %s", id)
+}
+fmt.Println(bid, ask)
+```
+
+`GetOrderBook` rejects an absent or mismatched `asset_id` and preserves the previous output. A batch may return fewer books when a token has no book. Match results by ID. To verify all four public calls outside ordinary CI, use two active tokens with recent trades and both sides available.
+
+```sh
+go test -tags live ./clob -run '^TestLiveBatchQuotes$' -count=1 -args -live-tokens="$TOKEN_A,$TOKEN_B"
+```
 
 ## Auth, Keys & Session Signers
 
@@ -57,7 +85,7 @@ Go client for Polymarket CLOB v2 & Protocol V2 API.
 | `GetOrder` | Get order by ID (`GET /data/order/:id`) |
 | `GetOpenOrders` / `GetOpenOrdersPage` | Current page of open orders (`GET /data/orders`; `asset_id` requires `market`) |
 | `GetWalletOpenOrders` | Deposit-wallet open orders across API/session keys (`GET /data/wallet-open-orders`) |
-| `GetTrades` | User trade history (`GET /data/trades`; `Trade.MatchedAt()` prefers microsecond `MatchTimeMicro`) |
+| `GetTrades` / `GetTradesPage` | All pages / one page of user trade history (`GET /data/trades`; `Trade.MatchedAt()` prefers microsecond `MatchTimeMicro`) |
 | `IsOrderScoring` | Check order scoring (`GET /order-scoring`) |
 | `AreOrdersScoring` / `AreOrdersScoringByQuery` | Batch scoring check (`POST` / `GET /orders-scoring`) |
 | `CheckOrderApproval` | Read the exchange allowance for BUY or operator approval for SELL without modifying the wallet |
@@ -66,6 +94,8 @@ Go client for Polymarket CLOB v2 & Protocol V2 API.
 | `GetNotifications` / `DropNotifications` | Fetch or drop notifications (`Notification.DecodePayload()` supports typed `NotificationType` 1..11) |
 
 ### Order reads and session keys
+
+The `Market` fields `AcceptingOrderTimestamp`, `EndDateISO` and `GameStartTime` use `*Time`. Check for nil before calling `Time()`.
 
 Order reads default to L2. For a separate Builder client, pass `clob.WithBuilderOrderCredentials(builderCreds)` with `clob.Credentials` from `CreateBuilderAPIKey`. Only `GetOrder`, `GetOpenOrders` and `GetOpenOrdersPage` use the four Builder HMAC headers. The [order list reference](https://docs.polymarket.com/api-reference/trade/get-user-orders) describes Builder access, but its listed security scheme only specifies L2. The Builder-only header combination has been tested against a mock server.
 
@@ -86,19 +116,57 @@ var order clob.SignedOrder
 err := builder.BuildMarketOrderForTokenWithType(ctx, &args, clob.FAK, &order)
 ```
 
-`BuildMarketOrderForToken` defaults to FOK depth. `BuildMarketOrderForTokenWithType` and `CreateAndPostMarketOrderForToken` use the requested FOK or FAK policy. Depth uses the maker amount rounded down to two decimals. A SELL of 10.009 shares only needs bids for 10 shares. For a BUY with `MaxSpend`, each candidate ask uses the principal that fits the budget at that price, including platform and builder fees. FOK requires sufficient depth. FAK can reach the last available price for a partial fill. Estimated BUY shares round down to the supported precision. Explicit BUY limits also guard against reaching the next executable price on the finest tick grid. SELL proceeds round up only as needed to preserve the price floor. `OrderBookSummary.Version` contains the protocol version when supplied. Automatic pricing rejects a book whose version conflicts with the token protocol.
+`BuildMarketOrderForToken` defaults to FOK depth. `BuildMarketOrderForTokenWithType` and `CreateAndPostMarketOrderForToken` use the requested FOK or FAK policy. Depth uses the maker amount rounded down to two decimals. A SELL of 10.009 shares only needs bids for 10 shares. For a BUY with `MaxSpend`, the builder accumulates the cost of filled levels, including platform and builder fees. It uses the remaining budget to size the final level and rounds the total principal down to cents. FOK requires sufficient depth. FAK can reach the last available price for a partial fill. Estimated BUY shares round down to the supported precision. Explicit BUY limits also guard against reaching the next executable price on the finest tick grid. SELL proceeds round up only as needed to preserve the price floor. `OrderBookSummary.Version` contains the protocol version when supplied. Automatic pricing rejects a book whose version conflicts with the token protocol.
 
-Optional `MarketOrderArgsV2.MaxSpend` estimates the total BUY budget. The token helpers fetch platform fees and, for a nonzero builder code, the builder taker rate. For an offline build pass `CreateOrderOptions.BuyFees` with fractional rates. A verified fee-free market uses `&clob.MarketBuyFees{}`. The builder divides the budget by the cost per unit of principal and rounds down to cents. Actual fees depend on execution. The older `AdjustBuyAmountForFees` helper retains its conservative formula.
+Optional `MarketOrderArgsV2.MaxSpend` estimates the total BUY budget. The token helpers fetch platform fees and, for a nonzero builder code, the builder taker rate. For an offline build pass `CreateOrderOptions.BuyFees` with fractional rates. A verified fee-free market uses `&clob.MarketBuyFees{}`. Explicit-price builds use the supplied price for the whole estimate. For example, with a 5% rate, exponent 1, no builder fee and a budget of 10, taking 10 shares at 0.10 before reaching 0.90 allows a total principal of 9.91. Actual fees depend on execution. The older `AdjustBuyAmountForFees` helper retains its conservative formula.
+
+The client rounds the aggregate [platform fee](https://docs.polymarket.com/trading/fees) to five places, treating values below 0.00001 as zero. It keeps builder fees separate. If rounding pushes the estimate over budget, the client subtracts one cent of principal and selects the depth again. Settlement may round individual fills differently.
+
+For a more conservative BUY estimate, combine `ConservativeBudget: true` with `MaxSpend` and a known tick. The client reserves fees at the lowest tick for exponents through 1. For larger exponents it uses the platform rate as an upper bound on the fee per dollar. Builder fees are included. This reduces principal even when the displayed depth looks cheaper. With a 0.01 tick, a 5% rate, exponent 1 and no builder fee, the conservative principal for a budget of 10 is 9.52. Neither mode enforces a venue-side spending cap.
+
+Both read-only estimators use the [public order book](https://docs.polymarket.com/trading/place-orders). Neither needs credentials. Leave `Price` empty. An empty order type selects FOK. The calls leave the original arguments unchanged. Build methods replace their output only after successful signing.
+
+Use `EstimateMarketPrice` for the executable price alone. **Copying only the price into a budgeted BUY recalculates fees at that price.** In the example above that would select 9.95 of principal instead of 9.91. Use `PreviewMarketOrder` to keep the per-level calculation through signing.
+
+```go
+args := clob.MarketOrderArgsV2{
+    TokenID: tokenID, Side: clob.Buy, Amount: "100", MaxSpend: "10",
+}
+var preview clob.MarketOrderPreview
+if err := client.PreviewMarketOrder(ctx, &args, clob.FOK, &preview); err != nil {
+    return err
+}
+fmt.Println(preview.Order.Price, preview.Order.Amount, preview.EstimatedTotal)
+if !preview.CanBuildExplicit {
+    return fmt.Errorf("cannot safely represent the explicit price at this size")
+}
+var signed clob.SignedOrder
+return clob.NewOrderBuilder(client).BuildMarketOrderForToken(ctx, &preview.Order, &signed)
+```
+
+- `CanBuildExplicit` checks the amount against the explicit price protection at the current tick. It does not guarantee execution. With a tick of 0.1, a BUY of 4.58 at 0.90 gives 5.088 shares. Its effective ratio reaches 0.9001, so the explicit check fails even without a book change.
+- `Order` holds an explicit price and the executable maker amount. `MaxSpend` and `ConservativeBudget` are cleared after budgeting and `AutoPrice` is off. The builder still checks the explicit BUY ceiling and SELL floor. A small BUY that could cross the next price can fail this check. Refresh the preview if the market changes.
+- `RequestedPrice` uses the original request before rounding or budgeting, as in the official SDK depth estimator. For 5.009 USD and 10 shares at 0.50, `Order.Price` is 0.50. If the next ask is 0.60, `RequestedPrice` is 0.60. It stays empty if raw FOK depth is insufficient or only the additional levels for the original amount are invalid. Invalid levels used for the executable amount still fail the preview.
+- `MakerAmount` and `TakerAmount` are unsigned six-decimal integers. Previews and automatic builds require a positive `min_order_size` and compare it to the final BUY taker shares or SELL maker shares. Explicit-price and offline builds do not fetch book depth.
+- `EstimatedFees` and `EstimatedTotal` are populated only for BUY with `MaxSpend`. In the example they are 0.08955 and 9.99955. When `Partial` is true, the FAK estimates cover only visible liquidity. A preview cannot guarantee execution or actual spending.
 
 ### Response handling
 
-Check `err` first. `ErrOrderResultUnknown` means the placement receipt is incomplete. A malformed element leaves a gap at its zero-based response index. Only use request indices when the counts agree. On a count mismatch, results follow server order and all placements need reconciliation. Confirm the venue state before resubmitting. A valid rejection returns a receipt with `IsAccepted() == false`.
+Check `err` first. `ErrInvalidOrderDetails` means an accepted receipt has a negative amount or a blank trade ID. The affected receipt stays available in the output, including its ID, amounts and original message. Use the order ID to reconcile fills. Never resubmit solely because of this error. For a batch, inspect each returned item and all joined errors. `ErrOrderResultUnknown` means the placement receipt is incomplete. A malformed element leaves a gap at its zero-based response index. Only use request indices when the counts agree. On a count mismatch, results follow server order and all placements need reconciliation. Confirm the venue state before resubmitting. A valid rejection returns a receipt with `IsAccepted() == false`.
 
-`MakingAmount` and `TakingAmount` are `*clob.Decimal` values in the original response units. Both use [shared.Decimal](./types.md#decimal). Check for nil before reading them. The HTTP methods reject explicit null and whitespace-only amounts. An explicit empty amount string counts as present and decodes to zero. The three-key OpenAPI receipt remains valid. A zero amount alone cannot establish fill status. Decimal comparisons use `Equal` or `Cmp`. Use `WaitForOrderFillSettlement(ctx, &resp)` for fills at placement. Later fills on a resting order are outside that call. If all reported fills fail, the error wraps `ErrOrderFillsFailed`. With no trade IDs, the method returns the receipt's hashes without polling. Both paths validate each returned hash as `0x` followed by 64 hex digits.
+`MakingAmount` and `TakingAmount` are `*clob.Decimal` values in the original response units. Both use [shared.Decimal](./types.md#decimal). Check for nil before reading them. The HTTP methods reject explicit null and whitespace-only amounts. An explicit empty amount string counts as present and decodes to zero. The three-key OpenAPI receipt remains valid. A zero amount alone cannot establish fill status. Decimal comparisons use `Equal` or `Cmp`. Use `WaitForOrderFillSettlement(ctx, &resp)` for fills at placement. Later fills on a resting order are outside that call. If all reported fills fail, the error wraps `ErrOrderFillsFailed`. With no trade IDs, the method returns the receipt's hashes without polling. Both paths deduplicate hashes in first-seen order and validate each as `0x` followed by 64 hex digits. The poller recognizes `CONFIRMED` and `FAILED` with or without `TRADE_STATUS_`. Other statuses remain pending. `Trade.Status` keeps the original text.
 
-Standard `json.Marshal` preserves absent amounts, explicit zeros and adjacent fields in embedded records. When decoding stored JSON, use a fresh destination because the standard decoder keeps existing values for omitted fields. The HTTP methods decode into fresh values. `GetOrder` verifies the requested ID. Single orders and list rows require identity, market, asset, side, status, price, both sizes, outcome, order type and creation time. A matched size of zero is valid. Expiration is optional. Regular orders require the owner. Wallet orders require the signer and allow an absent owner. Regular lists accept a bare array or an array under `data` or `orders`. Wallet pages require `data` and `next_cursor`, including on empty pages.
+`TradeParams` validates nonblank identifiers, condition IDs, supplied maker addresses and nonnegative Unix timestamps. Zero timestamps are omitted unless `BeforeSet` or `AfterSet` is true. ID-only lookups remain valid. The client requires the trade identity, taker order, market, asset, both sides, outcome, owner, maker, timestamps, bucket, status, positive size and a price in (0, 1]. As in the unified SDK, `maker_orders` must be an array, possibly empty. Each maker fill needs its order, owner, maker, asset, side, outcome, positive matched amount and valid price. Validation finishes before replacing the output.
 
-With the standard Go transport, a request write followed by a connection loss before headers, or a truncated 2xx receipt, wraps both `ErrOrderResultUnknown` and the underlying transport error. Custom transports need to report `httptrace.WroteRequest` for pre-header failures. A local validation error, a pre-write dial failure or an explicit HTTP rejection does not produce that sentinel.
+`GetTradesPage` checks IDs and explicit `id`, `market` and `asset_id` filters. As in the SDK settlement helper, lookup by trade ID works without a maker parameter even though the [reference](https://docs.polymarket.com/api-reference/trade/get-trades) marks `maker_address` required. The client does not assume that the returned maker is the caller. Standard trade and open-order pages require `data`, `limit`, `count` and `next_cursor`. A bare array or a named `trades` or `orders` list is also accepted. The official trade example reports two trades with one row, so the client preserves the reported trade count. A trade count cannot be smaller than the returned list or positive on an empty page. Open-order counts must match the array length. An explicit `data: null` cannot fall back to a named list.
+
+`Trade.Price`, `Trade.Size`, `MakerOrder.Price` and `MakerOrder.MatchedAmount` are exact `clob.Decimal` values. Use `trade.Price.String()` to display them. The owner is a UUID. The maker address identifies a wallet. The primary and secondary tokens in `MarketByToken` denote outcomes such as Yes/No or Over/Under, independent of resolution.
+
+Standard `json.Marshal` preserves absent amounts, explicit zeros and adjacent fields in embedded records. When decoding stored JSON, use a fresh destination because the standard decoder keeps existing values for omitted fields. The HTTP methods decode into fresh values. `GetOrder` verifies the requested ID. Single orders and list rows require identity, market, asset, side, status, price, both sizes, outcome, order type and creation time. The HTTP order models use `Decimal` for price and both sizes. The client accepts decimal strings such as `".42"` and `"00.42"`, and numeric JSON values. The side must be BUY or SELL, price must be positive and at most 1, and matched size must be between zero and the positive original size. Regular orders require the owner UUID. Wallet rows require the signer and allow an absent owner. For both, GTC expiration can be omitted, null, empty, `"0"` or `0`. Check `Expiration.IsZero()` for no expiry. GTD requires a positive expiry. Rows must match supplied order ID, market, asset and session-key filters where applicable. Wallet pages require `data` and `next_cursor`, including on empty pages.
+
+With the standard Go transport, a request write followed by a connection loss before headers, or a truncated 2xx or 5xx receipt, wraps both `ErrOrderResultUnknown` and the underlying transport error. A truncated error response retains the HTTP status, partial body and available trace ID through `errors.As(err, &apiErr)` with `var apiErr *clob.APIError`. Custom transports need to report `httptrace.WroteRequest` for pre-header failures. A local validation error, a pre-write dial failure or an explicit HTTP rejection does not produce that sentinel.
+
+A 502 or 504 without a venue code, or a non-JSON 5xx from the gateway, also wraps `ErrOrderResultUnknown`. Inspect `*clob.APIError` for HTTP details. For an undecodable receipt use `errors.As(err, &detail)` with `var detail *clob.OrderReceiptError`. Its `OrderID` is an unverified lookup hint. The previous output may belong to an older request. Reconcile before retrying.
 
 ### Order rejection codes
 

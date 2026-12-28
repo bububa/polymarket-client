@@ -48,7 +48,7 @@ type Client struct {
 
 var errMissingResponse = errors.New("incomplete HTTP response after request write")
 
-// SubmissionError marks a lost response or unreadable 2xx receipt without
+// SubmissionError marks a lost response or unreadable 2xx/5xx receipt without
 // hiding the transport error or reclassifying local errors and HTTP rejections.
 func SubmissionError(err, unknown error) error {
 	if errors.Is(err, errMissingResponse) {
@@ -199,13 +199,26 @@ func (c *Client) DoJSONWithHeaders(ctx context.Context, method, path string, que
 	}
 	payload, err := ReadResponseBody(resp.Body, c.MaxResponseBytes)
 	if err != nil {
-		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-			return fmt.Errorf("%w: read response: %w", errMissingResponse, err)
+		readErr := fmt.Errorf("read response: %w", err)
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			readErr = fmt.Errorf("%w: %w", NewAPIError(resp, payload, requestBody), readErr)
 		}
-		return fmt.Errorf("read response: %w", err)
+		if method == http.MethodPost && (resp.StatusCode/100 == 2 || resp.StatusCode/100 == 5) {
+			return fmt.Errorf("%w: %w", errMissingResponse, readErr)
+		}
+		return readErr
 	}
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
-		return NewAPIError(resp, payload, requestBody)
+		api := NewAPIError(resp, payload, requestBody)
+		// The proxy can deliver its own error page after losing the venue's
+		// receipt. Only classify responses to the actual request, never an
+		// APIError from a signing callback that ran before submission.
+		if method == http.MethodPost && resp.StatusCode/100 == 5 && api.Code == "" {
+			if resp.StatusCode == http.StatusBadGateway || resp.StatusCode == http.StatusGatewayTimeout || !json.Valid(payload) {
+				return fmt.Errorf("%w: %w", errMissingResponse, api)
+			}
+		}
+		return api
 	}
 	if decode, ok := out.(responseDecoder); ok {
 		return decode(payload)
@@ -248,7 +261,7 @@ func ReadResponseBody(r io.Reader, maxBytes int64) ([]byte, error) {
 	}
 	data, err := io.ReadAll(io.LimitReader(r, maxBytes+1))
 	if err != nil {
-		return nil, err
+		return data, err
 	}
 	if int64(len(data)) > maxBytes {
 		return nil, fmt.Errorf("response body exceeds limit of %d bytes", maxBytes)
@@ -328,6 +341,9 @@ func NewAPIError(resp *http.Response, body, requestBody []byte) *APIError {
 		if err.Code == "" && statusCode != http.StatusBadRequest && isSnakeCaseErrorCode(err.Message) {
 			err.Code = err.Message
 		}
+	}
+	if err.TraceID == "" && resp != nil {
+		err.TraceID = strings.TrimSpace(resp.Header.Get("X-Request-ID"))
 	}
 	if err.Message == "" {
 		err.Message = strings.TrimSpace(string(body))

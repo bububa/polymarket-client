@@ -34,7 +34,7 @@ client := data.New(data.Config{Host: "https://data-api.polymarket.com"})
 | `GetPricesHistory` | `GET /v2/prices-history` | Historical price series (`bucket_seconds`, `as_of`, cursor pagination) |
 | `GetUserPnL` | `GET /v2/user-pnl` | User PnL series |
 | `GetUserStats` | `GET /v2/user-stats` | User lifetime stats (returns `data.ErrNotFound` on `data: null`) |
-| `GetUserVolume` | `GET /v2/user-volume` | User volume series |
+| `GetUserVolume` | `GET /v2/user-volume` | User volume totals |
 | `GetLeaderboard` / `GetUserLeaderboardRank` | `GET /v2/leaderboard` | Paginated leaderboard / single-user rank (`GetUserLeaderboardRank` returns `data.ErrNotFound` on `data: null`) |
 | `GetBiggestWinners` | `GET /v2/biggest-winners` | Top winning positions |
 | `GetBuilderLeaderboard` | `GET /v2/builders/leaderboard` | Builder rankings |
@@ -45,7 +45,9 @@ client := data.New(data.Config{Host: "https://data-api.polymarket.com"})
 Pass one condition per slice element, with a `0x` prefix and 62 or 64 hex digits. Split existing CSV strings before assigning them to `Conditions`. The client joins the values for transmission. Supply a 20-byte wallet address for `User` with a lowercase `0x` prefix. The hexadecimal digits may use either case. Normalize a leading `0X` before calling the client.
 
 - [User volume](https://docs.polymarket.com/api-reference/wallet/get-a-users-trading-volume) uses inclusive epoch seconds. A zero `Start` or `End` omits that bound. Negative bounds and reversed windows are rejected locally.
-- [User PnL](https://docs.polymarket.com/api-reference/wallet/get-a-users-pnl-series) accepts `max`, `all`, `1m`, `1w`, `1d`, `12h` and `6h` for `Interval`. Valid `Fidelity` values are `1d`, `18h`, `12h`, `3h` and `1h`. Leave either empty for server defaults. The HTTP API accepts `all` even though the TypeScript 0.24.0 enum omits it.
+- [User PnL](https://docs.polymarket.com/api-reference/wallet/get-a-users-pnl-series) accepts `max`, `all`, `1m`, `1w`, `1d`, `12h` and `6h` for `Interval`. Valid `Fidelity` values are `1d`, `18h`, `12h`, `3h` and `1h`. Leave either empty for server defaults. Both filters accept mixed case and are sent in lowercase without changing the caller's parameters. Whitespace is invalid. Responses must include the wallet, interval, fidelity, source fidelity and a points array. An empty array is valid. The returned grid must match explicit filters. The source fidelity can differ. Each point requires `timestamp`, `source_block`, `trade_count`, `volume`, `volume_usdc`, `realized_pnl`, `realized_market_pnl`, `realized_combo_pnl` and `realized_lp_pnl`. Missing, null and blank required numbers fail decoding. Negative realized PnL is valid. Optional metrics retain null as nil. The same checks apply to a supplied `UserStats.AllTimePnL`. The HTTP API accepts `all` even though the TypeScript 0.24.0 enum omits it.
+- Strict validation runs inside `GetUserPnL` and `GetUserStats`. Embedding `UserPnlPoint` in an application struct keeps sibling fields during JSON decoding. HTTP volume, realized PnL and `fees` accept numbers and decimal strings including `".42"`. An empty `fees` string is invalid, null stays nil and zero remains present.
+- `GetUserVolume` requires the three totals `trade_count`, `volume` and `volume_usdc`. These totals must be nonnegative even in a PnL point. Blank strings are invalid. Explicit zero is valid. Both volume and PnL queries reject missing or null data and preserve the previous output on error.
 
 | Routes | Condition handling before deduplication |
 |---|---|

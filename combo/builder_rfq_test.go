@@ -67,6 +67,7 @@ func TestBuilderRFQClientCreateSignAcceptAndStatus(t *testing.T) {
 					"leg_position_ids":` + rfqLegsJSON + `,
 					"condition_id":"` + rfqCondition + `",
 					"created_at":1760000000000,
+     "maker_address":"` + depositWallet + `","requestor_public_id":"requester",
 					"yes_position_id":"` + rfqYes + `",
 					"no_position_id":"` + rfqNo + `",
 					"direction":"BUY",
@@ -126,18 +127,34 @@ func TestBuilderRFQClientCreateSignAcceptAndStatus(t *testing.T) {
 		t.Fatalf("unexpected createResp: %+v", createResp)
 	}
 
+	if createResp.Request.RequestorPublicID != "requester" || createResp.Request.MakerAddress != depositWallet {
+		t.Fatal("missing identity fields")
+	}
 	var signedOrder SignedOrder
+	if err := client.SignTakerOrder(&createResp, &SignTakerOrderOptions{MinReceiveE6: "40000001", Now: func() time.Time { return time.Unix(1760000000, 0) }}, &signedOrder); err == nil || !strings.Contains(err.Error(), "minimum") {
+		t.Fatal(err)
+	}
 	if err := client.SignTakerOrder(&createResp, &SignTakerOrderOptions{
-		Now: func() time.Time { return time.Unix(1760000000, 0) },
+		MinReceiveE6: "40000000", Now: func() time.Time { return time.Unix(1760000000, 0) },
 	}, &signedOrder); err != nil {
 		t.Fatalf("SignTakerOrder: %v", err)
 	}
+	// A supplied clock can access the caller's response. Only sign the verified copy.
+	if err := client.SignTakerOrder(&createResp, &SignTakerOrderOptions{MinReceiveE6: "40000000", Now: func() time.Time {
+		createResp.Quote.TakerAmountE6 = "1"
+		return time.Unix(1760000000, 0)
+	}}, &signedOrder); err != nil {
+		t.Fatal(err)
+	}
+	createResp.Quote.TakerAmountE6 = "40000000"
 	if signedOrder.Side != 0 || signedOrder.MakerAmount != "10000000" || signedOrder.TakerAmount != "40000000" || signedOrder.Timestamp != "1760000000" {
 		t.Fatalf("unexpected signedOrder: %+v", signedOrder)
 	}
 
 	for _, mutate := range []func(*BuilderRFQCreateResponse){
 		func(r *BuilderRFQCreateResponse) { r.Request.RFQID = "other" },
+		func(r *BuilderRFQCreateResponse) { r.Request.MakerAddress = "" },
+		func(r *BuilderRFQCreateResponse) { r.Request.RequestorPublicID = "other" },
 		func(r *BuilderRFQCreateResponse) {
 			r.Quote.MakerAmountE6 = "50000000"
 			r.Quote.TotalRequiredE6 = "50000000"
@@ -260,11 +277,18 @@ func TestRFQEchoAndSubmissionResults(t *testing.T) {
 	req := BuilderRFQCreateRequest{Direction: DirectionBuy, LegPositionIDs: []pmtypes.String{rfqLegB, "0" + rfqLegA}, RequestedSize: RequestedSize{ValueE6: "0010"}}
 	ready := `{"rfq_id":"id","status":"AWAITING_REQUESTER_ACCEPTANCE","expires_at":1999999999999,"builder_code":"` + ZeroBytes32 + `",
         "request":{"rfq_id":"id","leg_position_ids":` + rfqLegsJSON + `,"condition_id":"` + rfqCondition + `","yes_position_id":"` + rfqYes + `","no_position_id":"` + rfqNo + `","direction":"BUY","side":"YES","requested_size":{"unit":"notional","value_e6":"10"}},
-        "quote":{"quote_id":"q","maker_amount_e6":"10","taker_amount_e6":"20","blended_price_e6":"500000","total_required_e6":"10","net_receive_e6":"5"}}`
+        "quote":{"quote_id":"q","maker_amount_e6":"10","taker_amount_e6":"20","blended_price_e6":"500000","total_required_e6":"10","net_receive_e6":"20"}}`
 	for _, body := range []string{ready, `{"rfq_id":"id","status":"EXPIRED"}`,
 		strings.Replace(ready, "AWAITING_REQUESTER_ACCEPTANCE", "FAILED", 1),
 		strings.Replace(ready, `"total_required_e6":"10"`, `"total_required_e6":"11"`, 1),
 		strings.Replace(ready, `"maker_amount_e6":"10"`, `"maker_amount_e6":"11"`, 1),
+		strings.Replace(ready, `"net_receive_e6":"20"`, `"net_receive_e6":"5"`, 1),
+		strings.Replace(ready, `"taker_amount_e6":"20"`, `"taker_amount_e6":"1"`, 1),
+		strings.Replace(ready, `"500000"`, `"850000"`, 1),
+		strings.Replace(ready, `"quote":{`, `"error":{"code":"NO_QUOTES"},"quote":{`, 1),
+		strings.Replace(ready, `"maker_amount_e6":"10"`, `"maker_amount_e6":{}`, 1),
+		`{"status":"FAILED"}`,
+		strings.Replace(ready, `"request":{`, `"request":{"maker_address":"0x2222222222222222222222222222222222222222",`, 1),
 		strings.Replace(ready, rfqLegsJSON, `["3","4"]`, 1),
 		strings.NewReplacer(rfqYes, rfqNo, rfqNo, rfqYes).Replace(ready),
 		strings.Replace(ready, rfqNo, rfqYes, 1),
@@ -286,8 +310,18 @@ func TestRFQEchoAndSubmissionResults(t *testing.T) {
 			if err != nil || out.RFQID != "id" {
 				t.Error(err, out)
 			}
-		} else if !errors.Is(err, ErrRFQResultUnknown) || out.RFQID != "old" {
-			t.Errorf("accepted mismatch %v %+v", err, out)
+		} else if body == "" || !strings.Contains(body, `"rfq_id"`) {
+			if !errors.Is(err, ErrRFQResultUnknown) || out.RFQID != "old" {
+				t.Error(err, out)
+			}
+		} else {
+			var invalid *RFQValidationError
+			if !errors.As(err, &invalid) || invalid.Field == "" || invalid.RFQID == "" || errors.Is(err, ErrRFQResultUnknown) || out.RFQID != "old" {
+				t.Errorf("expected invalid RFQ diagnostic %v %+v", err, out)
+			}
+			if strings.Contains(body, "850000") && (invalid == nil || invalid.Field != "quote.blended_price_e6" || invalid.RFQID != "id") {
+				t.Error(err)
+			}
 		}
 		if !strings.Contains(body, `"rfq_id":"id"`) || strings.Contains(body, "bogus") {
 			status := BuilderRFQStatusResponse{RFQID: "old"}
@@ -324,10 +358,46 @@ func TestQuoteBudgetAndTerminalState(t *testing.T) {
 			ConditionID: ComboConditionID("0x03" + strings.Repeat("0", 60)), YesPositionID: "42", NoPositionID: "43",
 			Direction: direction, Side: SideYes, RequestedSize: RequestedSize{Unit: unit, ValueE6: "1000000"}}
 		q := BuilderRFQQuote{QuoteID: "q", MakerAmountE6: "966191", TotalRequiredE6: "1000000", TakerAmountE6: "1932381", NetReceiveE6: "1932381", BlendedPriceE6: "500000"}
+		if direction == DirectionSell {
+			q.TakerAmountE6 = "483095"
+			q.NetReceiveE6 = "480000"
+		}
 		r := BuilderRFQCreateResponse{RFQID: "r", BuilderCode: ZeroBytes32, Request: &req, Quote: &q, Status: RFQStatusAwaitingRequesterAcceptance, ExpiresAt: 1999999999999}
 		if err := r.validateReady(); err != nil {
 			t.Fatal(err)
 		}
+		q.BlendedPriceE6 = "450000"
+		var invalid *RFQValidationError
+		if err := r.validateReady(); !errors.As(err, &invalid) || invalid.Field != "quote.blended_price_e6" || invalid.RFQID != "r" {
+			t.Fatal("inconsistent SDK example", direction, err)
+		}
+		original := q
+		q = BuilderRFQQuote{QuoteID: "q", MakerAmountE6: "1", TakerAmountE6: "1", NetReceiveE6: "1", BlendedPriceE6: "1"}
+		for _, total := range []pmtypes.String{"1", "1000000"} {
+			q.TotalRequiredE6 = total
+			if err := r.validateReady(); !errors.As(err, &invalid) || invalid.Field != "quote.blended_price_e6" {
+				t.Fatal("micro quote", direction, total, err)
+			}
+		}
+		q.BlendedPriceE6 = "1000000"
+		if err := r.validateReady(); err != nil {
+			t.Fatal("exact micro quote", err)
+		}
+		for _, test := range []struct{ collateral, shares, price pmtypes.String }{
+			{"2", "2", "500001"}, {"2", "4", "250001"}, {"10", "20", "450000"},
+		} {
+			q.MakerAmountE6, q.TakerAmountE6 = test.collateral, test.shares
+			if direction == DirectionSell {
+				q.MakerAmountE6, q.TakerAmountE6 = test.shares, test.collateral
+			}
+			q.TotalRequiredE6, q.NetReceiveE6 = q.MakerAmountE6, q.TakerAmountE6
+			q.BlendedPriceE6 = test.price
+			if err := r.validateReady(); !errors.As(err, &invalid) || invalid.Field != "quote.blended_price_e6" {
+				t.Fatal("unsafe relative error", direction, test, err)
+			}
+		}
+		q = original
+		q.BlendedPriceE6 = "500000"
 		q.TotalRequiredE6 = "966191"
 		if err := r.validateReady(); err != nil {
 			t.Fatal(err)
@@ -385,5 +455,186 @@ func TestRFQConflictAndTruncatedReceipt(t *testing.T) {
 	err = c.AcceptQuote(t.Context(), "id", &BuilderRFQAcceptRequest{QuoteID: "q", SignedOrder: SignedOrder{Signature: "sig"}}, &out)
 	if !errors.Is(err, ErrRFQResultUnknown) || !errors.Is(err, io.ErrUnexpectedEOF) || out.RFQID != "old" {
 		t.Fatal(err, out)
+	}
+}
+
+func TestRemoteBuilderSigningAndSellMinimum(t *testing.T) {
+	signer, err := clob.ParsePrivateKey("0x" + strings.Repeat("01", 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := signer.Address().Hex()
+	signedRequests := make(chan BuilderSigningRequest, 2)
+	sign := func(ctx context.Context, req *BuilderSigningRequest, headers *BuilderSigningHeaders) error {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		signedRequests <- *req
+		*headers = BuilderSigningHeaders{APIKey: "builder", Signature: "sig", Passphrase: "pass", Timestamp: "123"}
+		return nil
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("POLY_API_KEY") != "key" || r.Header.Get("POLY_SIGNATURE") == "" {
+			t.Error("missing L2")
+		}
+		if r.Method == http.MethodGet {
+			if r.Header.Get("POLY_BUILDER_API_KEY") != "" {
+				t.Error("unexpected builder header")
+			}
+		} else {
+			payload, _ := io.ReadAll(r.Body)
+			select {
+			case req := <-signedRequests:
+				if req.Body != string(payload) || req.Path != r.URL.EscapedPath() || req.Method != r.Method {
+					t.Errorf("signing inputs differ: %+v", req)
+				}
+			default:
+				t.Error("missing remote signature")
+			}
+			if r.Header.Get("POLY_BUILDER_SIGNATURE") != "sig" || r.Header.Get("POLY_BUILDER_TIMESTAMP") != "123" ||
+				r.Header.Get("POLY_BUILDER_API_KEY") != "builder" || r.Header.Get("POLY_BUILDER_PASSPHRASE") != "pass" {
+				t.Error("incomplete builder headers")
+			}
+		}
+		if r.URL.Path != "/v1/builder/rfq/requests" {
+			io.WriteString(w, `{"rfq_id":"sell","status":"EXECUTING"}`)
+			return
+		}
+		io.WriteString(w, `{"rfq_id":"sell","status":"AWAITING_REQUESTER_ACCEPTANCE","expires_at":1999999999999,"builder_code":"`+ZeroBytes32+`",
+    "request":{"rfq_id":"sell","leg_position_ids":`+rfqLegsJSON+`,"condition_id":"`+rfqCondition+`","yes_position_id":"`+rfqYes+`","no_position_id":"`+rfqNo+`","direction":"SELL","side":"YES","requested_size":{"unit":"shares","value_e6":"2000000"}},
+    "quote":{"quote_id":"q","maker_amount_e6":"2000000","taker_amount_e6":"1000000","blended_price_e6":"500000","total_required_e6":"2000000","net_receive_e6":"950000"}}`)
+	}))
+	defer srv.Close()
+	cfg := BuilderRFQConfig{Host: srv.URL, Signer: signer, Identity: Identity{SignerAddress: addr, MakerAddress: addr}, Credentials: &clob.Credentials{Key: "key", Secret: "c2VjcmV0", Passphrase: "p"}, RemoteBuilderSigner: sign}
+	c := NewBuilderRFQClient(cfg)
+	req := BuilderRFQCreateRequest{Direction: DirectionSell, RequestedSize: RequestedSize{ValueE6: "2000000"}, LegPositionIDs: []pmtypes.String{rfqLegA, rfqLegB}}
+	var resp BuilderRFQCreateResponse
+	if err := c.CreateRequest(t.Context(), &req, &resp); err != nil {
+		t.Fatal(err)
+	}
+	var order SignedOrder
+	options := SignTakerOrderOptions{Now: func() time.Time { return time.Unix(1760000000, 0) }}
+	for _, minimum := range []pmtypes.String{"950001", "-1", "invalid"} {
+		options.MinReceiveE6 = minimum
+		if err := c.SignTakerOrder(&resp, &options, &order); err == nil || order.Signature != "" {
+			t.Fatal(minimum, err)
+		}
+	}
+	options.MinReceiveE6 = "950000"
+	if err := c.SignTakerOrder(&resp, &options, &order); err != nil || order.Side != 1 || order.TakerAmount != "1000000" {
+		t.Fatal(err, order)
+	}
+	var status BuilderRFQStatusResponse
+	if err := c.AcceptQuote(t.Context(), resp.RFQID, &BuilderRFQAcceptRequest{QuoteID: resp.Quote.QuoteID, SignedOrder: order}, &status); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.GetStatus(t.Context(), resp.RFQID, &status); err != nil || len(signedRequests) != 0 {
+		t.Fatal(err)
+	}
+	for _, net := range []pmtypes.String{"1000001", "0", ""} {
+		resp.Quote.NetReceiveE6 = net
+		if err := resp.validateReady(); err == nil {
+			t.Fatal("invalid net", net)
+		}
+	}
+	cfg.BuilderCredentials = &relayer.BuilderCredentials{}
+	if err := NewBuilderRFQClient(cfg).CreateRequest(t.Context(), &req, &resp); err == nil {
+		t.Fatal("ambiguous credentials")
+	}
+	cfg.BuilderCredentials = nil
+	cfg.RemoteBuilderSigner = func(context.Context, *BuilderSigningRequest, *BuilderSigningHeaders) error { return nil }
+	if err := NewBuilderRFQClient(cfg).CreateRequest(t.Context(), &req, &resp); !errors.Is(err, ErrRemoteBuilderSigning) || errors.Is(err, ErrRFQResultUnknown) {
+		t.Fatal("missing headers", err)
+	}
+	cfg.RemoteBuilderSigner = func(context.Context, *BuilderSigningRequest, *BuilderSigningHeaders) error { return context.Canceled }
+	if err := NewBuilderRFQClient(cfg).CreateRequest(t.Context(), &req, &resp); !errors.Is(err, context.Canceled) || !errors.Is(err, ErrRemoteBuilderSigning) || errors.Is(err, ErrRFQResultUnknown) {
+		t.Fatal(err)
+	}
+}
+
+func TestRFQFailureReasons(t *testing.T) {
+	for _, tc := range []struct {
+		status, code string
+		want         RFQFailureReason
+	}{
+		{"FAILED", "NO_QUOTES", RFQNoQuotes}, {"CANCELED", "SIZE_TOO_LARGE", RFQSizeTooLarge},
+		{"REJECTED", "MAKER_DECLINED", RFQMakerDeclined}, {"EXPIRED", "", RFQAcceptanceWindowExpired},
+		{"FAILED", "EXPIRED_RFQ", RFQAcceptanceWindowExpired}, {"FAILED", "OTHER", RFQExecutionFailed},
+		{"AWAITING_MAKER_CONFIRMATION", "MAKER_DECLINED", ""}, {"CONFIRMED", "", ""},
+	} {
+		detail := BuilderRFQError{Code: tc.code, Message: "raw"}
+		status := BuilderRFQStatusResponse{Status: tc.status, Error: &detail}
+		if status.FailureReason() != tc.want || status.Status != tc.status || detail.Code != tc.code || detail.Message != "raw" {
+			t.Fatal(tc, status)
+		}
+		if tc.want == RFQNoQuotes || tc.want == RFQSizeTooLarge {
+			create := BuilderRFQCreateResponse{Status: RFQStatus(tc.status), Error: &detail}
+			if create.FailureReason() != tc.want {
+				t.Fatal(tc, create)
+			}
+		}
+	}
+	for _, body := range []string{`{"code":"EXPIRED_RFQ","message":"expired"}`, `{"error":{"code":"EXPIRED_RFQ","message":"expired"}}`} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusBadRequest)
+			w.Write([]byte(body))
+		}))
+		c := NewBuilderRFQClient(BuilderRFQConfig{Host: srv.URL, AuthAddress: "0x" + strings.Repeat("1", 40), Credentials: &clob.Credentials{Key: "k", Secret: "c2VjcmV0", Passphrase: "p"}, BuilderCredentials: &relayer.BuilderCredentials{APIKey: "b", Secret: "c2VjcmV0", Passphrase: "p"}})
+		err := c.AcceptQuote(t.Context(), "id", &BuilderRFQAcceptRequest{QuoteID: "q", SignedOrder: SignedOrder{Signature: "s"}}, &BuilderRFQStatusResponse{})
+		srv.Close()
+		var api *clob.APIError
+		if RFQFailureReasonFromError(err) != RFQAcceptanceWindowExpired || !errors.As(err, &api) || string(api.Body) != body {
+			t.Fatal(err)
+		}
+		if RFQFailureReasonFromError(errors.Join(err, ErrRFQResultUnknown)) != "" || RFQFailureReasonFromError(errors.Join(err, ErrRemoteBuilderSigning)) != "" {
+			t.Fatal("ambiguous error classified as rejection")
+		}
+	}
+}
+
+func TestRFQRejectionCodes(t *testing.T) {
+	for _, code := range []RFQRejectionCode{
+		RFQRejectionInvalidJSON,
+		RFQRejectionInvalidMessage,
+		RFQRejectionInvalidRole,
+		RFQRejectionUnauthorizedRole,
+		RFQRejectionUnauthenticated,
+		RFQRejectionAddressMismatch,
+		RFQRejectionInvalidRFQ,
+		RFQRejectionContradictoryLegs,
+		RFQRejectionLegMetadataUnavailable,
+		RFQRejectionInvalidAcceptance,
+		RFQRejectionInvalidQuote,
+		RFQRejectionInvalidSignature,
+		RFQRejectionInvalidIdentity,
+		RFQRejectionUnknownRFQ,
+		RFQRejectionExpiredRFQ,
+		RFQRejectionInvalidRFQState,
+		RFQRejectionQuoteMismatch,
+		RFQRejectionSubmissionWindowClosed,
+		RFQRejectionServiceUnavailable,
+		RFQRejectionPreExecutionBalanceReservationFailed,
+		RFQRejectionBalanceValidationFailed,
+		RFQRejectionAllowanceValidationFailed,
+		RFQRejectionTradeSubmissionFailed,
+		RFQRejectionRequestFailed,
+	} {
+		api := &clob.APIError{StatusCode: 400, Code: string(code)}
+		if got := RFQRejectionCodeFromError(api); got != code {
+			t.Errorf("%s classified as %s", code, got)
+		}
+	}
+	nested := &clob.APIError{StatusCode: 400, Body: []byte(`{"error":{"code":"QUOTE_MISMATCH"}}`)}
+	if RFQRejectionCodeFromError(nested) != RFQRejectionQuoteMismatch || RFQFailureReasonFromError(nested) != "" {
+		t.Fatal("rejection mixed with execution outcome")
+	}
+	unknown := &clob.APIError{StatusCode: 400, Code: "FUTURE_CODE"}
+	if RFQRejectionCodeFromError(unknown) != RFQRejectionRequestFailed || unknown.Code != "FUTURE_CODE" {
+		t.Fatal("lost original code")
+	}
+	for _, err := range []error{nil, errors.New("local"), errors.Join(nested, ErrRemoteBuilderSigning), errors.Join(nested, ErrRFQResultUnknown)} {
+		if RFQRejectionCodeFromError(err) != "" {
+			t.Fatal("inferred rejection", err)
+		}
 	}
 }

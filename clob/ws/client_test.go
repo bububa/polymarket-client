@@ -1608,9 +1608,9 @@ func TestDecodeOrderPreservesDocumentedUserFields(t *testing.T) {
 		"asset_id": "asset-1",
 		"side": "SELL",
 		"order_owner": "owner-2",
-		"original_size": "10",
-		"size_matched": "2.5",
-		"price": "0.57",
+		"original_size": "10000000000.000002",
+		"size_matched": "10000000000.000001",
+		"price": "0.570000000000000001",
 		"associate_trades": ["trade-1"],
 		"outcome": "YES",
 		"type": "PLACEMENT",
@@ -1628,8 +1628,8 @@ func TestDecodeOrderPreservesDocumentedUserFields(t *testing.T) {
 	if got.OrderID != "order-1" || got.Owner != "owner-1" || got.OrderOwner != "owner-2" {
 		t.Fatalf("unexpected ownership fields: %#v", got)
 	}
-	if got.OriginalSize != clob.Float64(10) || got.SizeMatched != clob.Float64(2.5) {
-		t.Fatalf("sizes = %v/%v, want 10/2.5", got.OriginalSize, got.SizeMatched)
+	if got.OriginalSize.String() != "10000000000.000002" || got.SizeMatched.String() != "10000000000.000001" || got.Price.String() != "0.570000000000000001" {
+		t.Fatalf("inexact order event: %+v", got)
 	}
 	if got.Outcome != "YES" || got.Type != "PLACEMENT" || got.OrderType != clob.GTD || got.MakerAddress != "0x1234" {
 		t.Fatalf("documented fields not preserved: %#v", got)
@@ -1789,8 +1789,8 @@ func TestDecodeTradePreservesDocumentedUserFields(t *testing.T) {
 		"market": "0xmarket",
 		"asset_id": "asset-1",
 		"side": "BUY",
-		"size": "10",
-		"price": "0.57",
+		"size": "10.000000000000000001",
+		"price": "0.570000000000000001",
 		"status": "MATCHED",
 		"matchtime": "1672290701",
 		"last_update": "1672290702",
@@ -1805,8 +1805,8 @@ func TestDecodeTradePreservesDocumentedUserFields(t *testing.T) {
 				"order_id": "maker-order-1",
 				"owner": "maker-owner",
 				"maker_address": "0x5678",
-				"matched_amount": "10",
-				"price": "0.57",
+				"matched_amount": "10.000000000000000001",
+				"price": "0.570000000000000001",
 				"asset_id": "asset-1",
 				"outcome": "YES",
 				"side": "SELL"
@@ -1822,7 +1822,7 @@ func TestDecodeTradePreservesDocumentedUserFields(t *testing.T) {
 	if got.TradeID != "trade-1" || got.TakerOrderID != "taker-order-1" || got.Type != "TRADE" {
 		t.Fatalf("unexpected identifiers: %#v", got)
 	}
-	if got.Size != clob.Float64(10) || got.Price != clob.Float64(0.57) {
+	if got.Size.String() != "10.000000000000000001" || got.Price.String() != "0.570000000000000001" {
 		t.Fatalf("unexpected price/size fields: %#v", got)
 	}
 	if got.Status != TradeStatusMatched || got.Owner != "owner-1" || got.TradeOwner != "owner-2" {
@@ -1831,7 +1831,7 @@ func TestDecodeTradePreservesDocumentedUserFields(t *testing.T) {
 	if got.TransactionHash != "0xhash" || got.BucketIndex != clob.Int(3) || got.TraderSide != "TAKER" {
 		t.Fatalf("unexpected settlement fields: %#v", got)
 	}
-	if len(got.MakerOrders) != 1 || got.MakerOrders[0].OrderID != "maker-order-1" || got.MakerOrders[0].MatchedAmount != clob.Float64(10) {
+	if len(got.MakerOrders) != 1 || got.MakerOrders[0].OrderID != "maker-order-1" || got.MakerOrders[0].MatchedAmount.String() != "10.000000000000000001" {
 		t.Fatalf("MakerOrders = %#v", got.MakerOrders)
 	}
 }

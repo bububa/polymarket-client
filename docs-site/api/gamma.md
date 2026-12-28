@@ -7,6 +7,8 @@ Go client for the Polymarket Gamma market-data API.
 
 The market list and keyset filters no longer expose `MarketMakerAddress`. The [official SDK](https://docs.polymarket.com/changelog/sdks) removed this legacy AMM filter. The HTTP service may still accept it.
 
+`Market.FeeType` is a `*string`. A missing or null fee type yields nil. An explicit empty string has a non-nil pointer.
+
 ## Creating a Client
 
 ```go

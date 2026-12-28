@@ -20,12 +20,16 @@ func (c *Client) WaitForOrderFillSettlement(ctx context.Context, order *PostOrde
 		return nil, errors.New("polymarket: an accepted order is required")
 	}
 	if len(order.TradeIDs) == 0 {
+		var hashes []string
 		for _, hash := range order.TransactionHashes {
 			if err := validateSettlementHash(hash); err != nil {
 				return nil, err
 			}
+			if !slices.Contains(hashes, hash) {
+				hashes = append(hashes, hash)
+			}
 		}
-		return slices.Clone(order.TransactionHashes), nil
+		return hashes, nil
 	}
 	if _, ok := ctx.Deadline(); !ok {
 		var cancel context.CancelFunc
@@ -59,7 +63,7 @@ func (c *Client) WaitForOrderFillSettlement(ctx context.Context, order *PostOrde
 				if !pending[trade.ID] {
 					continue
 				}
-				switch trade.Status {
+				switch strings.TrimPrefix(trade.Status, "TRADE_STATUS_") {
 				case "CONFIRMED":
 					if err := validateSettlementHash(trade.TransactionHash); err != nil {
 						return nil, fmt.Errorf("confirmed trade %s: %w", trade.ID, err)
