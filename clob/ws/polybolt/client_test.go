@@ -314,6 +314,7 @@ func TestCloseCode4003ReconnectsAndReplaysWhile4008Stops(t *testing.T) {
 
 	t.Run("4008 policy violation does not reconnect", func(t *testing.T) {
 		var conns atomic.Int32
+		closePolicy := make(chan struct{})
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			conns.Add(1)
 			conn, err := websocket.Accept(w, r, nil)
@@ -326,7 +327,16 @@ func TestCloseCode4003ReconnectsAndReplaysWhile4008Stops(t *testing.T) {
 				return
 			}
 			if frame["op"] == "auth" {
-				_ = wsjson.Write(r.Context(), conn, map[string]any{"op": "authed", "rid": frame["rid"]})
+				if err := wsjson.Write(r.Context(), conn, map[string]any{"op": "authed", "rid": frame["rid"]}); err != nil {
+					return
+				}
+			}
+			// Wait until Connect finishes authentication and marks the socket ready.
+			// This test exercises a policy close of an established connection.
+			select {
+			case <-closePolicy:
+			case <-t.Context().Done():
+				return
 			}
 			_ = conn.Close(ClosePolicyViolation, "sub_limit")
 		}))
@@ -349,6 +359,7 @@ func TestCloseCode4003ReconnectsAndReplaysWhile4008Stops(t *testing.T) {
 		if err := client.Connect(context.Background()); err != nil {
 			t.Fatal(err)
 		}
+		close(closePolicy)
 		select {
 		case err := <-client.Errors():
 			var closeErr *CloseError
