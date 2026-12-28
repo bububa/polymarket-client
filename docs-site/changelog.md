@@ -4,6 +4,16 @@ outline: deep
 
 # Changelog
 
+## v1.5.1 (2026-12-28)
+
+### Fixed
+
+- Synchronize the PolyBolt 4008 policy-close test with successful connection establishment to prevent intermittent CI failures. The test continues to verify that a policy violation does not trigger reconnection.
+
+### Dependencies
+
+- Update `github.com/gorilla/websocket` to v1.5.3 and OpenTelemetry to v1.47.0, with the associated dependency updates including `github.com/stretchr/testify` v1.12.1.
+
 ## v1.5.0 (2026-12-28)
 
 ### Breaking changes
