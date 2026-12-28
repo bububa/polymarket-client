@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v1.5.0] - 2026-12-28
+
 ### Breaking changes
 
 - Batch market-data `ByQuery` helpers send POST arrays. Price queries require explicit sides. Order books must match the requested asset. Depth pricing requires a positive minimum order size.

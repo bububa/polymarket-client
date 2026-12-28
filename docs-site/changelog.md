@@ -4,6 +4,70 @@ outline: deep
 
 # Changelog
 
+## v1.5.0 (2026-12-28)
+
+### Breaking changes
+
+- Batch market-data `ByQuery` helpers send POST arrays. Price queries require explicit sides. Order books must match the requested asset. Depth pricing requires a positive minimum order size.
+- Validate trade filters, complete trades, maker fills and empty page counts. Set `BeforeSet` or `AfterSet` to send Unix zero. Use `Decimal` for user `OrderEvent` prices and sizes.
+- Keep strict PnL decoding inside the HTTP client to preserve fields beside embedded `UserPnlPoint`. Reject blank HTTP `fees`.
+- Check `MarketOrderPreview.CanBuildExplicit` before rebuilding a preview. Round estimated platform fees to five places. BUY supports optional `ConservativeBudget` with `MaxSpend`.
+- Preserve diagnostic IDs in `OrderReceiptError` and flag ambiguous gateway responses for reconciliation. RFQ signing also checks relative price error. `RFQRejectionCodeFromError` classifies gateway rejections separately from terminal outcomes.
+
+- CLOB `Trade` and user `TradeEvent` now expose `Price` and `Size` as `Decimal`. `MakerOrder` uses `Decimal` for `Price` and `MatchedAmount`.
+- Require pagination metadata on standard order and trade pages, verify trade filters and reject incomplete PnL points and invalid volume totals. GTD requires a positive expiry. GTC accepts missing, null, empty and zero expiry.
+- Reject inconsistent micro-quotes. A received invalid create response with an RFQ ID now returns `*combo.RFQValidationError`. Unknown submissions still wrap `ErrRFQResultUnknown`.
+- Use exact `Decimal` for `Price`, `OriginalSize` and `SizeMatched` on CLOB HTTP order reads. The three market timestamps `GameStartTime`, `EndDateISO`, `AcceptingOrderTimestamp` and Gamma `Market.FeeType` now use pointers.
+- Validate RFQ amounts and maker echoes, order filters, GTD expiration, page counts, and user PnL and volume responses. Preserve accepted receipts with `ErrInvalidOrderDetails` for negative amounts or empty trade IDs.
+
+- Builder RFQ quotes must match the condition and both outcome IDs derived from the requested legs. Automatic market pricing uses executable size and the fee-adjusted BUY budget at each ask.
+- Require complete order query results and valid settlement hashes. Match placement statuses exactly, preserve empty `errorMsg` on export and reject whitespace-only placement amounts. A lost response after writing a submission now signals an unknown result.
+- Reject negative or reversed user-volume windows and unsupported user PnL intervals or fidelities before network I/O.
+
+- Gamma `Market.OutcomePrices` and `RelatedMarket.OutcomePrices` now use `shared.MarketPrices` with nullable elements. Check each price for `nil` before dereferencing.
+- Session wallets bind order signing, placement and WALLET batches. `GetSessionSigners` requires an owner and verifies the response wallet. Unsupported nonempty ticks and incomplete automatic market settings now return errors.
+
+- Market orders require a price by default. Set `MarketOrderArgsV2.AutoPrice` to enable order-book pricing for token helpers. Explicit BUY caps and SELL floors take precedence.
+- `PostOrderResponse.MakingAmount` and `TakingAmount` now use `*clob.Decimal`, an alias of `*shared.Decimal` embedding `decimal.Decimal` in wire units. Check for nil before reading amounts. `ErrorMsg` is a plain string. Missing, null and empty messages all read as `""`.
+- Builder RFQ signing requires the original verified response from `CreateRequest` for the configured wallet and chain. Both the maker amount and the total required balance must fit the requested budget.
+- Removed Gamma `MarketMakerAddress` from both market filters. Data queries validate wallet addresses and normalize protocol IDs by endpoint. Split CSV input into one ID per slice element.
+- Removed `gamma.Market.SecondsDelay`. Use `TakerDelayMs` when present. Gamma event and series relations and tag templates now use typed slices. `EventMetadata` is a map of raw JSON values.
+- Structured V2 IDs select ExchangeV3 automatically. Session-key approval checks require `WithSessionWallet`. Tick-aware market BUY orders with explicit prices round shares down and reject amounts that can cross the next executable price.
+
+- Removed the 14 legacy market and trade fee fields. Read `ClobMarketInfo.FeeDetails` or `gamma.Market.FeeSchedule`. Builder rates remain separate.
+- Removed `ws.BookEvent.Hash` and `ws.PriceChangeEvent.Hash`. Use `Sequence()` per asset. Removed `relayer.SubmitTransactionResponse.TransactionHash`. Call `WaitTransaction` with `TransactionID` for the broadcast hash.
+- Reward `Sponsored` fields now take `*bool`. The six multi-market min/max price, spread and volume fields take `*clob.Float64`. Use `new(false)` and `new(clob.Float64(0))` for explicit filters.
+- PolyBolt `EsportsSeriesDoc.Games` and `RecentPlays` now contain `[]EsportsGame` and `[]EsportsPlay`.
+- Invalid orders, empty cancellation and notification selectors, invalid wallet hashes, session keys, dates and unsupported Gamma/Data filters fail before transport. Nil outputs return `ErrNilOutput` on the corrected endpoints.
+
+### Deprecated
+
+- Gamma `GetMarkets` and `GetEvents` are scheduled for retirement. Use `ListMarketsKeyset` and `ListEventsKeyset`.
+
+### Added and fixed
+
+- Handle prefixed settlement statuses, retain raw REST trade status and deduplicate placement hashes.
+- Add `PreviewMarketOrder` with requested depth price, executable order, unsigned amounts and budget estimates. Automatic pricing and previews check the book minimum against rounded shares.
+- Add RFQ `FailureReason` methods, `RFQFailureReasonFromError` and `ErrRemoteBuilderSigning`. Preserve gateway details and distinguish local signing failures from ambiguous writes.
+- Add read-only `EstimateMarketPrice`, aggregate BUY fees across order book levels and preserve output on signing errors.
+- Add RFQ `MinReceiveE6`, requester identity fields and remote Builder signing. Preserve HTTP error details for truncated receipts and mark truncated 5xx submissions as uncertain.
+- Normalize mixed-case PnL filters and restore support for quoted decimal formats in order reads.
+
+- `clob.PostOrderResponse.ErrorCode()` classifies eleven placement rejection reasons for individual and batch orders. It preserves venue text and keeps HTTP errors separate. Accepted receipts return `clob.OrderErrorNone`.
+
+- `SignDepositWalletOrder` shares protocol detection, domain recording and client session signing with `SignOrder`. Market SELL orders use the tick's amount precision and round proceeds up when needed to preserve the minimum price.
+- Order receipts preserve missing and zero values through JSON encoding, including embedded receipts and slices. Order reads reject mismatched IDs and missing lists. CLOB, RFQ and relayer submissions report missing 2xx receipts as unknown outcomes.
+- Order books expose `Version`. RFQ creation decodes `request.created_at` and `RFQConflict` exposes contradictory legs. Confirmed account and RFQ results require valid transaction hashes.
+- Decode Gamma time offsets with seconds, sports line metadata, resolved team colors, event US IDs and market counts. Simplified CLOB markets expose `Version`.
+
+- Added `WaitForOrderFillSettlement` and `Market.OutcomeAssets`. Added sampling market protocol versions, Gamma primary tag IDs, trading eligibility, resolution metadata and augmented NegRisk flags.
+- Reject missing heartbeat acknowledgments, incomplete order and relayer receipts, and cyclic trade cursors. Validate all four automatic order helper outputs before fetching market data. Recheck session deadlines after nonce lookup.
+- Decode English calendar dates on historical Gamma markets without changing other time fields.
+
+- Added public Gamma `ListMarketNotifications`, typed Gamma metadata, `CheckOrderApproval`, `WithSessionSigner`, `RefreshOrderBook`, `WaitForComboFill` and `ExecutePlan`.
+- Reused HTTP outputs no longer retain stale fields across successful calls. Read `ErrorAck.Message` for PolyBolt subscription errors, including per-feed `4012` denials.
+- Normalized token lookups, scoped reward filters by endpoint, added Builder trade asset aliases and checked Protocol V2 signatures against the official unified Python SDK 0.24.0.
+
 ## v1.4.0 (2026-12-27)
 
 ### Breaking Changes
