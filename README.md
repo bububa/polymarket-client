@@ -2,7 +2,7 @@
 
 [![Go Reference](https://pkg.go.dev/badge/github.com/bububa/polymarket-client.svg)](https://pkg.go.dev/github.com/bububa/polymarket-client)
 [![GitHub Release](https://img.shields.io/github/v/release/bububa/polymarket-client)](https://github.com/bububa/polymarket-client/releases/latest)
-[![CI](https://github.com/bububa/polymarket-client/actions/workflows/golangci-lint.yml/badge.svg)](https://github.com/bububa/polymarket-client/actions/workflows/golangci-lint.yml)
+[![CI](https://github.com/bububa/polymarket-client/actions/workflows/go.yml/badge.svg)](https://github.com/bububa/polymarket-client/actions/workflows/go.yml)
 
 > Go SDK for [Polymarket](https://polymarket.com) — the decentralized prediction market platform on Polygon.
 
