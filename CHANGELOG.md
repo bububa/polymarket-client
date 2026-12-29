@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v1.6.0] - 2026-12-29
+
 ### Added
 
 - Add `perps` and `perps/ws` for perpetual futures market data, account queries, proxy management, signed trading, Polygon pUSD funding, Builder fees, and account programs.
