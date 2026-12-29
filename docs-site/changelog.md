@@ -4,7 +4,7 @@ outline: deep
 
 # Changelog
 
-## Unreleased
+## v1.6.0 (2026-12-29)
 
 - Add [Perps REST and WebSocket clients](/api/perps) for perpetual futures, including market data, account queries, proxy management, trading, pUSD funding, and Builder fees.
 - Support concurrent WebSocket orders, cancel-on-disconnect, subscription recovery, and bounded retries for identified `order_in_flight` cancellations.
