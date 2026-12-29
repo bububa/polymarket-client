@@ -148,6 +148,7 @@ func TestClientConnectionFailureHasSingleOwner(t *testing.T) {
 
 func TestClientReconnectsAfterPeerClose(t *testing.T) {
 	var attempts atomic.Int32
+	acceptedReconnect := make(chan struct{}, 1)
 	releaseServer := make(chan struct{})
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{})
@@ -158,6 +159,10 @@ func TestClientReconnectsAfterPeerClose(t *testing.T) {
 		if attempts.Add(1) == 1 {
 			_ = conn.Close(websocket.StatusNormalClosure, "rotate connection")
 			return
+		}
+		select {
+		case acceptedReconnect <- struct{}{}:
+		default:
 		}
 		<-releaseServer
 		_ = conn.Close(websocket.StatusNormalClosure, "")
@@ -190,6 +195,12 @@ func TestClientReconnectsAfterPeerClose(t *testing.T) {
 	case <-reconnected:
 	case <-time.After(3 * time.Second):
 		t.Fatal("timed out waiting for reconnect")
+	}
+	// The client may finish the handshake before Accept returns on the server.
+	select {
+	case <-acceptedReconnect:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for the server to accept the reconnect")
 	}
 	if attempts.Load() < 2 {
 		t.Fatalf("connection attempts = %d, want at least 2", attempts.Load())
