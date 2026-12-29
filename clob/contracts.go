@@ -80,6 +80,9 @@ const (
 	// checks and deposit-wallet approvals.
 	ContractAddressPUSD = "0xC011a7E12a19f7B1f670d46F03B03f3342E82DFB"
 
+	// ContractAddressPerpsDeposit is the Polygon pUSD deposit contract for Perps.
+	ContractAddressPerpsDeposit = "0xDCa4af75705dbB50f62437045afF9921947917d2"
+
 	// ContractAddressPUSDImplementation is the pUSD implementation contract.
 	//
 	// This is mostly useful for audits, debugging, and contract verification. SDK

@@ -1,0 +1,143 @@
+package perps
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/url"
+	"slices"
+	"strconv"
+	"strings"
+)
+
+// InstrumentParams filters the instrument list. A nil InstrumentID lists all
+// instruments that match the other filters.
+type InstrumentParams struct {
+	InstrumentID   *InstrumentID
+	InstrumentType InstrumentType
+	Category       Category
+}
+
+// InstrumentFilter selects an instrument for endpoints that also support
+// listing all instruments. A nil InstrumentID omits the filter.
+type InstrumentFilter struct {
+	InstrumentID *InstrumentID
+}
+
+// BookParams selects an instrument and the number of levels per side.
+// Depth 0 uses the server default.
+type BookParams struct {
+	InstrumentID InstrumentID
+	Depth        int
+}
+
+// GetExchange returns exchange metadata.
+func (c *Client) GetExchange(ctx context.Context, out *Exchange) error {
+	return getInto(ctx, c, "exchange", nil, out)
+}
+
+// GetAssets lists supported collateral assets.
+func (c *Client) GetAssets(ctx context.Context) ([]Asset, error) {
+	return getList[Asset](ctx, c, "assets", nil)
+}
+
+// GetInstruments lists instruments. An explicit ID can also find a permanently
+// settled instrument and its final settlement.
+func (c *Client) GetInstruments(ctx context.Context, params *InstrumentParams) ([]Instrument, error) {
+	query := make(url.Values)
+	if params != nil {
+		if params.InstrumentID != nil {
+			setInstrumentID(query, *params.InstrumentID)
+		}
+		if params.InstrumentType != "" {
+			query.Set("instrument_type", string(params.InstrumentType))
+		}
+		if params.Category != "" {
+			query.Set("category", string(params.Category))
+		}
+	}
+	return getList[Instrument](ctx, c, "instruments", query)
+}
+
+// GetTickers lists live ticker snapshots without fetching 24-hour statistics.
+func (c *Client) GetTickers(ctx context.Context, filter *InstrumentFilter) ([]Ticker, error) {
+	return getList[Ticker](ctx, c, "tickers", filter.query())
+}
+
+// GetStatistics lists rolling 24-hour statistics for the selected instruments.
+func (c *Client) GetStatistics(ctx context.Context, filter *InstrumentFilter) ([]Statistic, error) {
+	rows, err := getList[Statistic](ctx, c, "statistics", filter.query())
+	if err != nil || filter == nil || filter.InstrumentID == nil {
+		return rows, err
+	}
+	id := *filter.InstrumentID
+	// Some gateways return the unfiltered statistics list even with instrument_id.
+	return slices.DeleteFunc(rows, func(row Statistic) bool { return row.InstrumentID != id }), nil
+}
+
+// GetBBO lists best bids and offers for the selected instruments.
+func (c *Client) GetBBO(ctx context.Context, filter *InstrumentFilter) ([]BBO, error) {
+	return getList[BBO](ctx, c, "bbo", filter.query())
+}
+
+// GetBook retrieves an instrument's aggregated order book.
+func (c *Client) GetBook(ctx context.Context, params *BookParams, out *Book) error {
+	if out == nil {
+		return ErrNilOutput
+	}
+	if params == nil {
+		return errors.New("perps: book params are required")
+	}
+	query := make(url.Values)
+	setInstrumentID(query, params.InstrumentID)
+	switch params.Depth {
+	case 0:
+	case 10, 100, 500, 1000:
+		query.Set("depth", strconv.Itoa(params.Depth))
+	default:
+		return fmt.Errorf("perps: invalid book depth %d", params.Depth)
+	}
+	return getInto(ctx, c, "book", query, out)
+}
+
+// GetIndex retrieves the reference index for a named asset.
+func (c *Client) GetIndex(ctx context.Context, asset string, out *Index) error {
+	if out == nil {
+		return ErrNilOutput
+	}
+	if strings.TrimSpace(asset) == "" {
+		return errors.New("perps: index asset is required")
+	}
+	return getInto(ctx, c, "index", url.Values{"asset": {asset}}, out)
+}
+
+// GetFees returns the fee schedules, including every published tier.
+func (c *Client) GetFees(ctx context.Context, out *Fees) error {
+	return getInto(ctx, c, "fees", nil, out)
+}
+
+// GetInstrumentFees returns the effective fee schedule and any override for
+// the requested instrument.
+func (c *Client) GetInstrumentFees(ctx context.Context, id InstrumentID, out *Fees) error {
+	query := make(url.Values)
+	setInstrumentID(query, id)
+	return getInto(ctx, c, "fees", query, out)
+}
+
+// GetLimitTiers lists account trading limits by volume tier.
+func (c *Client) GetLimitTiers(ctx context.Context) ([]LimitTier, error) {
+	return getList[LimitTier](ctx, c, "limit-tiers", nil)
+}
+
+func (f *InstrumentFilter) query() url.Values {
+	if f == nil || f.InstrumentID == nil {
+		return nil
+	}
+	query := make(url.Values)
+	setInstrumentID(query, *f.InstrumentID)
+	return query
+}
+
+func setInstrumentID(query url.Values, id InstrumentID) {
+	query.Set("instrument_id", strconv.FormatUint(uint64(id), 10))
+}

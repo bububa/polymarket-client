@@ -37,11 +37,13 @@ type HeaderFunc func(ctx context.Context, method, path string, body []byte, leve
 type HeaderWriterFunc func(ctx context.Context, dst http.Header, method, path string, body []byte, level AuthLevel, nonce *int64) error
 
 type Client struct {
-	BaseURL          string
-	HTTPClient       *http.Client
-	UserAgent        string
-	Headers          HeaderFunc
-	WriteHeaders     HeaderWriterFunc
+	BaseURL      string
+	HTTPClient   *http.Client
+	UserAgent    string
+	Headers      HeaderFunc
+	WriteHeaders HeaderWriterFunc
+	// BeforeSend runs after request preparation, immediately before http.Client.Do.
+	BeforeSend       func()
 	OnResponse       func(*http.Response)
 	MaxResponseBytes int64
 }
@@ -185,6 +187,9 @@ func (c *Client) DoJSONWithHeaders(ctx context.Context, method, path string, que
 			WroteRequest: func(httptrace.WroteRequestInfo) { wroteRequest.Store(true) },
 		}
 		req = req.WithContext(httptrace.WithClientTrace(req.Context(), trace))
+	}
+	if c.BeforeSend != nil {
+		c.BeforeSend()
 	}
 	resp, err := httpClient.Do(req)
 	if err != nil {

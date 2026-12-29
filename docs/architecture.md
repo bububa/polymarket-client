@@ -1,6 +1,6 @@
 # Architecture
 
-Polymarket Client is a pure-Go SDK wrapping six Polymarket HTTP APIs (`clob`, `combo`, `relayer`, `data`, `gamma`, `bridge`) and three WebSocket APIs (`clob/ws`, `clob/ws/polybolt`, `combo/ws`), targeting Polygon mainnet. The library has no binaries — it is consumed as a Go module by applications.
+Polymarket Client is a pure-Go SDK wrapping seven Polymarket HTTP APIs (`clob`, `combo`, `relayer`, `data`, `gamma`, `bridge`, `perps`) and four WebSocket APIs (`clob/ws`, `clob/ws/polybolt`, `combo/ws`, `perps/ws`), targeting Polygon mainnet. Applications consume it as a Go module.
 
 ## System Context (C4 Level 1)
 
@@ -17,6 +17,8 @@ graph TB
         DATA["Data API v2\ndata-api.polymarket.com\nPositions, trades, activity"]
         GAMMA["Gamma API\ngamma-api.polymarket.com\nMarkets, events, search"]
         BRIDGE["Bridge API\nbridge.polymarket.com\nCross-chain bridging"]
+        PERPS["Perps API\napi.perpetuals.polymarket.com\nPerps trading, funding & account programs"]
+        PERPSWS["Perps WebSocket\nws.perpetuals.polymarket.com/v1/ws\nMarket & account updates, trading commands"]
         WS["CLOB WebSocket\nws-subscriptions-clob.polymarket.com\nMarket, user & sports streams"]
         POLYBOLT["PolyBolt WebSocket\nws-live-v2.polymarket.com/ws\nCrypto, equity, TWAP & esports"]
         COMBOWS["Combos Quoter WebSocket\ncombos-rfq-gateway-quoter.polymarket.com/ws/rfq\nAuthenticated RFQ quoting"]
@@ -37,6 +39,8 @@ graph TB
     APP -->|HTTP REST| DATA
     APP -->|HTTP REST| GAMMA
     APP -->|HTTP REST| BRIDGE
+    APP -->|HTTP REST| PERPS
+    APP -->|WebSocket| PERPSWS
     APP -->|WebSocket| WS
     APP -->|WebSocket| POLYBOLT
     APP -->|WebSocket| COMBOWS
@@ -64,6 +68,8 @@ graph TB
             DATAPKG["data/\nData API v2 Client (22 routes)"]
             GAMMAPKG["gamma/\nGamma API Client"]
             BRIDGEPKG["bridge/\nBridge API Client (5 routes)"]
+            PERPSPKG["perps/\nPerps HTTP client & deposit call builder"]
+            PERPSWSPKG["perps/ws/\nPerps WebSocket client"]
             TYPESPKG["shared/\nShared scalar types\nString, Int, Float64, Decimal, Time"]
         end
 
@@ -83,6 +89,10 @@ graph TB
         DATAPKG -->|uses| POLYHTTP
         GAMMAPKG -->|uses| POLYHTTP
         BRIDGEPKG -->|uses| POLYHTTP
+        PERPSPKG -->|uses| POLYHTTP
+        PERPSPKG -->|uses| POLYAUTH
+        PERPSPKG -->|uses Polygon contract addresses| CLOBPKG
+        PERPSWSPKG -->|uses credentials and signed trades| PERPSPKG
         CLOBPKG -->|uses types| TYPESPKG
     end
 
@@ -93,7 +103,8 @@ graph TB
 
 ## Authentication Flow
 
-Three-tier authentication with increasing privilege:
+CLOB uses three-tier authentication with increasing privilege. Perps uses
+[proxy credentials and operation-specific signatures](perps-development.md#鉴权签名与资金).
 
 ```mermaid
 sequenceDiagram
