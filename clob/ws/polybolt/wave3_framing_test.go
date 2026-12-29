@@ -30,7 +30,7 @@ func TestPolyboltControlFrameSplittingAndPacing(t *testing.T) {
 		if err != nil {
 			return
 		}
-		defer conn.Close(websocket.StatusNormalClosure, "")
+		defer func() { _ = conn.Close(websocket.StatusNormalClosure, "") }()
 		ctx := r.Context()
 		for {
 			var frame struct {
@@ -66,7 +66,7 @@ func TestPolyboltControlFrameSplittingAndPacing(t *testing.T) {
 		MaxControlFrameBytes: 250,
 		ControlFrameInterval: 60 * time.Millisecond,
 	})
-	defer client.Close()
+	defer func() { _ = client.Close() }()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -143,7 +143,7 @@ func TestWave4PolyboltReadLimitMixedSubLimitAndUnsubscribeNormalization(t *testi
 		if err != nil {
 			return
 		}
-		defer conn.Close(websocket.StatusNormalClosure, "")
+		defer func() { _ = conn.Close(websocket.StatusNormalClosure, "") }()
 		// Send a >32KB snapshot envelope immediately to prove SetReadLimit > 32KB.
 		largeData := `{"v":1,"channel":"price.crypto","snapshot":true,"payload":{"symbol":"btcusd","padding":"` + strings.Repeat("x", 40_000) + `"}}`
 		_ = conn.Write(r.Context(), websocket.MessageText, []byte(largeData))
@@ -186,7 +186,7 @@ func TestWave4PolyboltReadLimitMixedSubLimitAndUnsubscribeNormalization(t *testi
 		AutoReconnect:        &noReconnect,
 		ControlFrameInterval: -1,
 	})
-	defer client.Close()
+	defer func() { _ = client.Close() }()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -235,7 +235,7 @@ func TestWave4PolyboltReadLimitMixedSubLimitAndUnsubscribeNormalization(t *testi
 		if err != nil {
 			return
 		}
-		defer conn.Close(websocket.StatusNormalClosure, "")
+		defer func() { _ = conn.Close(websocket.StatusNormalClosure, "") }()
 		for {
 			var frame struct {
 				Op  string `json:"op"`
@@ -264,7 +264,7 @@ func TestWave4PolyboltReadLimitMixedSubLimitAndUnsubscribeNormalization(t *testi
 		PingInterval:         40 * time.Millisecond,
 		OnDisconnected:       func() { disconnected <- struct{}{} },
 	})
-	defer quietClient.Close()
+	defer func() { _ = quietClient.Close() }()
 	if err := quietClient.Connect(ctx); err != nil {
 		t.Fatalf("quietClient.Connect: %v", err)
 	}
@@ -292,7 +292,7 @@ func TestWave41PolyboltInflightOverlapMixedBatchAndPermanentReplayEviction(t *te
 		if err != nil {
 			return
 		}
-		defer conn.Close(websocket.StatusNormalClosure, "")
+		defer func() { _ = conn.Close(websocket.StatusNormalClosure, "") }()
 		for {
 			var frame struct {
 				Op            string         `json:"op"`
@@ -317,7 +317,7 @@ func TestWave41PolyboltInflightOverlapMixedBatchAndPermanentReplayEviction(t *te
 		AutoReconnect:        &noReconnect,
 		ControlFrameInterval: -1,
 	})
-	defer c1.Close()
+	defer func() { _ = c1.Close() }()
 	if err := c1.Connect(ctx); err != nil {
 		t.Fatalf("c1.Connect: %v", err)
 	}
@@ -343,7 +343,7 @@ func TestWave41PolyboltInflightOverlapMixedBatchAndPermanentReplayEviction(t *te
 		if err != nil {
 			return
 		}
-		defer conn.Close(websocket.StatusNormalClosure, "")
+		defer func() { _ = conn.Close(websocket.StatusNormalClosure, "") }()
 		for {
 			var frame struct {
 				Op            string         `json:"op"`
@@ -367,7 +367,7 @@ func TestWave41PolyboltInflightOverlapMixedBatchAndPermanentReplayEviction(t *te
 		AutoReconnect:        &noReconnect,
 		ControlFrameInterval: -1,
 	})
-	defer c2.Close()
+	defer func() { _ = c2.Close() }()
 	if err := c2.Connect(ctx); err != nil {
 		t.Fatalf("c2.Connect: %v", err)
 	}
@@ -398,7 +398,7 @@ func TestWave41PolyboltInflightOverlapMixedBatchAndPermanentReplayEviction(t *te
 		if err != nil {
 			return
 		}
-		defer conn.Close(websocket.StatusNormalClosure, "")
+		defer func() { _ = conn.Close(websocket.StatusNormalClosure, "") }()
 		for {
 			var frame struct {
 				Op            string         `json:"op"`
@@ -439,7 +439,7 @@ func TestWave41PolyboltInflightOverlapMixedBatchAndPermanentReplayEviction(t *te
 		},
 	})
 	c3.backoffFn = func(int) time.Duration { return 20 * time.Millisecond }
-	defer c3.Close()
+	defer func() { _ = c3.Close() }()
 	if err := c3.Connect(ctx); err != nil {
 		t.Fatalf("c3.Connect: %v", err)
 	}
@@ -500,7 +500,7 @@ func TestWave5PolyboltInitialConnectNoLeakPacingReconnectSetAccessTokenAndReplay
 		if err != nil {
 			return
 		}
-		defer conn.CloseNow()
+		defer func() { _ = conn.CloseNow() }()
 		for {
 			var frame struct {
 				Op  string `json:"op"`
@@ -532,7 +532,7 @@ func TestWave5PolyboltInitialConnectNoLeakPacingReconnectSetAccessTokenAndReplay
 	})
 	c1.backoffFn = func(int) time.Duration { return 10 * time.Millisecond }
 	c1.drainingDelayFn = func() time.Duration { return 10 * time.Millisecond }
-	defer c1.Close()
+	defer func() { _ = c1.Close() }()
 
 	if err := c1.Connect(ctx); err == nil {
 		t.Fatal("expected initial Connect to fail on mid-auth 4003 close")
@@ -552,7 +552,7 @@ func TestWave5PolyboltInitialConnectNoLeakPacingReconnectSetAccessTokenAndReplay
 		if err != nil {
 			return
 		}
-		defer conn.CloseNow()
+		defer func() { _ = conn.CloseNow() }()
 		var authedToken string
 		for {
 			var frame struct {
@@ -597,7 +597,7 @@ func TestWave5PolyboltInitialConnectNoLeakPacingReconnectSetAccessTokenAndReplay
 			}
 		},
 	})
-	defer c2.Close()
+	defer func() { _ = c2.Close() }()
 	if err := c2.Connect(ctx); err != nil {
 		t.Fatalf("c2.Connect: %v", err)
 	}
@@ -628,7 +628,7 @@ func TestWave5PolyboltInitialConnectNoLeakPacingReconnectSetAccessTokenAndReplay
 		if err != nil {
 			return
 		}
-		defer conn.CloseNow()
+		defer func() { _ = conn.CloseNow() }()
 		for {
 			var frame struct {
 				Op            string         `json:"op"`
@@ -665,7 +665,7 @@ func TestWave5PolyboltInitialConnectNoLeakPacingReconnectSetAccessTokenAndReplay
 		ControlFrameInterval: 150 * time.Millisecond,
 	})
 	c3.backoffFn = func(int) time.Duration { return 10 * time.Millisecond }
-	defer c3.Close()
+	defer func() { _ = c3.Close() }()
 	if err := c3.Connect(ctx); err != nil {
 		t.Fatalf("c3.Connect: %v", err)
 	}

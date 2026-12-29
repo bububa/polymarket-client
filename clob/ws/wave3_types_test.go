@@ -82,7 +82,7 @@ func TestWave3MarketCustomFeatureDisableAndUserAllMarketsSync(t *testing.T) {
 		if err != nil {
 			return
 		}
-		defer conn.Close(websocket.StatusNormalClosure, "")
+		defer func() { _ = conn.Close(websocket.StatusNormalClosure, "") }()
 		for {
 			var frame map[string]any
 			if err := wsjson.Read(r.Context(), conn, &frame); err != nil {
@@ -94,7 +94,7 @@ func TestWave3MarketCustomFeatureDisableAndUserAllMarketsSync(t *testing.T) {
 	defer marketSrv.Close()
 
 	mc := New(WithHost("ws"+strings.TrimPrefix(marketSrv.URL, "http")), WithHeartbeatInterval(0), WithAutoReconnect(false))
-	defer mc.Close()
+	defer func() { _ = mc.Close() }()
 	if err := mc.ConnectMarket(ctx); err != nil {
 		t.Fatalf("ConnectMarket: %v", err)
 	}
@@ -130,7 +130,7 @@ func TestWave3MarketCustomFeatureDisableAndUserAllMarketsSync(t *testing.T) {
 		if err != nil {
 			return
 		}
-		defer conn.Close(websocket.StatusNormalClosure, "")
+		defer func() { _ = conn.Close(websocket.StatusNormalClosure, "") }()
 		for {
 			var frame map[string]any
 			if err := wsjson.Read(r.Context(), conn, &frame); err != nil {
@@ -147,7 +147,7 @@ func TestWave3MarketCustomFeatureDisableAndUserAllMarketsSync(t *testing.T) {
 		WithHeartbeatInterval(0),
 		WithAutoReconnect(false),
 	)
-	defer uc.Close()
+	defer func() { _ = uc.Close() }()
 	if err := uc.ConnectUser(ctx); err != nil {
 		t.Fatalf("ConnectUser: %v", err)
 	}
@@ -240,7 +240,7 @@ func TestWave4MarketCustomFeaturePreservedLargeFrameAndOrderTradeDecoding(t *tes
 		if err != nil {
 			return
 		}
-		defer conn.Close(websocket.StatusNormalClosure, "")
+		defer func() { _ = conn.Close(websocket.StatusNormalClosure, "") }()
 		_ = conn.Write(r.Context(), websocket.MessageText, []byte(bigBook))
 		for {
 			var frame map[string]any
@@ -253,7 +253,7 @@ func TestWave4MarketCustomFeaturePreservedLargeFrameAndOrderTradeDecoding(t *tes
 	defer srv.Close()
 
 	mc := New(WithHost("ws"+strings.TrimPrefix(srv.URL, "http")+"/"), WithHeartbeatInterval(0), WithAutoReconnect(false))
-	defer mc.Close()
+	defer func() { _ = mc.Close() }()
 	if strings.Contains(mc.MarketURL(), "//ws/market") {
 		t.Fatalf("trailing slash not trimmed in MarketURL: %s", mc.MarketURL())
 	}
@@ -298,7 +298,7 @@ func TestWave4LifetimeRotationRetriesAfterTransientDialFailure(t *testing.T) {
 		if err != nil {
 			return
 		}
-		defer conn.CloseNow()
+		defer func() { _ = conn.CloseNow() }()
 		for {
 			if _, _, err := conn.Read(r.Context()); err != nil {
 				return
@@ -319,7 +319,7 @@ func TestWave4LifetimeRotationRetriesAfterTransientDialFailure(t *testing.T) {
 			}
 		}),
 	)
-	defer mc.Close()
+	defer func() { _ = mc.Close() }()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 	defer cancel()
@@ -377,7 +377,7 @@ func TestWave5ReconnectReplaysBeforeOnReconnectedAndTrimsPingPong(t *testing.T) 
 		if err != nil {
 			return
 		}
-		defer conn.CloseNow()
+		defer func() { _ = conn.CloseNow() }()
 		if n == 1 {
 			var frame map[string]any
 			if err := wsjson.Read(r.Context(), conn, &frame); err != nil {
@@ -416,7 +416,7 @@ func TestWave5ReconnectReplaysBeforeOnReconnectedAndTrimsPingPong(t *testing.T) 
 			reconnected <- struct{}{}
 		}),
 	)
-	defer mc.Close()
+	defer func() { _ = mc.Close() }()
 
 	if err := mc.ConnectMarket(ctx); err != nil {
 		t.Fatalf("ConnectMarket: %v", err)

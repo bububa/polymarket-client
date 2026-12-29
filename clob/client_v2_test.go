@@ -250,9 +250,9 @@ func TestPriceDirectionsAndBookIdentity(t *testing.T) {
 			if err != nil || r.Method != http.MethodPost || string(body) != `[{"token_id":"42","side":"BUY"},{"token_id":"42","side":"SELL"}]` {
 				t.Errorf("unexpected prices %s %s %v", r.Method, body, err)
 			}
-			w.Write([]byte(`{"42":{"BUY":"0.46","SELL":"0.47"}}`))
+			_, _ = w.Write([]byte(`{"42":{"BUY":"0.46","SELL":"0.47"}}`))
 		case "/book":
-			w.Write([]byte(`{"asset_id":"99","market":"unexpected"}`))
+			_, _ = w.Write([]byte(`{"asset_id":"99","market":"unexpected"}`))
 		default:
 			t.Error("unexpected request", r.URL)
 		}

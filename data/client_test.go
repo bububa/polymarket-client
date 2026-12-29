@@ -389,9 +389,9 @@ func TestUserVolumeBoundsAndPnLFilters(t *testing.T) {
 			if query.Has("start") || query.Get("end") != "12" {
 				t.Error(r.URL)
 			}
-			w.Write([]byte(`{"data":{"volume":0,"volume_usdc":0,"trade_count":0}}`))
+			_, _ = w.Write([]byte(`{"data":{"volume":0,"volume_usdc":0,"trade_count":0}}`))
 		case "/v2/user-pnl":
-			w.Write([]byte(`{"data":{"proxy_wallet":"` + testUser + `","interval":"all","fidelity":"18h","source_fidelity":"1d","points":[]}}`))
+			_, _ = w.Write([]byte(`{"data":{"proxy_wallet":"` + testUser + `","interval":"all","fidelity":"18h","source_fidelity":"1d","points":[]}}`))
 			if query.Get("interval") != "all" || query.Get("fidelity") != "18h" {
 				t.Error(r.URL)
 			}
@@ -436,7 +436,7 @@ func TestInvalidUserResponsesPreserveOutput(t *testing.T) {
 		`{"data":{"volume":0,"volume_usdc":0,"trade_count":""}}`,
 		`{"data":{"proxy_wallet":"wallet","interval":"1d","fidelity":"18h","source_fidelity":"1d","points":[]}}`,
 		`{"data":{"proxy_wallet":"wallet","interval":"all","fidelity":"1h","source_fidelity":"1d","points":null}}`} {
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write([]byte(body)) }))
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte(body)) }))
 		client := New(Config{Host: srv.URL})
 		vol := UserVolume{Volume: 77}
 		if err := client.GetUserVolume(t.Context(), &UserVolumeParams{User: testUser}, &vol); err == nil || vol.Volume != 77 {
@@ -464,7 +464,7 @@ func TestUserPnlRequiredObservations(t *testing.T) {
 	}
 	for _, point := range cases {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.Write([]byte(`{"data":{"proxy_wallet":"wallet","interval":"all","fidelity":"1h","source_fidelity":"1d","points":[` + point + `]}}`))
+			_, _ = w.Write([]byte(`{"data":{"proxy_wallet":"wallet","interval":"all","fidelity":"1h","source_fidelity":"1d","points":[` + point + `]}}`))
 		}))
 		out := UserPnlSeries{Interval: "old"}
 		err := New(Config{Host: srv.URL}).GetUserPnL(t.Context(), &UserPnlParams{User: testUser}, &out)
@@ -488,7 +488,7 @@ func TestEmbeddedPnlPointAndStatsValidation(t *testing.T) {
 		t.Fatal(row, err)
 	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Write([]byte(`{"data":{"proxy_wallet":"new","all_time_pnl":{"realized_pnl":-1}}}`))
+		_, _ = w.Write([]byte(`{"data":{"proxy_wallet":"new","all_time_pnl":{"realized_pnl":-1}}}`))
 	}))
 	defer server.Close()
 	stats := UserStats{ProxyWallet: "old"}

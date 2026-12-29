@@ -22,7 +22,7 @@ func TestSessionQuoteAndAck(t *testing.T) {
 			t.Error(err)
 			return
 		}
-		defer conn.CloseNow()
+		defer func() { _ = conn.CloseNow() }()
 		ctx := context.Background()
 		_, payload, err := conn.Read(ctx)
 		if err != nil {
@@ -59,7 +59,7 @@ func TestSessionQuoteAndAck(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer session.Close()
+	defer func() { _ = session.Close() }()
 	select {
 	case raw := <-session.Events():
 		event, ok := raw.(*QuoteRequestEvent)
@@ -334,7 +334,7 @@ func TestSessionCloseWhileDispatching(t *testing.T) {
 					if err != nil {
 						return
 					}
-					defer conn.CloseNow()
+					defer func() { _ = conn.CloseNow() }()
 					ctx := context.Background()
 					if _, _, err := conn.Read(ctx); err != nil {
 						return
@@ -362,7 +362,7 @@ func openIdleSession(t *testing.T) (*Session, func()) {
 		if err != nil {
 			return
 		}
-		defer conn.CloseNow()
+		defer func() { _ = conn.CloseNow() }()
 		ctx := context.Background()
 		if _, _, err := conn.Read(ctx); err != nil {
 			return
@@ -429,7 +429,7 @@ func TestDuplicateAuthFrameDoesNotDeadlockClose(t *testing.T) {
 		if err != nil {
 			return
 		}
-		defer conn.CloseNow()
+		defer func() { _ = conn.CloseNow() }()
 		ctx := context.Background()
 		if _, _, err := conn.Read(ctx); err != nil {
 			return

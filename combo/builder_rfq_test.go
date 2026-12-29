@@ -497,10 +497,10 @@ func TestRemoteBuilderSigningAndSellMinimum(t *testing.T) {
 			}
 		}
 		if r.URL.Path != "/v1/builder/rfq/requests" {
-			io.WriteString(w, `{"rfq_id":"sell","status":"EXECUTING"}`)
+			_, _ = io.WriteString(w, `{"rfq_id":"sell","status":"EXECUTING"}`)
 			return
 		}
-		io.WriteString(w, `{"rfq_id":"sell","status":"AWAITING_REQUESTER_ACCEPTANCE","expires_at":1999999999999,"builder_code":"`+ZeroBytes32+`",
+		_, _ = io.WriteString(w, `{"rfq_id":"sell","status":"AWAITING_REQUESTER_ACCEPTANCE","expires_at":1999999999999,"builder_code":"`+ZeroBytes32+`",
     "request":{"rfq_id":"sell","leg_position_ids":`+rfqLegsJSON+`,"condition_id":"`+rfqCondition+`","yes_position_id":"`+rfqYes+`","no_position_id":"`+rfqNo+`","direction":"SELL","side":"YES","requested_size":{"unit":"shares","value_e6":"2000000"}},
     "quote":{"quote_id":"q","maker_amount_e6":"2000000","taker_amount_e6":"1000000","blended_price_e6":"500000","total_required_e6":"2000000","net_receive_e6":"950000"}}`)
 	}))
@@ -577,7 +577,7 @@ func TestRFQFailureReasons(t *testing.T) {
 	for _, body := range []string{`{"code":"EXPIRED_RFQ","message":"expired"}`, `{"error":{"code":"EXPIRED_RFQ","message":"expired"}}`} {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusBadRequest)
-			w.Write([]byte(body))
+			_, _ = w.Write([]byte(body))
 		}))
 		c := NewBuilderRFQClient(BuilderRFQConfig{Host: srv.URL, AuthAddress: "0x" + strings.Repeat("1", 40), Credentials: &clob.Credentials{Key: "k", Secret: "c2VjcmV0", Passphrase: "p"}, BuilderCredentials: &relayer.BuilderCredentials{APIKey: "b", Secret: "c2VjcmV0", Passphrase: "p"}})
 		err := c.AcceptQuote(t.Context(), "id", &BuilderRFQAcceptRequest{QuoteID: "q", SignedOrder: SignedOrder{Signature: "s"}}, &BuilderRFQStatusResponse{})

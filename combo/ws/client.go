@@ -118,7 +118,7 @@ func (c *Client) Open(ctx context.Context) (*Session, error) {
 	go s.readLoop()
 	msg := authMessage{Type: "auth", Auth: authCredentials{APIKey: c.credentials.Key, Secret: c.credentials.Secret, Passphrase: c.credentials.Passphrase}, Identity: c.identity}
 	if err := s.write(ctx, msg); err != nil {
-		s.Close()
+		_ = s.Close()
 		return nil, err
 	}
 	timer := time.NewTimer(c.authTimeout)
@@ -126,7 +126,7 @@ func (c *Client) Open(ctx context.Context) (*Session, error) {
 	select {
 	case err := <-authCh:
 		if err != nil {
-			s.Close()
+			_ = s.Close()
 			return nil, err
 		}
 		return s, nil
@@ -140,16 +140,16 @@ func (c *Client) Open(ctx context.Context) (*Session, error) {
 			default:
 			}
 		}
-		s.Close()
+		_ = s.Close()
 		if err != nil {
 			return nil, err
 		}
 		return nil, errors.New("combo ws: connection closed before authentication completed")
 	case <-timer.C:
-		s.Close()
+		_ = s.Close()
 		return nil, errors.New("combo ws: authentication timed out")
 	case <-ctx.Done():
-		s.Close()
+		_ = s.Close()
 		return nil, ctx.Err()
 	}
 }
@@ -686,7 +686,7 @@ func (s *Session) reportTerminalError(err error) {
 	default:
 	}
 	select {
-	case <-s.errs:
+	case <-s.errs: //nolint:errcheck // Discard the older error to make room for the terminal failure.
 	default:
 	}
 	select {

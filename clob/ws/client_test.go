@@ -51,7 +51,7 @@ func TestClientPublishesPeerCloseAsTypedConnectionState(t *testing.T) {
 	if err := client.ConnectMarket(ctx); err != nil {
 		t.Fatal(err)
 	}
-	defer client.Close()
+	defer func() { _ = client.Close() }()
 	if err := client.SubscribeOrderBook(ctx, []string{"asset-1"}); err != nil {
 		t.Fatal(err)
 	}
@@ -176,7 +176,7 @@ func TestClientReconnectsAfterPeerClose(t *testing.T) {
 	if err := client.ConnectMarket(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	defer client.Close()
+	defer func() { _ = client.Close() }()
 
 	select {
 	case err := <-client.Errors():
@@ -222,7 +222,10 @@ func TestClientCloseNotifiesWhileReconnectIsPending(t *testing.T) {
 		t.Fatal(err)
 	}
 	select {
-	case <-client.Errors():
+	case err := <-client.Errors():
+		if err == nil {
+			t.Fatal("expected connection error")
+		}
 	case <-time.After(time.Second):
 		t.Fatal("timed out waiting for peer-close error")
 	}
@@ -274,7 +277,10 @@ func TestClientManualReconnectUsesNewDisconnectGeneration(t *testing.T) {
 			t.Fatalf("generation %d did not publish disconnect callback", generation)
 		}
 		select {
-		case <-client.Errors():
+		case err := <-client.Errors():
+			if err == nil {
+				t.Fatal("expected connection error")
+			}
 		case <-time.After(time.Second):
 			t.Fatalf("generation %d did not publish connection error", generation)
 		}
@@ -297,7 +303,7 @@ func TestClientSubscribesAndDecodesEvents(t *testing.T) {
 			t.Errorf("accept: %v", err)
 			return
 		}
-		defer conn.Close(websocket.StatusNormalClosure, "")
+		defer func() { _ = conn.Close(websocket.StatusNormalClosure, "") }()
 
 		ctx := context.Background()
 		var sub MarketSubscription
@@ -333,7 +339,7 @@ func TestClientSubscribesAndDecodesEvents(t *testing.T) {
 	if err := client.ConnectMarket(ctx); err != nil {
 		t.Fatal(err)
 	}
-	defer client.Close()
+	defer func() { _ = client.Close() }()
 
 	if err := client.SubscribeOrderBook(ctx, []string{"asset-1"}); err != nil {
 		t.Fatal(err)
@@ -372,7 +378,7 @@ func TestSubscribeOrderBookSendsDynamicSubscribeUpdate(t *testing.T) {
 			t.Errorf("accept: %v", err)
 			return
 		}
-		defer conn.Close(websocket.StatusNormalClosure, "")
+		defer func() { _ = conn.Close(websocket.StatusNormalClosure, "") }()
 
 		ctx := context.Background()
 		for range 2 {
@@ -393,7 +399,7 @@ func TestSubscribeOrderBookSendsDynamicSubscribeUpdate(t *testing.T) {
 	if err := client.ConnectMarket(ctx); err != nil {
 		t.Fatal(err)
 	}
-	defer client.Close()
+	defer func() { _ = client.Close() }()
 
 	if err := client.SubscribeOrderBook(ctx, []string{"asset-a"}); err != nil {
 		t.Fatal(err)
@@ -440,7 +446,7 @@ func TestSubscribeOrderBookCanDisableInitialDump(t *testing.T) {
 	if err := client.ConnectMarket(ctx); err != nil {
 		t.Fatal(err)
 	}
-	defer client.Close()
+	defer func() { _ = client.Close() }()
 
 	if err := client.SubscribeOrderBook(ctx, []string{"asset-a"}); err != nil {
 		t.Fatal(err)
@@ -470,7 +476,7 @@ func TestUnsubscribeOrderBookSendsUnsubscribeUpdate(t *testing.T) {
 			t.Errorf("accept: %v", err)
 			return
 		}
-		defer conn.Close(websocket.StatusNormalClosure, "")
+		defer func() { _ = conn.Close(websocket.StatusNormalClosure, "") }()
 
 		ctx := context.Background()
 		for range 2 {
@@ -491,7 +497,7 @@ func TestUnsubscribeOrderBookSendsUnsubscribeUpdate(t *testing.T) {
 	if err := client.ConnectMarket(ctx); err != nil {
 		t.Fatal(err)
 	}
-	defer client.Close()
+	defer func() { _ = client.Close() }()
 
 	if err := client.SubscribeOrderBook(ctx, []string{"asset-a"}); err != nil {
 		t.Fatal(err)
@@ -562,7 +568,7 @@ func TestOrderBookPartialUnsubscribeUpdatesReplayState(t *testing.T) {
 	if err := client.ConnectMarket(ctx); err != nil {
 		t.Fatal(err)
 	}
-	defer client.Close()
+	defer func() { _ = client.Close() }()
 
 	if err := client.SubscribeOrderBook(ctx, []string{"asset-a", "asset-b"}); err != nil {
 		t.Fatal(err)
@@ -648,7 +654,7 @@ func TestOrderBookDynamicSubscribeUpdatesReplayState(t *testing.T) {
 	if err := client.ConnectMarket(ctx); err != nil {
 		t.Fatal(err)
 	}
-	defer client.Close()
+	defer func() { _ = client.Close() }()
 
 	if err := client.SubscribeOrderBook(ctx, []string{"asset-a"}); err != nil {
 		t.Fatal(err)
@@ -731,7 +737,7 @@ func TestOrderBookInitialDumpDisabledReplaysFalse(t *testing.T) {
 	if err := client.ConnectMarket(ctx); err != nil {
 		t.Fatal(err)
 	}
-	defer client.Close()
+	defer func() { _ = client.Close() }()
 
 	if err := client.SubscribeOrderBook(ctx, []string{"asset-a"}); err != nil {
 		t.Fatal(err)
@@ -798,7 +804,7 @@ func TestDuplicateOrderBookSubscribeReplaysOnce(t *testing.T) {
 	if err := client.ConnectMarket(ctx); err != nil {
 		t.Fatal(err)
 	}
-	defer client.Close()
+	defer func() { _ = client.Close() }()
 
 	if err := client.SubscribeOrderBook(ctx, []string{"asset-a"}); err != nil {
 		t.Fatal(err)
@@ -830,7 +836,7 @@ func TestSubscribePricesSendsDynamicSubscribeUpdate(t *testing.T) {
 			t.Errorf("accept: %v", err)
 			return
 		}
-		defer conn.Close(websocket.StatusNormalClosure, "")
+		defer func() { _ = conn.Close(websocket.StatusNormalClosure, "") }()
 
 		ctx := context.Background()
 		for range 2 {
@@ -851,7 +857,7 @@ func TestSubscribePricesSendsDynamicSubscribeUpdate(t *testing.T) {
 	if err := client.ConnectMarket(ctx); err != nil {
 		t.Fatal(err)
 	}
-	defer client.Close()
+	defer func() { _ = client.Close() }()
 
 	if err := client.SubscribePrices(ctx, []string{"asset-a"}); err != nil {
 		t.Fatal(err)
@@ -891,7 +897,7 @@ func TestMarketSubscribeTrimsAndSkipsBlankAssetIDs(t *testing.T) {
 	if err := client.ConnectMarket(ctx); err != nil {
 		t.Fatal(err)
 	}
-	defer client.Close()
+	defer func() { _ = client.Close() }()
 
 	if err := client.SubscribePrices(ctx, []string{" asset-b ", "", "asset-a", " ", "asset-b"}); err != nil {
 		t.Fatal(err)
@@ -910,7 +916,7 @@ func TestOrderBookThenPricesUsesExistingConnectionUpdate(t *testing.T) {
 			t.Errorf("accept: %v", err)
 			return
 		}
-		defer conn.Close(websocket.StatusNormalClosure, "")
+		defer func() { _ = conn.Close(websocket.StatusNormalClosure, "") }()
 		connCount.Add(1)
 
 		ctx := context.Background()
@@ -932,7 +938,7 @@ func TestOrderBookThenPricesUsesExistingConnectionUpdate(t *testing.T) {
 	if err := client.ConnectMarket(ctx); err != nil {
 		t.Fatal(err)
 	}
-	defer client.Close()
+	defer func() { _ = client.Close() }()
 
 	if err := client.SubscribeOrderBook(ctx, []string{"asset-a"}); err != nil {
 		t.Fatal(err)
@@ -972,7 +978,7 @@ func TestMarketHelperOwnershipKeepsAssetSubscribedUntilLastRef(t *testing.T) {
 	if err := client.ConnectMarket(ctx); err != nil {
 		t.Fatal(err)
 	}
-	defer client.Close()
+	defer func() { _ = client.Close() }()
 
 	if err := client.SubscribePrices(ctx, []string{"asset-a"}); err != nil {
 		t.Fatal(err)
@@ -1022,7 +1028,7 @@ func TestCustomHelperEnablesCustomFeatureForExistingAsset(t *testing.T) {
 	if err := client.ConnectMarket(ctx); err != nil {
 		t.Fatal(err)
 	}
-	defer client.Close()
+	defer func() { _ = client.Close() }()
 
 	if err := client.SubscribePrices(ctx, []string{"asset-a"}); err != nil {
 		t.Fatal(err)
@@ -1061,7 +1067,7 @@ func TestCustomHelperInitialSubscribeEnablesCustomFeature(t *testing.T) {
 	if err := client.ConnectMarket(ctx); err != nil {
 		t.Fatal(err)
 	}
-	defer client.Close()
+	defer func() { _ = client.Close() }()
 
 	if err := client.SubscribeBestBidAsk(ctx, []string{"asset-a"}); err != nil {
 		t.Fatal(err)
@@ -1088,7 +1094,7 @@ func TestCustomHelperUnsubscribeKeepsNormalAssetSubscription(t *testing.T) {
 	if err := client.ConnectMarket(ctx); err != nil {
 		t.Fatal(err)
 	}
-	defer client.Close()
+	defer func() { _ = client.Close() }()
 
 	if err := client.SubscribePrices(ctx, []string{"asset-a"}); err != nil {
 		t.Fatal(err)
@@ -1191,7 +1197,7 @@ func TestMixedMarketHelpersReconnectReplayCanonicalState(t *testing.T) {
 	if err := client.ConnectMarket(ctx); err != nil {
 		t.Fatal(err)
 	}
-	defer client.Close()
+	defer func() { _ = client.Close() }()
 
 	if err := client.SubscribeOrderBook(ctx, []string{"asset-a"}); err != nil {
 		t.Fatal(err)
@@ -1259,7 +1265,7 @@ func TestUserSubscriptionsStillReplayAfterReconnect(t *testing.T) {
 			t.Errorf("accept: %v", err)
 			return
 		}
-		defer conn.Close(websocket.StatusNormalClosure, "")
+		defer func() { _ = conn.Close(websocket.StatusNormalClosure, "") }()
 
 		ctx := context.Background()
 		var sub UserSubscription
@@ -1290,7 +1296,7 @@ func TestUserSubscriptionsStillReplayAfterReconnect(t *testing.T) {
 	if err := client.ConnectUser(ctx); err != nil {
 		t.Fatal(err)
 	}
-	defer client.Close()
+	defer func() { _ = client.Close() }()
 
 	if err := client.SubscribeOrders(ctx, []string{"condition-a"}); err != nil {
 		t.Fatal(err)
@@ -1322,7 +1328,7 @@ func TestClientSendsTextKeepAlive(t *testing.T) {
 			t.Errorf("accept: %v", err)
 			return
 		}
-		defer conn.Close(websocket.StatusNormalClosure, "")
+		defer func() { _ = conn.Close(websocket.StatusNormalClosure, "") }()
 
 		ctx := context.Background()
 		msgType, data, err := conn.Read(ctx)
@@ -1353,7 +1359,7 @@ func TestClientSendsTextKeepAlive(t *testing.T) {
 	if err := client.ConnectMarket(ctx); err != nil {
 		t.Fatal(err)
 	}
-	defer client.Close()
+	defer func() { _ = client.Close() }()
 
 	select {
 	case <-gotPing:
@@ -1381,7 +1387,7 @@ func TestStaleDetectionForcesReconnectAndReplaysSubscriptions(t *testing.T) {
 			t.Errorf("accept: %v", err)
 			return
 		}
-		defer conn.Close(websocket.StatusNormalClosure, "")
+		defer func() { _ = conn.Close(websocket.StatusNormalClosure, "") }()
 
 		ctx := context.Background()
 		var sub MarketSubscription
@@ -1423,7 +1429,7 @@ func TestStaleDetectionForcesReconnectAndReplaysSubscriptions(t *testing.T) {
 	if err := client.ConnectMarket(ctx); err != nil {
 		t.Fatal(err)
 	}
-	defer client.Close()
+	defer func() { _ = client.Close() }()
 
 	if err := client.SubscribeOrderBook(ctx, []string{"asset-1"}); err != nil {
 		t.Fatal(err)
@@ -1458,7 +1464,8 @@ func TestStaleDetectionForcesReconnectAndReplaysSubscriptions(t *testing.T) {
 				t.Fatalf("AssetID = %q, want asset-1", event.AssetID)
 			}
 			return
-		case <-client.Errors():
+		case err := <-client.Errors():
+			t.Logf("transient connection error during replay: %v", err)
 		case <-ctx.Done():
 			t.Fatal("timed out waiting for replayed event")
 		}
@@ -1502,7 +1509,7 @@ func newMarketFrameServer(t *testing.T, frames chan<- map[string]any) *httptest.
 			t.Errorf("accept: %v", err)
 			return
 		}
-		defer conn.Close(websocket.StatusNormalClosure, "")
+		defer func() { _ = conn.Close(websocket.StatusNormalClosure, "") }()
 
 		ctx := context.Background()
 		for {
@@ -1645,7 +1652,7 @@ func TestBetaEndpointAndMarketLevel(t *testing.T) {
 		if err != nil {
 			return
 		}
-		defer conn.CloseNow()
+		defer func() { _ = conn.CloseNow() }()
 		for {
 			var frame map[string]any
 			if err := wsjson.Read(r.Context(), conn, &frame); err != nil {
@@ -1663,7 +1670,7 @@ func TestBetaEndpointAndMarketLevel(t *testing.T) {
 		WithMarketLevel(3),
 		WithHeartbeatInterval(0),
 	)
-	defer client.Close()
+	defer func() { _ = client.Close() }()
 
 	if !strings.HasSuffix(client.MarketURL(), "/beta/ws/market") {
 		t.Fatalf("MarketURL = %q", client.MarketURL())
@@ -1700,7 +1707,7 @@ func TestMaxConnectionLifetimeRotatesAndReplays(t *testing.T) {
 		if err != nil {
 			return
 		}
-		defer conn.CloseNow()
+		defer func() { _ = conn.CloseNow() }()
 		for {
 			var frame map[string]any
 			if err := wsjson.Read(r.Context(), conn, &frame); err != nil {
@@ -1729,7 +1736,7 @@ func TestMaxConnectionLifetimeRotatesAndReplays(t *testing.T) {
 			}
 		}),
 	)
-	defer client.Close()
+	defer func() { _ = client.Close() }()
 
 	if err := client.ConnectMarket(context.Background()); err != nil {
 		t.Fatal(err)
@@ -1990,7 +1997,7 @@ func TestClientRespondsToServerPingWithPong(t *testing.T) {
 			t.Errorf("accept: %v", err)
 			return
 		}
-		defer conn.Close(websocket.StatusNormalClosure, "")
+		defer func() { _ = conn.Close(websocket.StatusNormalClosure, "") }()
 
 		ctx := context.Background()
 		if err := conn.Write(ctx, websocket.MessageText, []byte("ping")); err != nil {
@@ -2030,7 +2037,7 @@ func TestClientRespondsToServerPingWithPong(t *testing.T) {
 	if err := client.ConnectSports(ctx); err != nil {
 		t.Fatal(err)
 	}
-	defer client.Close()
+	defer func() { _ = client.Close() }()
 
 	select {
 	case <-gotPong:
@@ -2091,7 +2098,7 @@ func TestMarketResubscribeAfterEmptySendsDynamicUpdateAndValidatesLevel(t *testi
 	if err := client.ConnectMarket(ctx); err != nil {
 		t.Fatal(err)
 	}
-	defer client.Close()
+	defer func() { _ = client.Close() }()
 
 	if err := client.SubscribeOrderBook(ctx, []string{"asset-1"}); err != nil {
 		t.Fatal(err)
@@ -2131,7 +2138,7 @@ func TestUserDynamicUpdatesPartialUnsubscribeAndMergedReplay(t *testing.T) {
 		if err != nil {
 			return
 		}
-		defer conn.CloseNow()
+		defer func() { _ = conn.CloseNow() }()
 		ctx := context.Background()
 		if n == 1 {
 			for range 3 {
@@ -2163,7 +2170,7 @@ func TestUserDynamicUpdatesPartialUnsubscribeAndMergedReplay(t *testing.T) {
 	if err := client.ConnectUser(ctx); err != nil {
 		t.Fatal(err)
 	}
-	defer client.Close()
+	defer func() { _ = client.Close() }()
 
 	if err := client.SubscribeUserEvents(ctx, []string{"m1", "m2"}); err != nil {
 		t.Fatal(err)
@@ -2210,7 +2217,7 @@ func TestMaxConnectionLifetimeDialFailureKeepsOldConnAlive(t *testing.T) {
 		if err != nil {
 			return
 		}
-		defer conn.CloseNow()
+		defer func() { _ = conn.CloseNow() }()
 		for {
 			if _, _, err := conn.Read(r.Context()); err != nil {
 				return
@@ -2225,7 +2232,7 @@ func TestMaxConnectionLifetimeDialFailureKeepsOldConnAlive(t *testing.T) {
 		WithAutoReconnect(false),
 		WithMaxConnectionLifetime(40*time.Millisecond),
 	)
-	defer client.Close()
+	defer func() { _ = client.Close() }()
 
 	if err := client.ConnectMarket(context.Background()); err != nil {
 		t.Fatal(err)
@@ -2251,7 +2258,7 @@ func TestConnectSportsDoesNotSendClientTextPing(t *testing.T) {
 		if err != nil {
 			return
 		}
-		defer conn.CloseNow()
+		defer func() { _ = conn.CloseNow() }()
 		readCtx, cancel := context.WithTimeout(r.Context(), 120*time.Millisecond)
 		defer cancel()
 		if _, data, err := conn.Read(readCtx); err == nil {
@@ -2267,7 +2274,7 @@ func TestConnectSportsDoesNotSendClientTextPing(t *testing.T) {
 		WithHeartbeatInterval(25*time.Millisecond),
 		WithAutoReconnect(false),
 	)
-	defer client.Close()
+	defer func() { _ = client.Close() }()
 	if err := client.ConnectSports(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -2302,7 +2309,7 @@ func TestPerConnectionWatchdogsCleanupOnDisconnectAndClose(t *testing.T) {
 		if err != nil {
 			return
 		}
-		defer conn.CloseNow()
+		defer func() { _ = conn.CloseNow() }()
 		if connNum.Add(1) == 1 {
 			// Drop first connection immediately to verify old 23h lifetimeWatchdog exits on disconnect.
 			_ = conn.Close(websocket.StatusInternalError, "drop")

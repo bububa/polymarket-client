@@ -275,7 +275,7 @@ func TestPlanSubmissionRequiresTrackableReceipt(t *testing.T) {
 				w.WriteHeader(http.StatusNoContent)
 				return
 			}
-			fmt.Fprint(w, body)
+			_, _ = fmt.Fprint(w, body)
 		}))
 		client := NewCollateralReturnClient(CollateralReturnConfig{
 			Host:               server.URL,

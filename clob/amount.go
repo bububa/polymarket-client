@@ -6,10 +6,6 @@ import (
 )
 
 const orderScale = 1_000_000
-const (
-	marketMakerQuantum = 10_000 // 0.01 at 1e6 scale.
-	marketTakerQuantum = 100    // 0.0001 at 1e6 scale.
-)
 
 // computeOrderAmounts converts price and size into makerAmount/takerAmount strings
 // at 6-decimal precision (Polymarket CLOB integer format).

@@ -268,18 +268,6 @@ type PositionsSnapshotParams struct {
 	Cursor string
 }
 
-func (p *PositionsSnapshotParams) values() url.Values {
-	if p == nil {
-		return nil
-	}
-	q := url.Values{}
-	setString(q, "user", p.User)
-	setString(q, "date", p.Date)
-	setInt(q, "limit", p.Limit)
-	setString(q, "cursor", p.Cursor)
-	return q
-}
-
 // SnapshotValueBySource breaks down snapshot portfolio value by pricing source.
 type SnapshotValueBySource struct {
 	Basis      pmtypes.Float64 `json:"basis"`

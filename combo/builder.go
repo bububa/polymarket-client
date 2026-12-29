@@ -163,19 +163,20 @@ func (b *QuoteBuilder) BuildAndSign(request *QuoteRequest, opts *QuoteOptions, o
 		orderPrice.Sub(comboOneE6, orderPrice)
 	}
 	var tokenID pmtypes.String
-	if request.Direction == DirectionBuy {
+	switch request.Direction {
+	case DirectionBuy:
 		if source == QuoteSourceCollateral {
 			tokenID = request.NoPositionID
 		} else {
 			tokenID = request.YesPositionID
 		}
-	} else if request.Direction == DirectionSell {
+	case DirectionSell:
 		if source == QuoteSourceCollateral {
 			tokenID = request.YesPositionID
 		} else {
 			tokenID = request.NoPositionID
 		}
-	} else {
+	default:
 		return errors.New("combo: invalid rfq direction")
 	}
 

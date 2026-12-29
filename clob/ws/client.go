@@ -190,10 +190,6 @@ func (s *marketSubscriptionState) assetCustomActive(assetID string) bool {
 	return false
 }
 
-func (s *marketSubscriptionState) activeCount() int {
-	return len(s.assets)
-}
-
 func (s *marketSubscriptionState) activeAssetIDs() []string {
 	ids := make([]string, 0, len(s.assets))
 	for id, refs := range s.assets {

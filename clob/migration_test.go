@@ -34,17 +34,17 @@ func TestPostOrderReplacesResponseOnlyOnSuccess(t *testing.T) {
 		}
 		switch calls.Add(1) {
 		case 1:
-			fmt.Fprint(w, `{"success":true,"orderID":"second","status":"live"}`)
+			_, _ = fmt.Fprint(w, `{"success":true,"orderID":"second","status":"live"}`)
 		case 2:
-			fmt.Fprint(w, "null")
+			_, _ = fmt.Fprint(w, "null")
 		case 3:
 			w.WriteHeader(204)
 		case 4:
-			fmt.Fprint(w, `{"orderID":"third","tradeIDs":42}`)
+			_, _ = fmt.Fprint(w, `{"orderID":"third","tradeIDs":42}`)
 		case 5:
-			http.Error(w, "denied", 403)
+			http.Error(w, "denied", http.StatusForbidden)
 		case 6:
-			fmt.Fprint(w, `[{"success":true,"orderID":"a","status":"live"},{"success":false,"errorMsg":"rejected","status":"","orderID":""}]`)
+			_, _ = fmt.Fprint(w, `[{"success":true,"orderID":"a","status":"live"},{"success":false,"errorMsg":"rejected","status":"","orderID":""}]`)
 		}
 	})
 	req := PostOrderRequest{Owner: "k", OrderType: GTC, Order: SignedOrder{TokenID: "42", MakerAmount: "100", TakerAmount: "200", Side: Buy}}
@@ -126,7 +126,7 @@ func TestReadOnlyOrderApproval(t *testing.T) {
 			if tc.side == Buy && q.Get("asset_type") != string(AssetCollateral) {
 				t.Errorf("BUY %v", r.URL)
 			}
-			fmt.Fprintf(w, `{"balance":"999999","allowances":{%q:%q}}`, tc.key, tc.value)
+			_, _ = fmt.Fprintf(w, `{"balance":"999999","allowances":{%q:%q}}`, tc.key, tc.value)
 		})
 		err := c.CheckOrderApproval(t.Context(), &SignedOrder{Side: tc.side, TokenID: "42"}, &CreateOrderOptions{ProtocolV2: true})
 		var missing *OrderApprovalError
@@ -141,7 +141,7 @@ func TestBalanceRefreshAndEarningsReuse(t *testing.T) {
 	c := migrationClient(t, func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/balance-allowance":
-			fmt.Fprint(w, `{"allowances":{"new":"1"}}`)
+			_, _ = fmt.Fprint(w, `{"allowances":{"new":"1"}}`)
 		case "/balance-allowance/update":
 			switch refresh.Add(1) {
 			case 1:
@@ -155,13 +155,13 @@ func TestBalanceRefreshAndEarningsReuse(t *testing.T) {
 			if r.URL.Query().Has("next_cursor") {
 				t.Error("total received cursor")
 			}
-			fmt.Fprint(w, "[]")
+			_, _ = fmt.Fprint(w, "[]")
 		case "/rewards/user/percentages":
 			q := r.URL.Query()
 			if q.Has("next_cursor") || q.Has("sponsored") || q.Has("date") {
 				t.Errorf("percentages %s", r.URL)
 			}
-			fmt.Fprint(w, "{}")
+			_, _ = fmt.Fprint(w, "{}")
 		default:
 			t.Errorf("unexpected %s", r.URL)
 		}
@@ -237,7 +237,7 @@ func TestNotificationIdentityAndCancellationSelectors(t *testing.T) {
 			if err := json.NewDecoder(r.Body).Decode(&body); err != nil || len(body) != 1 || body["market"]+body["asset_id"] != "x" {
 				t.Errorf("body %v %v", body, err)
 			}
-			fmt.Fprint(w, "{}")
+			_, _ = fmt.Fprint(w, "{}")
 		}
 	}, WithDefaultSignatureType(SignatureTypePoly1271))
 	for _, id := range []*SignatureType{nil, new(SignatureTypeEOA)} {

@@ -193,7 +193,7 @@ func (c *Client) DoJSONWithHeaders(ctx context.Context, method, path string, que
 		}
 		return fmt.Errorf("perform request: %w", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if c.OnResponse != nil {
 		c.OnResponse(resp)
 	}

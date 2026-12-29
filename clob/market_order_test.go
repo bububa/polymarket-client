@@ -45,21 +45,21 @@ func TestMarketOrderDepthAndFees(t *testing.T) {
 	client := migrationClient(t, func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/tick-size/42":
-			fmt.Fprint(w, `{"minimum_tick_size":"0.01"}`)
+			_, _ = fmt.Fprint(w, `{"minimum_tick_size":"0.01"}`)
 		case "/neg-risk":
-			fmt.Fprint(w, `{"neg_risk":false}`)
+			_, _ = fmt.Fprint(w, `{"neg_risk":false}`)
 		case "/markets-by-token/42":
-			fmt.Fprint(w, `{"condition_id":"market"}`)
+			_, _ = fmt.Fprint(w, `{"condition_id":"market"}`)
 		case "/clob-markets/market":
-			fmt.Fprint(w, `{"c":"market","t":[{"t":"42"}],"fd":{"r":"0.25","e":2}}`)
+			_, _ = fmt.Fprint(w, `{"c":"market","t":[{"t":"42"}],"fd":{"r":"0.25","e":2}}`)
 		case "/fees/builder-fees/" + code:
-			fmt.Fprint(w, `{"builder_taker_fee_rate_bps":"25"}`)
+			_, _ = fmt.Fprint(w, `{"builder_taker_fee_rate_bps":"25"}`)
 		case "/book":
-			fmt.Fprint(w, `{"asset_id":"42","market":"market","tick_size":"0.01","neg_risk":false,"min_order_size":"0.01",
+			_, _ = fmt.Fprint(w, `{"asset_id":"42","market":"market","tick_size":"0.01","neg_risk":false,"min_order_size":"0.01",
             "asks":[{"price":"0.50","size":"300"},{"price":"0.40","size":"1"}],
             "bids":[{"price":"0.30","size":"2"},{"price":"0.35","size":"1"}]}`)
 		case "/order":
-			fmt.Fprint(w, `{"success":true,"orderID":"id","status":"matched"}`)
+			_, _ = fmt.Fprint(w, `{"success":true,"orderID":"id","status":"matched"}`)
 		default:
 			t.Errorf("unexpected request %v", r.URL)
 		}
@@ -102,7 +102,7 @@ func TestBuilderOrderCredentialsAreScoped(t *testing.T) {
 			if r.Header.Get("POLY_BUILDER_API_KEY") != "" {
 				t.Error("leaked builder credentials")
 			}
-			fmt.Fprint(w, `"ok"`)
+			_, _ = fmt.Fprint(w, `"ok"`)
 			return
 		}
 		ts, err := strconv.ParseInt(r.Header.Get("POLY_BUILDER_TIMESTAMP"), 10, 64)
@@ -114,13 +114,13 @@ func TestBuilderOrderCredentialsAreScoped(t *testing.T) {
 			t.Error("invalid builder headers")
 		}
 		if r.URL.Path == "/data/order/a" {
-			fmt.Fprint(w, strings.Replace(openOrderJSON, "order-1", "a", 1))
+			_, _ = fmt.Fprint(w, strings.Replace(openOrderJSON, "order-1", "a", 1))
 			return
 		}
 		if r.URL.Path != "/data/orders" || r.URL.Query().Get("market") != "market" {
 			t.Error(r.URL)
 		}
-		fmt.Fprint(w, `{"data":[],"limit":10,"count":0,"next_cursor":"LTE="}`)
+		_, _ = fmt.Fprint(w, `{"data":[],"limit":10,"count":0,"next_cursor":"LTE="}`)
 	}))
 	defer srv.Close()
 	c := NewClient(srv.URL, WithBuilderOrderCredentials(creds))
@@ -142,11 +142,11 @@ func TestMarketOrderPriceOptIn(t *testing.T) {
 	b := NewOrderBuilder(migrationClient(t, func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/book":
-			fmt.Fprint(w, `{"asset_id":"42","tick_size":"0.1","neg_risk":false,"min_order_size":"0.01","asks":[{"price":"0.7","size":"100"}],"bids":[{"price":"0.1","size":"1"}]}`)
+			_, _ = fmt.Fprint(w, `{"asset_id":"42","tick_size":"0.1","neg_risk":false,"min_order_size":"0.01","asks":[{"price":"0.7","size":"100"}],"bids":[{"price":"0.1","size":"1"}]}`)
 		case "/tick-size/42":
-			fmt.Fprint(w, `{"minimum_tick_size":0.1}`)
+			_, _ = fmt.Fprint(w, `{"minimum_tick_size":0.1}`)
 		case "/neg-risk":
-			fmt.Fprint(w, `{"neg_risk":false}`)
+			_, _ = fmt.Fprint(w, `{"neg_risk":false}`)
 		default:
 			t.Errorf("unexpected submission %s", r.URL)
 		}
@@ -203,7 +203,7 @@ func TestBookProtocolAndMissingPrice(t *testing.T) {
 		if r.URL.Path != "/book" || r.URL.Query().Get("token_id") != "42" {
 			t.Error(r.URL)
 		}
-		fmt.Fprint(w, `{"asset_id":"42","version":"v1","tick_size":"0.1","neg_risk":false,"min_order_size":"0.01","asks":[{"price":"0.5","size":"10"}]}`)
+		_, _ = fmt.Fprint(w, `{"asset_id":"42","version":"v1","tick_size":"0.1","neg_risk":false,"min_order_size":"0.01","asks":[{"price":"0.5","size":"10"}]}`)
 	})
 	book := OrderBookSummary{AssetID: "42"}
 	if err := c.GetOrderBook(t.Context(), &book); err != nil || book.Version != "v1" {
@@ -250,9 +250,9 @@ func TestAutoPriceUsesExecutableAmount(t *testing.T) {
 			client := migrationClient(t, func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
 				case "/book":
-					fmt.Fprintf(w, `{"asset_id":"42","market":"m","tick_size":"0.01","neg_risk":false,"min_order_size":"0.01","asks":%s,"bids":%s}`, tc.asks, tc.bids)
+					_, _ = fmt.Fprintf(w, `{"asset_id":"42","market":"m","tick_size":"0.01","neg_risk":false,"min_order_size":"0.01","asks":%s,"bids":%s}`, tc.asks, tc.bids)
 				case "/clob-markets/m":
-					fmt.Fprintf(w, `{"c":"m","t":[{"t":"42"}],"fd":{"r":%s,"e":1}}`, tc.fee)
+					_, _ = fmt.Fprintf(w, `{"c":"m","t":[{"t":"42"}],"fd":{"r":%s,"e":1}}`, tc.fee)
 				default:
 					t.Error("unexpected request", r.URL)
 				}
@@ -274,7 +274,7 @@ func TestUnsignedMarketEstimateAndAtomicBuild(t *testing.T) {
 		if r.URL.Path != "/book" || r.Header.Get("POLY_SIGNATURE") != "" {
 			t.Error(r.URL, r.Header)
 		}
-		fmt.Fprint(w, `{"asset_id":"42","market":"m","tick_size":"0.01","neg_risk":false,"min_order_size":"0.01","asks":[{"price":"0.50","size":"10"}],"bids":[{"price":"0.40","size":"2"}]}`)
+		_, _ = fmt.Fprint(w, `{"asset_id":"42","market":"m","tick_size":"0.01","neg_risk":false,"min_order_size":"0.01","asks":[{"price":"0.50","size":"10"}],"bids":[{"price":"0.40","size":"2"}]}`)
 	}))
 	defer srv.Close()
 	client := NewClient(srv.URL)
@@ -311,13 +311,13 @@ func TestPreviewRetainsDepthBudgetAndLimits(t *testing.T) {
 	c := migrationClient(t, func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/book":
-			fmt.Fprint(w, `{"asset_id":"42","market":"m","tick_size":"0.01","min_order_size":"5","neg_risk":false,"asks":[{"price":"0.9","size":"200"},{"price":"0.1","size":"10"}]}`)
+			_, _ = fmt.Fprint(w, `{"asset_id":"42","market":"m","tick_size":"0.01","min_order_size":"5","neg_risk":false,"asks":[{"price":"0.9","size":"200"},{"price":"0.1","size":"10"}]}`)
 		case "/clob-markets/m":
-			fmt.Fprint(w, `{"c":"m","t":[{"t":"42"}],"fd":{"r":"0.05","e":1}}`)
+			_, _ = fmt.Fprint(w, `{"c":"m","t":[{"t":"42"}],"fd":{"r":"0.05","e":1}}`)
 		case "/tick-size/42":
-			fmt.Fprint(w, `{"minimum_tick_size":"0.01"}`)
+			_, _ = fmt.Fprint(w, `{"minimum_tick_size":"0.01"}`)
 		case "/neg-risk":
-			fmt.Fprint(w, `{"neg_risk":false}`)
+			_, _ = fmt.Fprint(w, `{"neg_risk":false}`)
 		default:
 			t.Error(r.URL)
 		}
@@ -350,7 +350,7 @@ func TestPreviewRetainsDepthBudgetAndLimits(t *testing.T) {
 func TestPreviewRequestedDepthAndMinimumShares(t *testing.T) {
 	for _, second := range []string{"", `,{"price":"0.6","size":"30"}`} {
 		c := migrationClient(t, func(w http.ResponseWriter, r *http.Request) {
-			fmt.Fprintf(w, `{"asset_id":"42","tick_size":"0.1","neg_risk":false,"min_order_size":5,
+			_, _ = fmt.Fprintf(w, `{"asset_id":"42","tick_size":"0.1","neg_risk":false,"min_order_size":5,
 			"asks":[{"price":"0.5","size":"10"}%s],"bids":[{"price":"0.4","size":"20"}]}`, second)
 		})
 		args := MarketOrderArgsV2{TokenID: "42", Side: Buy, Amount: "5.009"}
@@ -392,7 +392,7 @@ func TestPreviewRequestedDepthAndMinimumShares(t *testing.T) {
 func TestMarketDepthMinimumAndPreviewLimits(t *testing.T) {
 	for _, min := range []string{"", `,"min_order_size":null`, `,"min_order_size":"0"`, `,"min_order_size":-1`, `,"min_order_size":""`} {
 		c := migrationClient(t, func(w http.ResponseWriter, r *http.Request) {
-			fmt.Fprintf(w, `{"asset_id":"42","neg_risk":false,"tick_size":"0.1","asks":[{"price":"0.9","size":"50"}]%s}`, min)
+			_, _ = fmt.Fprintf(w, `{"asset_id":"42","neg_risk":false,"tick_size":"0.1","asks":[{"price":"0.9","size":"50"}]%s}`, min)
 		})
 		args := MarketOrderArgsV2{TokenID: "42", Side: Buy, Amount: "0.01", AutoPrice: true}
 		p := MarketOrderPreview{MakerAmount: "old"}
@@ -413,7 +413,7 @@ func TestMarketDepthMinimumAndPreviewLimits(t *testing.T) {
 		{"5.009", `[{"price":"0.5","size":"10"},{"price":"0.6","size":"0"}]`, "0.5", "", true},
 	} {
 		c := migrationClient(t, func(w http.ResponseWriter, r *http.Request) {
-			fmt.Fprintf(w, `{"asset_id":"42","neg_risk":false,"min_order_size":"5","tick_size":"0.1","asks":%s}`, tc.asks)
+			_, _ = fmt.Fprintf(w, `{"asset_id":"42","neg_risk":false,"min_order_size":"5","tick_size":"0.1","asks":%s}`, tc.asks)
 		})
 		args := MarketOrderArgsV2{TokenID: "42", Side: Buy, Amount: tc.amount}
 		var p MarketOrderPreview
@@ -431,9 +431,9 @@ func TestMarketFeeRoundingAndConservativeBudget(t *testing.T) {
 	c := migrationClient(t, func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/book":
-			fmt.Fprint(w, `{"asset_id":"42","market":"m","tick_size":"0.001","min_order_size":"5","neg_risk":false,"asks":[{"price":"0.333","size":"50"}]}`)
+			_, _ = fmt.Fprint(w, `{"asset_id":"42","market":"m","tick_size":"0.001","min_order_size":"5","neg_risk":false,"asks":[{"price":"0.333","size":"50"}]}`)
 		case "/clob-markets/m":
-			fmt.Fprint(w, `{"c":"m","t":[{"t":"42"}],"fd":{"r":0.05,"e":1}}`)
+			_, _ = fmt.Fprint(w, `{"c":"m","t":[{"t":"42"}],"fd":{"r":0.05,"e":1}}`)
 		default:
 			t.Error("unexpected request", r.URL)
 		}
