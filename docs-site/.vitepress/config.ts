@@ -3,7 +3,7 @@ import { defineConfig } from 'vitepress'
 export default defineConfig({
   lang: 'en-US',
   title: 'Polymarket Go Client',
-  description: 'Go SDK for Polymarket — CLOB v2, Combo RFQ, Relayer, Data v2, Gamma, and Bridge APIs',
+  description: 'Go SDK for Polymarket Predictions and Perps',
   base: '/polymarket-client/',
   themeConfig: {
     nav: [
@@ -45,6 +45,7 @@ export default defineConfig({
           { text: 'clob', link: '/api/clob' },
           { text: 'clob/ws & polybolt', link: '/api/ws' },
           { text: 'combo & combo/ws', link: '/api/combo' },
+          { text: 'perps & perps/ws', link: '/api/perps' },
           { text: 'relayer', link: '/api/relayer' },
           { text: 'data', link: '/api/data' },
           { text: 'gamma', link: '/api/gamma' },

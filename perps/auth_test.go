@@ -62,12 +62,12 @@ func TestProxyLifecycle(t *testing.T) {
 				r.Header.Get(secretHeader) != "" {
 				t.Error("invalid registration request")
 			}
-			fmt.Fprint(w, `{"registered":true}`)
+			_, _ = fmt.Fprint(w, `{"registered":true}`)
 		case "/v1/account/credentials":
 			if r.Method != http.MethodGet || r.Header.Get(proxyHeader) != testProxy || r.Header.Get(secretHeader) != secret {
 				t.Error("invalid credential metadata request")
 			}
-			fmt.Fprintf(w, `{"address":%q,"keys":[{"proxy":%q,"expiry":%d,"label":"read-only:local"}]}`,
+			_, _ = fmt.Fprintf(w, `{"address":%q,"keys":[{"proxy":%q,"expiry":%d,"label":"read-only:local"}]}`,
 				strings.ToLower(owner), strings.ToLower(testProxy), expiry-1)
 		case proxyPath:
 			if r.Header.Get(secretHeader) != "" {
@@ -90,13 +90,13 @@ func TestProxyLifecycle(t *testing.T) {
 					t.Errorf("create request = %+v", body)
 				}
 				td = createProxyTypedData(137, testProxy, expiry, *body.Salt, body.Timestamp)
-				fmt.Fprintf(w, `{"status":"ok","secret":%q}`, secret)
+				_, _ = fmt.Fprintf(w, `{"status":"ok","secret":%q}`, secret)
 			case http.MethodDelete:
 				if body.Operation.Type != "deleteProxy" || body.Operation.Args.Owner != "" || body.Operation.Args.Expiry != 0 {
 					t.Errorf("revoke request = %+v", body)
 				}
 				td = deleteProxyTypedData(137, testProxy, *body.Salt, body.Timestamp)
-				fmt.Fprint(w, `{"status":"ok"}`)
+				_, _ = fmt.Fprint(w, `{"status":"ok"}`)
 			default:
 				t.Errorf("unexpected method %s", r.Method)
 				return
@@ -137,6 +137,88 @@ func TestProxyLifecycle(t *testing.T) {
 	}
 }
 
+func TestProxyCredentialExpiryUnits(t *testing.T) {
+	t.Parallel()
+	future := time.Now().Add(time.Hour)
+	past := future.Add(-2 * time.Hour)
+	for _, tc := range []struct {
+		name   string
+		wire   int64
+		millis int64
+		err    error
+	}{
+		{name: "future milliseconds", wire: future.UnixMilli(), millis: future.UnixMilli()},
+		{name: "future nanoseconds", wire: future.UnixNano(), millis: future.UnixMilli()},
+		{name: "expired milliseconds", wire: past.UnixMilli(), millis: past.UnixMilli(), err: ErrCredentialsExpired},
+		{name: "expired nanoseconds", wire: past.UnixNano(), millis: past.UnixMilli(), err: ErrCredentialsExpired},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			transport := tradeTestTransport(func(r *http.Request) (*http.Response, error) {
+				checkStage4Request(t, r, http.MethodGet, "/v1/account/credentials", true, "")
+				body := fmt.Sprintf(`{"address":%q,"keys":[{"proxy":%q,"expiry":%d}]}`, testOwner, testProxy, tc.wire)
+				return jsonTestResponse(http.StatusOK, body), nil
+			})
+			c := New(Config{HTTPClient: &http.Client{Transport: transport}, Credentials: stage4Credentials()})
+			var info CredentialInfo
+			if err := c.GetCredentials(t.Context(), &info); err != nil || len(info.Keys) != 1 || info.Keys[0].Expiry != tc.millis {
+				t.Errorf("proxy metadata = %+v, %v; want expiry %d ms", info, err, tc.millis)
+			}
+			prior := Credentials{Expiry: 42}
+			verified := prior
+			err := c.ValidateCredentials(t.Context(), testOwner, &verified)
+			if !errors.Is(err, tc.err) {
+				t.Errorf("ValidateCredentials error = %v; want %v", err, tc.err)
+			}
+			if tc.err == nil {
+				if verified.Expiry != tc.millis || verified.Proxy != testProxy || verified.Secret != stage4Secret {
+					t.Errorf("verified credentials expiry = %d; want %d ms with original credentials", verified.Expiry, tc.millis)
+				}
+			} else if verified != prior {
+				t.Errorf("expired metadata changed the output expiry to %d", verified.Expiry)
+			}
+			cached := stage4Credentials()
+			cached.Expiry = tc.wire
+			if err := cached.Validate(); !errors.Is(err, tc.err) {
+				t.Errorf("cached credentials validation = %v; want %v", err, tc.err)
+			}
+		})
+	}
+}
+
+func TestGetCredentialsRejectsIncompleteProxyRows(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, keys string
+		valid      bool
+		count      int
+	}{
+		{name: "null key", keys: `[null]`},
+		{name: "missing expiry", keys: `[{"proxy":"` + testProxy + `"}]`},
+		{name: "null expiry", keys: `[{"proxy":"` + testProxy + `","expiry":null}]`},
+		{name: "invalid proxy address", keys: `[{"proxy":"invalid","expiry":0}]`},
+		{name: "explicit zero expiry", keys: `[{"proxy":"` + testProxy + `","expiry":0}]`, valid: true, count: 1},
+		{name: "empty key list", keys: `[]`, valid: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tr := tradeTestTransport(func(r *http.Request) (*http.Response, error) {
+				checkStage4Request(t, r, http.MethodGet, "/v1/account/credentials", true, "")
+				return jsonTestResponse(http.StatusOK, `{"address":"`+testOwner+`","keys":`+tc.keys+`}`), nil
+			})
+			client := New(Config{HTTPClient: &http.Client{Transport: tr}, Credentials: stage4Credentials()})
+			out := CredentialInfo{Address: testProxy, Keys: []ProxyKey{{Proxy: testProxy, Expiry: 42}}}
+			err := client.GetCredentials(t.Context(), &out)
+			if tc.valid {
+				if err != nil || out.Address != testOwner || out.Keys == nil || len(out.Keys) != tc.count ||
+					(tc.count == 1 && (out.Keys[0].Proxy != testProxy || out.Keys[0].Expiry != 0)) {
+					t.Fatalf("valid proxy metadata = %+v, %v", out, err)
+				}
+			} else if err == nil || out.Address != testProxy || len(out.Keys) != 1 || out.Keys[0].Expiry != 42 {
+				t.Fatalf("invalid proxy metadata changed output: %+v, %v", out, err)
+			}
+		})
+	}
+}
+
 func TestProxyWriteUnknownResult(t *testing.T) {
 	signer, err := ParsePrivateKey(testKey)
 	if err != nil {
@@ -171,6 +253,52 @@ func TestProxyWriteUnknownResult(t *testing.T) {
 	}
 }
 
+func TestProxyWriteAcknowledgements(t *testing.T) {
+	t.Parallel()
+	signer, err := ParsePrivateKey(testKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name    string
+		body    string
+		code    string
+		unknown bool
+	}{
+		{name: "contradictory", body: `{"status":"ok","error":"service_unavailable","secret":"new-secret"}`, unknown: true},
+		{name: "internal error", body: `{"status":"err","error":"internal_error"}`, code: "internal_error", unknown: true},
+		{name: "service unavailable", body: `{"status":"err","error":"service_unavailable"}`, code: "service_unavailable", unknown: true},
+		{name: "signature already used", body: `{"status":"err","error":"signature_already_used"}`, code: "signature_already_used", unknown: true},
+		{name: "known rejection", body: `{"status":"err","error":"invalid_signature"}`, code: "invalid_signature"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = fmt.Fprint(w, tc.body)
+			}))
+			defer srv.Close()
+			c := New(Config{Host: srv.URL})
+			prior := Credentials{Proxy: testOwner, Secret: "prior", Expiry: 42}
+			out := prior
+			check := func(operation string, err error) {
+				t.Helper()
+				if err == nil || errors.Is(err, ErrProxyResultUnknown) != tc.unknown {
+					t.Errorf("%s: unexpected error %v", operation, err)
+				}
+				if tc.code != "" {
+					if api, ok := errors.AsType[*APIError](err); !ok || api.Code != tc.code {
+						t.Errorf("%s: expected API rejection %q, got %v", operation, tc.code, err)
+					}
+				}
+			}
+			check("create", c.CreateProxy(t.Context(), &CreateProxyParams{Signer: signer, Proxy: testProxy}, &out))
+			if out != prior {
+				t.Error("create changed credentials on an invalid acknowledgement")
+			}
+			check("revoke", c.RevokeProxy(t.Context(), &RevokeProxyParams{Signer: signer, Proxy: testProxy}))
+		})
+	}
+}
+
 func TestPrivateHTTPCredentialIsolation(t *testing.T) {
 	const secret = "mock-header-secret"
 	redirect := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -183,12 +311,12 @@ func TestPrivateHTTPCredentialIsolation(t *testing.T) {
 			if r.Header.Get(secretHeader) != "" || r.Header.Get(proxyHeader) != "" {
 				t.Error("public request sent credentials")
 			}
-			fmt.Fprint(w, `{"status":"ok"}`)
+			_, _ = fmt.Fprint(w, `{"status":"ok"}`)
 		case "/v1/account/portfolio":
 			http.Redirect(w, r, redirect.URL, http.StatusTemporaryRedirect)
 		case "/v1/account/balances":
 			w.WriteHeader(http.StatusUnauthorized)
-			fmt.Fprintf(w, `{"error":"unauthorized","message":%q}`, secret)
+			_, _ = fmt.Fprintf(w, `{"error":"unauthorized","message":%q}`, secret)
 		default:
 			t.Errorf("unexpected request %s", r.URL)
 		}

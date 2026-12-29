@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/bububa/polymarket-client/internal/polyhttp"
+	"github.com/bububa/polymarket-client/shared"
 )
 
 // DefaultHost is the production Perps HTTP API URL.
@@ -29,7 +30,8 @@ type Client struct {
 
 // Config configures the HTTP client. The zero value uses the production API.
 type Config struct {
-	Host       string
+	Host string
+	// HTTPClient supplies the transport settings. Public requests ignore its cookie jar.
 	HTTPClient *http.Client
 	UserAgent  string
 	// Credentials enable private reads. New copies the value; public reads
@@ -53,9 +55,11 @@ func New(config Config) *Client {
 	if config.UserAgent == "" {
 		config.UserAgent = "polymarket-client-go/perps"
 	}
+	publicHTTP := *config.HTTPClient
+	publicHTTP.Jar = nil
 	public := &polyhttp.Client{
 		BaseURL:    host,
-		HTTPClient: config.HTTPClient,
+		HTTPClient: &publicHTTP,
 		UserAgent:  config.UserAgent,
 		OnResponse: config.OnResponse,
 	}
@@ -128,7 +132,7 @@ func requestInto[T any](
 }
 
 func getList[T any](ctx context.Context, c *Client, route string, query url.Values) ([]T, error) {
-	var out []T
+	var out shared.Slice[T]
 	if err := getInto(ctx, c, route, query, &out); err != nil {
 		return nil, err
 	}

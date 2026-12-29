@@ -1,6 +1,6 @@
 # Perps 行情 API
 
-`perps` 提供公开 HTTP 行情；`perps/ws` 提供公开 WebSocket 行情。两者均不需要凭证。开发范围和后续阶段见 [Perps API 开发文档](perps-development.md)。
+`perps` 提供公开 HTTP 行情；`perps/ws` 提供公开 WebSocket 行情。两者均不需要凭证。私有查询见[账户与资金指南](perps-account.md)，交易命令见[交易指南](perps-trading.md)。
 
 ## 快速开始
 
@@ -84,7 +84,7 @@ go test ./perps/ws -run '^ExampleClient_Subscribe$'
 | `exchange` | `GetExchange` | 交易所和撮合引擎信息 |
 | `assets` | `GetAssets` | 抵押资产列表 |
 | `instruments` | `GetInstruments` | 可按 `instrument_id`、`instrument_type`、`category` 筛选；显式 ID 可查询已结算合约 |
-| `tickers` | `GetTickers` | 可选 `instrument_id`；保留网关返回的份额版本和定价状态 |
+| `tickers` | `GetTickers`、`GetFilteredTickers` | 可选 `instrument_id`；`GetFilteredTickers` 也可按区分大小写的 `symbol` 筛选；保留份额版本和定价状态 |
 | `statistics` | `GetStatistics` | 可选 `instrument_id`；返回匹配合约的 24 小时统计和内嵌 K 线 |
 | `bbo` | `GetBBO` | 可选 `instrument_id`；返回最优买卖价 |
 | `book` | `GetBook` | 必填 `instrument_id`；深度 `10/100/500/1000`，省略时由服务器决定 |
@@ -98,8 +98,15 @@ go test ./perps/ws -run '^ExampleClient_Subscribe$'
 | `book-depth` | `GetBookDepthHistory` | 合约、周期、开始时间必填；时间窗口分页，不接受 `cursor` |
 | `trades` | `GetRecentTrades` | 合约必填，时间窗口可选；支持 `asc` 和 `desc`（默认），续页保留时间窗口、排序及原始 `cursor` |
 | `funding` | `GetFundingHistory` | 合约必填，时间窗口可选；返回 `data`、`more` |
+| `capabilities` | `GetCapabilities` | 网关公布的路由、查询选项、WS 频道和请求功能 |
+| `markets` | `GetMarkets` | 支持合约列表、精选列表及可选的 `sparkline`、`totals` |
+| `curated-lists` | `GetCuratedLists` | 列出 `GetMarkets` 可用的精选列表及活跃合约 |
+| `copy` | `GetCopy` | 按精确键或前缀及语言查询网关发布的文案 |
+| `stock-splits` | `GetStockSplits` | 可选 `instrument_id`；返回拆股及相关维护事件 |
+| `largest-positions` | `GetLargestPositions` | `limit` 默认 10、最多 100；`offset + limit` 不超过 1000 |
+| `odds-references` | `GetOddsReferences` | 读取公开 Odds 引用及各市场容量；支持合约和方向过滤 |
 
-价格、数量、资金费率等使用字符串保留十进制精度。空盘口的一侧可返回空数组，缺失的统计值用 `nil` 表示。必填时间是 Unix 毫秒；可选时间和合约 ID 用指针区分省略与显式 `0`。当网关提供 `ShareUnitVersion` 时，合并拆股前后的 REST 或 WS 行情前先核对版本。ticker 和指数的 `PricingStatus` 描述当前定价模式及限制。
+价格、数量、资金费率等使用字符串保留十进制精度。空盘口的一侧可返回空数组，缺失的统计值用 `nil` 表示。必填时间是 Unix 毫秒；可选时间和合约 ID 用指针区分省略与显式 `0`。合约、REST/WS ticker 和指数保留网关返回的 `Sequence`、`ShareUnitVersion`、`SplitPhase`、`Frozen` 和 `PriceObservedAt`，可核对快照顺序、份额单位、维护阶段及价格新鲜度。`GetStockSplits` 也保留快照序号。ticker 和指数的 `PricingStatus` 描述当前定价模式及限制。
 
 ## WebSocket 对照
 
@@ -113,6 +120,7 @@ go test ./perps/ws -run '^ExampleClient_Subscribe$'
 | `TopicKlines` | `klines::<id>::<interval>` | `KlinesEvent`；支持 `1s`、`1m`、`5m`、`15m`、`30m`、`1h`、`4h`、`6h`、`12h`、`1d`、`1w` |
 | `TopicTickers` | `tickers::<id>`、`tickers::all` | `TickersEvent`；`InstrumentID: nil` 订阅全部 |
 | `TopicStatistics` | `statistics::<id>`、`statistics::all` | `StatisticsEvent`；`InstrumentID: nil` 订阅全部 |
+| `TopicCorporateActions` | `corporate-actions::<id>` | `CorporateActionEvent`；份额变更后同时更新持仓和行情 |
 
 - `Subscribe` / `Unsubscribe` 的返回结果与实际发送的频道一一对应，顺序一致。重复操作跳过，混合成功和失败保留所有 ACK；可用 `errors.As` 提取 `*ws.SubscriptionError`。
 - 默认每 25 秒发 JSON ping，65 秒无消息则重连。自动重连仅恢复最后确认的订阅；恢复后先发 `ResyncEvent` 再发新行情，包括在恢复确认前收到的更新。`ResyncEvent.RejectedSubscriptions` 列出恢复失败、可显式重新订阅的频道，其余频道继续工作。若恢复期间的缓存溢出，客户端会报告 `ErrEventBufferFull` 并用 `ResyncEvent` 标记缺口。盘口使用新快照；需要连续成交历史时，通过 HTTP 按需补读。关闭客户端会停止重连并释放挂起请求。
@@ -120,7 +128,7 @@ go test ./perps/ws -run '^ExampleClient_Subscribe$'
 
 ## 规范与官方 SDK 差异
 
-- [OpenAPI](https://docs.polymarket.com/api-spec/perps-openapi.json) 的 `book-depth` 虽列出 `cursor`，但说明任何值都会被拒绝；Go 不暴露这个参数。官方 SDK 为部分时间窗口查询合成自己的续页游标；Go 返回服务端的 `more`，并为 `book-history` 和 `trades` 透传服务端签发的 `cursor`。`trades` 的游标支持已通过公开 API 验证，当前 OpenAPI 尚未列出。
+- `book-history` 和 `trades` 使用服务器返回的 `Cursor`；续页保留原查询条件。`book-depth` 和历史资金费率使用时间窗口续页，不发送 `cursor`。`GetRecentTrades` 会校验成交字段和合约 ID；`GetFundingHistory` 会校验费率和时间戳。校验失败时保留调用方已有的分页结果。
 - [TypeScript](https://github.com/Polymarket/ts-sdk/blob/4e6c363532876956054865efe5648f4b5e4e2f93/packages/client/src/actions/perps.ts) 和 [Python](https://github.com/Polymarket/py-sdk/blob/8d7f6a75524375a5fcbf08cea9d137c0d262021a/src/polymarket/_internal/actions/perps/public.py) 的 ticker helper 会合并 ticker 和统计数据；Go 两个方法各对应一条路由。如果网关忽略 `/statistics` 的 `instrument_id`，Go 会在解码后筛选结果。按合约查询有效费率的 `instrument_id` 见[官方更新日志](https://docs.polymarket.com/changelog/perps#oct-29-2026)。
 - [AsyncAPI](https://docs.polymarket.com/asyncapi-perps.json) 的部分 ACK 示例使用空数组；实际公开网关返回与频道一一对应的结果。Go 按请求 ID 匹配 ACK，也接受覆盖整个订阅请求的对象 ACK。结果缺失时恢复到最后确认的订阅集合。
 - `::all` 订阅可收到逐合约单对象帧；解码器也接受 AsyncAPI 示例中的 `::all` 数组帧。盘口深度和 K 线周期以[盘口参考](https://docs.polymarket.com/api-reference/wss/perps-book)和[实时行情指南](https://docs.polymarket.com/perps/realtime-updates)的 API 契约为准。

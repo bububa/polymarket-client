@@ -2,9 +2,12 @@ package perps
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/url"
 	"strconv"
+
+	"github.com/bububa/polymarket-client/shared"
 )
 
 // LeaderboardWindow selects a UTC-anchored ranking interval.
@@ -39,12 +42,14 @@ type LeaderboardParams struct {
 // LeaderboardEntry is an account's ranking and performance. An unranked
 // account requested by address has no rank.
 type LeaderboardEntry struct {
-	Rank         *uint64 `json:"rank,omitempty"`
-	Account      string  `json:"account,omitempty"`
-	PnL          string  `json:"pnl,omitempty"`
-	Notional     string  `json:"notional,omitempty"`
-	AccountValue string  `json:"account_value,omitempty"`
-	ROI          string  `json:"roi,omitempty"`
+	Rank              *uint64        `json:"rank,omitempty"`
+	Account           string         `json:"account,omitempty"`
+	PnL               string         `json:"pnl,omitempty"`
+	Notional          string         `json:"notional,omitempty"`
+	AccountValue      string         `json:"account_value,omitempty"`
+	ROI               string         `json:"roi,omitempty"`
+	InstrumentsTraded *uint64        `json:"instruments_traded,omitempty"`
+	TopInstrumentIDs  []InstrumentID `json:"top_instrument_ids,omitempty"`
 }
 
 // Leaderboard is one page of the global Perps leaderboard.
@@ -55,6 +60,21 @@ type Leaderboard struct {
 	Total     uint64             `json:"total,omitempty"`
 	Entries   []LeaderboardEntry `json:"entries,omitempty"`
 	Account   *LeaderboardEntry  `json:"account,omitempty"`
+}
+
+// UnmarshalJSON decodes a leaderboard page.
+func (l *Leaderboard) UnmarshalJSON(data []byte) error {
+	type leaderboard Leaderboard
+	response := struct {
+		leaderboard
+		Entries shared.Slice[LeaderboardEntry] `json:"entries,omitempty"`
+	}{leaderboard: leaderboard(*l), Entries: l.Entries}
+	if err := json.Unmarshal(data, &response); err != nil {
+		return err
+	}
+	response.leaderboard.Entries = response.Entries
+	*l = Leaderboard(response.leaderboard)
+	return nil
 }
 
 // GetLeaderboard retrieves a page of the anonymous global leaderboard.
@@ -101,12 +121,15 @@ type CompetitionSummary struct {
 	PrizeAssetID     uint64 `json:"prize_asset_id,omitempty"`
 	Internal         bool   `json:"internal,omitempty"`
 	AwardKind        string `json:"award_kind,omitempty"`
+	Featured         *bool  `json:"featured,omitempty"`
+	Slug             string `json:"slug,omitempty"`
 }
 
 // CompetitionList includes the exchange's suggested live and landing competition.
 type CompetitionList struct {
 	Timestamp int64                `json:"timestamp,omitempty"`
 	LiveID    *uint64              `json:"live_competition_id,omitempty"`
+	LiveIDs   []uint64             `json:"live_competition_ids,omitempty"`
 	LandingID *uint64              `json:"landing_competition_id,omitempty"`
 	Items     []CompetitionSummary `json:"competitions,omitempty"`
 }
@@ -129,11 +152,13 @@ type Competition struct {
 	ScoringVersion           uint64                 `json:"scoring_version,omitempty"`
 	Award                    *CompetitionAward      `json:"award,omitempty"`
 	TotalTickets             *uint64                `json:"total_tickets,omitempty"`
+	RequiresPositivePnL      *bool                  `json:"requires_positive_pnl,omitempty"`
 }
 
 // CompetitionAward describes how prizes are awarded, including lottery ticket rules.
 type CompetitionAward struct {
 	Kind                 string  `json:"kind,omitempty"`
+	ScoreFormula         string  `json:"score_formula,omitempty"`
 	TicketRule           string  `json:"ticket_rule,omitempty"`
 	TicketUnit           string  `json:"ticket_unit,omitempty"`
 	MaxTicketsPerAccount *uint64 `json:"max_tickets_per_account,omitempty"`
@@ -172,26 +197,29 @@ type CompetitionLeaderboard struct {
 	Total         uint64             `json:"total,omitempty"`
 	Offset        uint64             `json:"offset,omitempty"`
 	FinalResults  bool               `json:"final_results,omitempty"`
+	NextUpdateAt  *int64             `json:"next_update_at,omitempty"`
 	Entries       []CompetitionEntry `json:"entries,omitempty"`
 }
 
 // CompetitionEntry holds an account's performance and optional ranking and payout.
 type CompetitionEntry struct {
-	Rank          *uint64 `json:"rank,omitempty"`
-	Tickets       *uint64 `json:"tickets,omitempty"`
-	Account       string  `json:"account,omitempty"`
-	Score         string  `json:"score,omitempty"`
-	PnL           string  `json:"pnl,omitempty"`
-	RealizedPnL   string  `json:"realized_pnl,omitempty"`
-	UnrealizedPnL string  `json:"unrealized_pnl,omitempty"`
-	Volume        string  `json:"volume,omitempty"`
-	BoostedVolume string  `json:"boosted_volume,omitempty"`
-	FirstFillAt   *int64  `json:"first_fill_at,omitempty"`
-	Qualified     *bool   `json:"qualified,omitempty"`
-	Prize         *string `json:"prize,omitempty"`
-	RowState      string  `json:"row_state,omitempty"`
-	PayoutTxHash  *string `json:"payout_tx_hash,omitempty"`
-	PaidAt        *int64  `json:"paid_at,omitempty"`
+	Rank              *uint64        `json:"rank,omitempty"`
+	Tickets           *uint64        `json:"tickets,omitempty"`
+	Account           string         `json:"account,omitempty"`
+	Score             string         `json:"score,omitempty"`
+	PnL               string         `json:"pnl,omitempty"`
+	RealizedPnL       string         `json:"realized_pnl,omitempty"`
+	UnrealizedPnL     string         `json:"unrealized_pnl,omitempty"`
+	Volume            string         `json:"volume,omitempty"`
+	BoostedVolume     string         `json:"boosted_volume,omitempty"`
+	FirstFillAt       *int64         `json:"first_fill_at,omitempty"`
+	Qualified         *bool          `json:"qualified,omitempty"`
+	Prize             *string        `json:"prize,omitempty"`
+	RowState          string         `json:"row_state,omitempty"`
+	PayoutTxHash      *string        `json:"payout_tx_hash,omitempty"`
+	PaidAt            *int64         `json:"paid_at,omitempty"`
+	InstrumentsTraded *uint64        `json:"instruments_traded,omitempty"`
+	TopInstrumentIDs  []InstrumentID `json:"top_instrument_ids,omitempty"`
 }
 
 // CompetitionAccount is an account's standing and positions at the start of a competition.
@@ -200,6 +228,7 @@ type CompetitionAccount struct {
 	CompetitionID         uint64                      `json:"competition_id,omitempty"`
 	Status                string                      `json:"status,omitempty"`
 	UpdatedAt             *int64                      `json:"updated_at,omitempty"`
+	NextUpdateAt          *int64                      `json:"next_update_at,omitempty"`
 	Fees                  string                      `json:"fees,omitempty"`
 	Funding               string                      `json:"funding,omitempty"`
 	MinVolume             string                      `json:"min_volume,omitempty"`
@@ -219,17 +248,22 @@ type CompetitionLockedPosition struct {
 
 // CompetitionWidget reports the live competition, if any, and optional account progress.
 type CompetitionWidget struct {
+	NextUpdateAt          *int64  `json:"next_update_at,omitempty"`
 	Timestamp             int64   `json:"timestamp,omitempty"`
 	CompetitionID         *uint64 `json:"competition_id,omitempty"`
 	Number                *uint64 `json:"number,omitempty"`
 	EndTime               *int64  `json:"end_time,omitempty"`
 	Rank                  *uint64 `json:"rank,omitempty"`
 	Qualified             *bool   `json:"qualified,omitempty"`
+	Tickets               *uint64 `json:"tickets,omitempty"`
+	RowState              string  `json:"row_state,omitempty"`
 	Volume                string  `json:"volume,omitempty"`
 	MinVolume             string  `json:"min_volume,omitempty"`
 	QualificationProgress string  `json:"qualification_progress,omitempty"`
 	SpotsFromPrizeZone    *int64  `json:"spots_from_prize_zone,omitempty"`
 	UpdatedAt             *int64  `json:"updated_at,omitempty"`
+	// RescorePending preserves the optional gateway value, which is outside the public schema.
+	RescorePending json.RawMessage `json:"rescore_pending,omitempty"`
 }
 
 // GetCompetitions retrieves the public competition list. An optional address
@@ -242,7 +276,16 @@ func (c *Client) GetCompetitions(ctx context.Context, address string, out *Compe
 	if err := setOptionalAddress(q, address); err != nil {
 		return err
 	}
-	return getInto(ctx, c, "competitions", q, out)
+	var response struct {
+		CompetitionList
+		Items shared.Slice[CompetitionSummary] `json:"competitions,omitempty"`
+	}
+	if err := getInto(ctx, c, "competitions", q, &response); err != nil {
+		return err
+	}
+	response.CompetitionList.Items = response.Items
+	*out = response.CompetitionList
+	return nil
 }
 
 // GetCompetition retrieves the details of one public competition.
@@ -254,7 +297,18 @@ func (c *Client) GetCompetition(ctx context.Context, id uint64, out *Competition
 	if err != nil {
 		return err
 	}
-	return getInto(ctx, c, "competition", q, out)
+	var response struct {
+		Competition
+		Markets    shared.Slice[CompetitionMarket]    `json:"markets,omitempty"`
+		PrizeTiers shared.Slice[CompetitionPrizeTier] `json:"prize_tiers,omitempty"`
+	}
+	if err := getInto(ctx, c, "competition", q, &response); err != nil {
+		return err
+	}
+	response.Competition.Markets = response.Markets
+	response.Competition.PrizeTiers = response.PrizeTiers
+	*out = response.Competition
+	return nil
 }
 
 // GetCompetitionLeaderboard retrieves a page of a competition's standings.
@@ -278,7 +332,16 @@ func (c *Client) GetCompetitionLeaderboard(
 		q.Set("include_unqualified", strconv.FormatBool(*params.IncludeUnqualified))
 	}
 	setOptionalQuery(q, "cohort", params.Cohort)
-	return getInto(ctx, c, "competition/leaderboard", q, out)
+	var response struct {
+		CompetitionLeaderboard
+		Entries shared.Slice[CompetitionEntry] `json:"entries,omitempty"`
+	}
+	if err := getInto(ctx, c, "competition/leaderboard", q, &response); err != nil {
+		return err
+	}
+	response.CompetitionLeaderboard.Entries = response.Entries
+	*out = response.CompetitionLeaderboard
+	return nil
 }
 
 // GetCompetitionAccount retrieves the public standing of one account.
@@ -294,7 +357,16 @@ func (c *Client) GetCompetitionAccount(ctx context.Context, id uint64, address s
 		return errors.New("perps: valid competition account address is required")
 	}
 	q.Set("address", address)
-	return getInto(ctx, c, "competition/account", q, out)
+	var response struct {
+		CompetitionAccount
+		LockedPositions shared.Slice[CompetitionLockedPosition] `json:"locked_positions,omitempty"`
+	}
+	if err := getInto(ctx, c, "competition/account", q, &response); err != nil {
+		return err
+	}
+	response.CompetitionAccount.LockedPositions = response.LockedPositions
+	*out = response.CompetitionAccount
+	return nil
 }
 
 // GetCompetitionWidget retrieves live competition data and optional account progress.

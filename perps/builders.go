@@ -2,6 +2,7 @@ package perps
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -10,6 +11,9 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/bububa/polymarket-client/perps/internal/wire"
+	"github.com/bububa/polymarket-client/shared"
 
 	"github.com/shopspring/decimal"
 )
@@ -101,7 +105,7 @@ func (c *Client) GetBuilderApprovals(ctx context.Context, builder string) ([]Bui
 		q.Set("builder", builder)
 	}
 	var result struct {
-		Data []BuilderApproval `json:"data,omitempty"`
+		Data shared.Slice[json.RawMessage] `json:"data,omitempty"`
 	}
 	if err := accountGet(ctx, c, "builder-approvals", q, &result); err != nil {
 		return nil, err
@@ -109,7 +113,22 @@ func (c *Client) GetBuilderApprovals(ctx context.Context, builder string) ([]Bui
 	if result.Data == nil {
 		return nil, errors.New("perps: builder approvals response requires data")
 	}
-	return result.Data, nil
+	approvals, err := wire.DecodeRows[BuilderApproval](result.Data, "builder approval",
+		"trader", "builder", "max_fee_rate", "approval_version", "timestamp", "sequence")
+	if err != nil {
+		return nil, err
+	}
+	for i, approval := range approvals {
+		if !validAddress(approval.Trader) || !validAddress(approval.Builder) || approval.Version == 0 ||
+			(builder != "" && !strings.EqualFold(approval.Builder, builder)) {
+			return nil, fmt.Errorf("perps: invalid builder approval at index %d", i)
+		}
+		rate, err := parseTradeDecimal(approval.MaxFeeRate)
+		if err != nil || rate.IsNegative() || rate.GreaterThan(builderFeeCap) {
+			return nil, fmt.Errorf("perps: invalid fee rate for builder approval at index %d", i)
+		}
+	}
+	return approvals, nil
 }
 
 // GetBuilderEarningsSummary reads settled earnings for the authenticated Builder.
@@ -119,14 +138,56 @@ func (c *Client) GetBuilderEarningsSummary(
 	if out == nil {
 		return ErrNilOutput
 	}
-	if params == nil {
-		return accountGet(ctx, c, "builder-earnings-summary", nil, out)
+	var q url.Values
+	if params != nil {
+		var err error
+		q, err = builderEarningsQuery(&params.AccountHistoryParams, params.AsOfSequence)
+		if err != nil {
+			return err
+		}
 	}
-	q, err := builderEarningsQuery(&params.AccountHistoryParams, params.AsOfSequence)
-	if err != nil {
+	type assetRow struct {
+		BuilderEarningsAsset
+		FillCount *uint64 `json:"fill_count,omitempty"`
+	}
+	var summary struct {
+		Data                shared.Slice[assetRow] `json:"data,omitempty"`
+		StartTimestamp      *int64                 `json:"start_timestamp,omitempty"`
+		EndTimestamp        *int64                 `json:"end_timestamp,omitempty"`
+		AsOfSequence        *uint64                `json:"as_of_sequence,omitempty"`
+		TraderCount         *uint64                `json:"trader_count,omitempty"`
+		ActiveApprovalCount *uint64                `json:"active_approval_count,omitempty"`
+	}
+	if err := accountGet(ctx, c, "builder-earnings-summary", q, &summary); err != nil {
 		return err
 	}
-	return accountGet(ctx, c, "builder-earnings-summary", q, out)
+	if summary.Data == nil || summary.StartTimestamp == nil || summary.EndTimestamp == nil ||
+		summary.AsOfSequence == nil || summary.TraderCount == nil || summary.ActiveApprovalCount == nil {
+		return errors.New("perps: builder earnings summary requires data, the time window, as_of_sequence and counts")
+	}
+	if err := validateWindow(summary.StartTimestamp, summary.EndTimestamp); err != nil {
+		return fmt.Errorf("perps: invalid builder earnings summary window: %w", err)
+	}
+	if params != nil && params.AsOfSequence != nil && *summary.AsOfSequence > *params.AsOfSequence {
+		return errors.New("perps: builder earnings summary response exceeds the requested cutoff")
+	}
+	assets := make([]BuilderEarningsAsset, len(summary.Data))
+	for i, row := range summary.Data {
+		if row.FeeAsset == "" || row.FillCount == nil || row.Notional == "" || row.BuilderFee == "" {
+			return fmt.Errorf("perps: incomplete builder earnings summary row at index %d", i)
+		}
+		row.BuilderEarningsAsset.FillCount = *row.FillCount
+		assets[i] = row.BuilderEarningsAsset
+	}
+	*out = BuilderEarningsSummary{
+		Data:                assets,
+		StartTimestamp:      *summary.StartTimestamp,
+		EndTimestamp:        *summary.EndTimestamp,
+		AsOfSequence:        *summary.AsOfSequence,
+		TraderCount:         *summary.TraderCount,
+		ActiveApprovalCount: *summary.ActiveApprovalCount,
+	}
+	return nil
 }
 
 // ApproveBuilderFee submits an owner-signed approval or revocation once.
@@ -163,6 +224,8 @@ func (c *Client) ApproveBuilderFee(ctx context.Context, params *BuilderApprovalP
 	var result struct {
 		operationStatus
 		BuilderApproval
+		Timestamp *int64  `json:"timestamp,omitempty"`
+		Sequence  *uint64 `json:"sequence,omitempty"`
 	}
 	err = submitAccountWrite(ctx, c, http.MethodPost, "/v1/account/builder-approvals", payload, &result, ErrBuilderResultUnknown)
 	if err != nil {
@@ -173,20 +236,33 @@ func (c *Client) ApproveBuilderFee(ctx context.Context, params *BuilderApprovalP
 	}
 	returnedRate, rateErr := parseTradeDecimal(result.MaxFeeRate)
 	matchingAccounts := strings.EqualFold(result.Trader, owner) && strings.EqualFold(result.Builder, params.Builder)
-	if !matchingAccounts || result.Version != params.Version || rateErr != nil || !rate.Equal(returnedRate) {
+	if !matchingAccounts || result.Version != params.Version || rateErr != nil || !rate.Equal(returnedRate) ||
+		result.Timestamp == nil || result.Sequence == nil {
 		return fmt.Errorf("%w: invalid builder approval acknowledgement", ErrBuilderResultUnknown)
 	}
+	result.BuilderApproval.Timestamp = *result.Timestamp
+	result.BuilderApproval.Sequence = *result.Sequence
 	*out = result.BuilderApproval
 	return nil
 }
 
 // UpdateBuilder submits an owner-signed display name update once.
 func (c *Client) UpdateBuilder(ctx context.Context, params *UpdateBuilderParams, out *BuilderProfile) error {
+	return c.writeBuilderName(ctx, http.MethodPatch, "updateBuilder", params, out)
+}
+
+// RegisterBuilder registers the display name of a Builder owned by the signer.
+// Registering the same name again is safe; use UpdateBuilder to rename it.
+func (c *Client) RegisterBuilder(ctx context.Context, params *UpdateBuilderParams, out *BuilderProfile) error {
+	return c.writeBuilderName(ctx, http.MethodPost, "registerBuilder", params, out)
+}
+
+func (c *Client) writeBuilderName(ctx context.Context, method, operation string, params *UpdateBuilderParams, out *BuilderProfile) error {
 	if out == nil {
 		return ErrNilOutput
 	}
 	if params == nil {
-		return errors.New("perps: builder update params are required")
+		return errors.New("perps: builder name params are required")
 	}
 	name := strings.TrimSpace(params.Name)
 	if name == "" || !utf8.ValidString(name) || utf8.RuneCountInString(name) > 100 ||
@@ -198,7 +274,7 @@ func (c *Client) UpdateBuilder(ctx context.Context, params *UpdateBuilderParams,
 		return err
 	}
 	body := signedAccountBody{
-		Operation: signedAccountOperation{Type: "updateBuilder", Args: map[string]string{"name": name}},
+		Operation: signedAccountOperation{Type: operation, Args: map[string]string{"name": name}},
 		Salt:      &salt, Timestamp: time.Now().UnixMilli(),
 	}
 	payload, err := prepareAccountOp(ctx, params.Owner, &body, []any{name})
@@ -209,7 +285,7 @@ func (c *Client) UpdateBuilder(ctx context.Context, params *UpdateBuilderParams,
 		operationStatus
 		BuilderProfile
 	}
-	err = submitAccountWrite(ctx, c, http.MethodPatch, "/v1/account/builder", payload, &result, ErrBuilderResultUnknown)
+	err = submitAccountWrite(ctx, c, method, "/v1/account/builder", payload, &result, ErrBuilderResultUnknown)
 	if err != nil {
 		return err
 	}

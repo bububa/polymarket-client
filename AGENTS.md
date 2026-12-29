@@ -1,6 +1,6 @@
 # AGENTS.md — polymarket-client
 
-Go SDK for Polymarket (prediction market on Polygon). Library only — no binaries.
+Go SDK for Polymarket Predictions and Perps on Polygon. Library only — no binaries.
 
 ## Commands
 
@@ -33,6 +33,8 @@ Golden-vector generation uses Python and the official `py-clob-client-v2` refere
 | `data/`              | Read-only Data API v2 (22 `/v2/*` endpoints, cursor pagination, snake_case)                       | None                 |
 | `gamma/`             | Read-only Gamma market-data API (markets, events, search, clarifications, tiers)                  | None                 |
 | `bridge/`            | Bridge API (deposit/withdraw with `X-Builder-Code`, quotes, cursor-paginated status)              | None                 |
+| `perps/`             | Perpetual futures REST — market data, accounts, proxy management, trading, funding, and Builder | Public / proxy credentials / signer |
+| `perps/ws/`          | Perps WebSocket — public and private streams, and signed trading commands                        | Perps proxy credentials for private topics |
 | `shared/`            | Shared scalar types (`String`, `Int`, `Float64`, `Time`)                                          | —                    |
 | `internal/polyhttp/` | HTTP client with `AuthLevel` (`0=None`, `1=L1`, `2=L2`), structured `APIError` & `Retry-After`    | —                    |
 | `internal/polyauth/` | EIP-712 signing, L1/L2 header generation, low-level hash signing                                  | —                    |
@@ -100,6 +102,8 @@ L2 auth without credentials returns:
 ```text
 polymarket: api credentials are required for level 2 authenticated request
 ```
+
+Perps uses `perps.New(Config{})` and `perps/ws.New(opts...)`. Perps proxy credentials authorize private reads and subscriptions; the signer required for a write depends on the operation. See the [Perps account guide](docs/perps-account.md) and [trading guide](docs/perps-trading.md).
 
 ## Signature Types and Wallet Modes
 

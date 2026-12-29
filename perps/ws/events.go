@@ -7,6 +7,7 @@ import (
 	"fmt"
 
 	"github.com/bububa/polymarket-client/perps"
+	"github.com/bububa/polymarket-client/shared"
 )
 
 // Event is a market or account update, or a signal that state needs reconciliation.
@@ -91,6 +92,14 @@ type TradesEvent struct {
 	Trades []perps.Trade `json:",omitempty"`
 }
 
+// CorporateActionEvent announces an instrument maintenance or share-unit change.
+type CorporateActionEvent struct {
+	EventMeta
+	Action perps.CorporateAction `json:",omitzero"`
+}
+
+func (CorporateActionEvent) perpsEvent() {}
+
 // KlinesEvent contains the candles for an instrument and interval.
 type KlinesEvent struct {
 	EventMeta
@@ -115,7 +124,11 @@ type Ticker struct {
 	OpenInterest     string               `json:"oi,omitempty"`
 	FundingRate      string               `json:"fr,omitempty"`
 	NextFunding      int64                `json:"nxf,omitempty"`
+	Sequence         *uint64              `json:"sequence,omitempty"`
 	ShareUnitVersion *uint64              `json:"share_unit_version,omitempty"`
+	SplitPhase       string               `json:"split_phase,omitempty"`
+	Frozen           *bool                `json:"frozen,omitempty"`
+	PriceObservedAt  *int64               `json:"price_observed_at,omitempty"`
 	PricingStatus    *perps.PricingStatus `json:"pricing_status,omitempty"`
 }
 
@@ -173,19 +186,19 @@ func decodeEvent(msg *frame) (Event, error) {
 			Depth: sub.Depth, Bids: book.Bids, Asks: book.Asks,
 		}, nil
 	case TopicBBO:
-		var quote *Quote
-		if err := json.Unmarshal(msg.Data, &quote); err != nil {
-			return nil, err
-		}
-		if quote == nil || quote.InstrumentID != *sub.InstrumentID {
-			return nil, errors.New("invalid bbo payload for channel")
-		}
-		return BBOEvent{EventMeta: meta, Quote: *quote}, nil
+		quote, err := decodeMarketRow[Quote](msg.Data, sub.InstrumentID)
+		return BBOEvent{EventMeta: meta, Quote: quote}, err
 	case TopicTrades:
 		trades, err := decodeTrades(msg.Data, *sub.InstrumentID)
 		return TradesEvent{EventMeta: meta, Trades: trades}, err
+	case TopicCorporateActions:
+		action, err := decodeUpdate[perps.CorporateAction](msg.Data)
+		if err == nil && action.InstrumentID != *sub.InstrumentID {
+			err = errors.New("invalid corporate action instrument for channel")
+		}
+		return CorporateActionEvent{EventMeta: meta, Action: action}, err
 	case TopicKlines:
-		var klines []perps.Kline
+		var klines shared.Slice[perps.Kline]
 		if err := json.Unmarshal(msg.Data, &klines); err != nil {
 			return nil, err
 		}
@@ -208,16 +221,17 @@ func decodeEvent(msg *frame) (Event, error) {
 }
 
 func decodeTrades(data []byte, instrumentID perps.InstrumentID) ([]perps.Trade, error) {
-	var rows []*struct {
-		TradeID      uint64              `json:"tid,omitempty"`
-		InstrumentID *perps.InstrumentID `json:"iid,omitempty"`
-		Side         perps.TradeSide     `json:"side,omitempty"`
-		Price        string              `json:"p,omitempty"`
-		Quantity     string              `json:"qty,omitempty"`
-		Timestamp    int64               `json:"ts,omitempty"`
-		Hash         string              `json:"hash,omitempty"`
-		Settlement   bool                `json:"settlement,omitempty"`
-	}
+	var rows shared.Slice[struct {
+		TradeID            uint64                    `json:"tid,omitempty"`
+		InstrumentID       *perps.InstrumentID       `json:"iid,omitempty"`
+		Side               perps.TradeSide           `json:"side,omitempty"`
+		Price              string                    `json:"p,omitempty"`
+		Quantity           string                    `json:"qty,omitempty"`
+		Timestamp          int64                     `json:"ts,omitempty"`
+		Hash               string                    `json:"hash,omitempty"`
+		Settlement         bool                      `json:"settlement,omitempty"`
+		LiquidationDetails *perps.LiquidationDetails `json:"liquidation_details,omitempty"`
+	}]
 	if err := json.Unmarshal(data, &rows); err != nil {
 		return nil, err
 	}
@@ -226,13 +240,14 @@ func decodeTrades(data []byte, instrumentID perps.InstrumentID) ([]perps.Trade, 
 	}
 	trades := make([]perps.Trade, 0, len(rows))
 	for _, row := range rows {
-		if row == nil || row.InstrumentID == nil || *row.InstrumentID != instrumentID {
+		if row.InstrumentID == nil || *row.InstrumentID != instrumentID {
 			return nil, errors.New("invalid trade payload for channel")
 		}
 		trades = append(trades, perps.Trade{
 			TradeID: row.TradeID, InstrumentID: *row.InstrumentID,
 			Side: row.Side, Price: row.Price, Quantity: row.Quantity,
 			Timestamp: row.Timestamp, Hash: row.Hash, Settlement: row.Settlement,
+			LiquidationDetails: row.LiquidationDetails,
 		})
 	}
 	return trades, nil
@@ -241,7 +256,7 @@ func decodeTrades(data []byte, instrumentID perps.InstrumentID) ([]perps.Trade, 
 func decodeRows[T Ticker | Statistic](data []byte, instrumentID *perps.InstrumentID) ([]T, error) {
 	isObject := bytes.HasPrefix(bytes.TrimSpace(data), []byte("{"))
 	if instrumentID == nil && !isObject {
-		var rows []*T
+		var rows shared.Slice[json.RawMessage]
 		if err := json.Unmarshal(data, &rows); err != nil {
 			return nil, err
 		}
@@ -249,32 +264,39 @@ func decodeRows[T Ticker | Statistic](data []byte, instrumentID *perps.Instrumen
 			return nil, errors.New("all-instruments payload must be an object or array")
 		}
 		out := make([]T, 0, len(rows))
-		for _, row := range rows {
-			if row == nil {
-				return nil, errors.New("null market update")
+		for i, raw := range rows {
+			row, err := decodeMarketRow[T](raw, nil)
+			if err != nil {
+				return nil, fmt.Errorf("market update at index %d: %w", i, err)
 			}
-			out = append(out, *row)
+			out = append(out, row)
 		}
 		return out, nil
 	}
 	if !isObject {
 		return nil, errors.New("single-instrument payload must be an object")
 	}
+	row, err := decodeMarketRow[T](data, instrumentID)
+	if err != nil {
+		return nil, err
+	}
+	return []T{row}, nil
+}
+
+func decodeMarketRow[T Quote | Ticker | Statistic](data []byte, instrumentID *perps.InstrumentID) (T, error) {
+	var row T
 	var id struct {
 		InstrumentID *perps.InstrumentID `json:"iid,omitempty"`
 	}
 	if err := json.Unmarshal(data, &id); err != nil {
-		return nil, err
+		return row, err
 	}
 	if id.InstrumentID == nil {
-		return nil, errors.New("market update requires instrument id")
+		return row, errors.New("market update requires instrument id")
 	}
 	if instrumentID != nil && *id.InstrumentID != *instrumentID {
-		return nil, errors.New("market update instrument does not match channel")
+		return row, errors.New("market update instrument does not match channel")
 	}
-	var item T
-	if err := json.Unmarshal(data, &item); err != nil {
-		return nil, err
-	}
-	return []T{item}, nil
+	err := json.Unmarshal(data, &row)
+	return row, err
 }

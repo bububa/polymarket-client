@@ -70,7 +70,7 @@ func testStage4Routes(t *testing.T, routes []stage4Route) {
 				if err != nil || string(body) != tt.body {
 					t.Errorf("request body = %q, %v; want %q", body, err, tt.body)
 				}
-				fmt.Fprint(w, tt.response)
+				_, _ = fmt.Fprint(w, tt.response)
 			}))
 			defer server.Close()
 			tt.call(t, New(Config{Host: server.URL, Credentials: stage4Credentials()}))

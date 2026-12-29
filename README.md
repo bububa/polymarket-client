@@ -4,7 +4,7 @@
 [![GitHub Release](https://img.shields.io/github/v/release/bububa/polymarket-client)](https://github.com/bububa/polymarket-client/releases/latest)
 [![CI](https://github.com/bububa/polymarket-client/actions/workflows/go.yml/badge.svg)](https://github.com/bububa/polymarket-client/actions/workflows/go.yml)
 
-> Go SDK for [Polymarket](https://polymarket.com) — the decentralized prediction market platform on Polygon.
+> Go SDK for [Polymarket](https://polymarket.com) Predictions and Perps.
 
 ![banner](./docs/assets/banner.png)
 
@@ -14,9 +14,9 @@
 
 - **CLOB v2 & Protocol V2** — market data, Exchange V3 domain `"3"` signing, V2 positions, order management, wallet-wide order queries/cancels, session keys, rewards, builder APIs
 - **WebSocket & PolyBolt support** — `clob/ws` (live order book, beta v2 endpoints, `level`, 24h proactive lifetime rotation, stale detection) and `clob/ws/polybolt` (authenticated crypto/equity/TWAP prices, `market_status`, close-code-aware reconnect)
-- **Three-tier auth + readonly keys** — public (no auth), L1 (EIP-712 signatures), L2 (API key + passphrase + HMAC), plus readonly API key support
+- **CLOB authentication** — public (no auth), L1 (EIP-712 signatures), L2 (API key + passphrase + HMAC), and readonly API keys
 - **Predictions APIs** — CLOB, Data API v2 (all 22 `/v2/*` endpoints), Gamma, Combos RFQ, Relayer, Bridge
-- **Perps** — [market data](./docs/perps-market-data.md), [credentials and account reads](./docs/perps-account.md), [HTTP and WebSocket trading](./docs/perps-trading.md), and [funding, Builder, competitions, and BLP](./docs/perps-stage4.md)
+- **Perps** — [market data](./docs/perps-market-data.md), [accounts, funding, Builder, and BLP](./docs/perps-account.md), and [HTTP and WebSocket trading](./docs/perps-trading.md)
 - **Deposit wallet & Session Keys** — `POLY_1271` & ERC-6492 session-signer order signing, `GET /balance-allowance/update` (`CONDITIONAL-V2`), `WALLET-CREATE`, `WALLET` batch requests, session-signer authorization/revocation, CTF & Protocol V2 helpers
 - **CTF transaction helpers** — direct RPC, SAFE/PROXY relayer, and deposit-wallet WALLET execution paths
 - **Zero live dependencies in tests** — most tests use `httptest.NewServer` and generated golden vectors; no live Polymarket calls are required
@@ -302,7 +302,7 @@ Use `DepositWalletBatch` / `DepositWalletBatchRelayerRequest` only when you need
 | [`data`](#using-other-apis)                              | Data API v2 — positions, snapshots, trades, activity, PnL, prices | `https://data-api.polymarket.com`                       | None                                        |
 | [`gamma`](#using-other-apis)                             | Market search, events, tags, clarifications, tiers, profiles      | `https://gamma-api.polymarket.com`                      | None                                        |
 | [`bridge`](#using-other-apis)                            | Bridge API — deposit, withdraw, quotes, paginated status          | `https://bridge.polymarket.com`                         | None                                        |
-| [`perps`](./docs/perps-development.md)                    | Perps market data, trading, funding, Builder, and account programs | `https://api.perpetuals.polymarket.com`                  | Public / proxy credentials / signer         |
+| [`perps`](./docs/perps-market-data.md)                   | Perps market data, trading, funding, Builder, and account programs | `https://api.perpetuals.polymarket.com`                  | Public / proxy credentials / signer         |
 | [`perps/ws`](./docs/perps-account.md#私有-websocket)        | Perps public and authenticated account streams                    | `wss://ws.perpetuals.polymarket.com/v1/ws`               | Proxy credentials for private topics        |
 | `shared`                                                 | Shared scalar types including `Decimal` and `String`              | —                                                       | —                                           |
 

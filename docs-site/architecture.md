@@ -1,6 +1,6 @@
 # Architecture
 
-Polymarket Client is a pure-Go SDK wrapping six Polymarket HTTP APIs (`clob`, `combo`, `relayer`, `data`, `gamma`, `bridge`) and three WebSocket APIs (`clob/ws`, `clob/ws/polybolt`, `combo/ws`), targeting Polygon mainnet. The library has no binaries — it is consumed as a Go module by applications.
+Polymarket Client is a Go SDK for Predictions and [Perps](/api/perps), targeting Polygon mainnet. Applications use it as a Go module.
 
 ## System Context (C4 Level 1)
 
@@ -17,6 +17,8 @@ graph TB
         DATA["Data API v2\ndata-api.polymarket.com\nPositions, trades, activity"]
         GAMMA["Gamma API\ngamma-api.polymarket.com\nMarkets, events, search"]
         BRIDGE["Bridge API\nbridge.polymarket.com\nCross-chain bridging"]
+        PERPS["Perps API\napi.perpetuals.polymarket.com\nTrading, funding, and accounts"]
+        PERPSWS["Perps WebSocket\nws.perpetuals.polymarket.com/v1/ws\nMarket and account streams"]
         WS["CLOB WebSocket\nws-subscriptions-clob.polymarket.com\nMarket, user & sports streams"]
         POLYBOLT["PolyBolt WebSocket\nws-live-v2.polymarket.com/ws\nCrypto, equity, TWAP & esports"]
         COMBOWS["Combos Quoter WebSocket\ncombos-rfq-gateway-quoter.polymarket.com/ws/rfq\nAuthenticated RFQ quoting"]
@@ -37,6 +39,8 @@ graph TB
     APP -->|HTTP REST| DATA
     APP -->|HTTP REST| GAMMA
     APP -->|HTTP REST| BRIDGE
+    APP -->|HTTP REST| PERPS
+    APP -->|WebSocket| PERPSWS
     APP -->|WebSocket| WS
     APP -->|WebSocket| POLYBOLT
     APP -->|WebSocket| COMBOWS
@@ -64,6 +68,8 @@ graph TB
             DATAPKG["data/\nData API v2 Client (22 routes)"]
             GAMMAPKG["gamma/\nGamma API Client"]
             BRIDGEPKG["bridge/\nBridge API Client (5 routes)"]
+            PERPSPKG["perps/\nPerps HTTP Client"]
+            PERPSWSPKG["perps/ws/\nPerps WebSocket Client"]
             TYPESPKG["shared/\nShared scalar types\nString, Int, Float64, Decimal, Time"]
         end
 
@@ -83,6 +89,9 @@ graph TB
         DATAPKG -->|uses| POLYHTTP
         GAMMAPKG -->|uses| POLYHTTP
         BRIDGEPKG -->|uses| POLYHTTP
+        PERPSPKG -->|uses| POLYHTTP
+        PERPSPKG -->|uses| POLYAUTH
+        PERPSWSPKG -->|uses Perps credentials and signed trades| PERPSPKG
         CLOBPKG -->|uses types| TYPESPKG
     end
 
@@ -93,7 +102,7 @@ graph TB
 
 ## Authentication Flow
 
-Three-tier authentication with increasing privilege:
+CLOB uses three-tier authentication with increasing privilege. [Perps](/api/perps#credentials-trading-and-recovery) uses proxy credentials and operation-specific signatures.
 
 ```mermaid
 sequenceDiagram
@@ -189,7 +198,7 @@ graph LR
 
 ## Request Processing Pipeline
 
-Every HTTP request flows through this pipeline:
+CLOB HTTP requests follow this pipeline:
 
 ```mermaid
 flowchart LR
@@ -270,7 +279,7 @@ stateDiagram-v2
     Disconnected --> [*]
 ```
 
-The WebSocket clients (`clob/ws`, `clob/ws/polybolt`, `combo/ws`) use `github.com/coder/websocket` with elevated read limits (`SetReadLimit`), maintain a read loop in a goroutine, and deliver decoded updates through `Events()` and asynchronous errors through `Errors()`. Reconnection in `clob/ws` and `clob/ws/polybolt` is automatic by default with exponential backoff and subscription replay.
+The WebSocket clients (`clob/ws`, `clob/ws/polybolt`, `combo/ws`, `perps/ws`) use `github.com/coder/websocket` and deliver updates and asynchronous errors through channels. `perps/ws` authenticates and restores confirmed subscriptions on reconnect, then emits a `ResyncEvent` before delivering replayed and live updates on the new connection.
 
 ## CLOB–Relayer Integration
 

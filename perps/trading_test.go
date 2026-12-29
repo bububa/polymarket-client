@@ -88,9 +88,10 @@ func TestTradeHTTPCommands(t *testing.T) {
 		{"cancelOrdersCOID", "DELETE", "/v1/trade/orders-coid", `["` + testClientOrderID + `"]`,
 			`[{"status":"ok","oid":8,"coid":"` + testClientOrderID + `","ts":100}]`, CancelOrdersByClientID{testClientOrderID}},
 		{"modifyOrders", "PATCH", "/v1/trade/orders", `[{"oid":19,"p":"100.25","qty":"7"}]`,
-			`[{"status":"ok","order":{"oid":19,"status":"open","rest":"3","fill":"4"}}]`, ModifyOrders{{OrderID: 19, Price: "100.25", Quantity: "7"}}},
+			`[{"status":"ok","order":{"oid":19,"iid":0,"buy":false,"p":"100.25","qty":"7","tif":"gtc","po":false,"ro":false,"status":"open","rest":"3","fill":"4","cts":0,"uts":100}}]`,
+			ModifyOrders{{OrderID: 19, Price: "100.25", Quantity: "7"}}},
 		{"modifyOrdersCOID", "PATCH", "/v1/trade/orders-coid", `[{"coid":"` + testClientOrderID + `","p":"100.25","qty":"7"}]`,
-			`[{"status":"ok","order":{"oid":19,"coid":"` + testClientOrderID + `","status":"open"}}]`,
+			`[{"status":"ok","order":{"oid":19,"iid":0,"buy":false,"p":"100.25","qty":"7","tif":"gtc","po":false,"ro":false,"status":"open","rest":"7","fill":"0","cts":0,"uts":100,"coid":"` + testClientOrderID + `"}}]`,
 			ModifyOrdersByClientID{{ClientOrderID: testClientOrderID, Price: "100.25", Quantity: "7"}}},
 		{"cancelAll", "DELETE", "/v1/trade/orders/all", `{"iid":0}`,
 			`{"status":"ok"}`, &CancelAllOrders{InstrumentID: &id}},
@@ -131,7 +132,7 @@ func TestTradeHTTPCommands(t *testing.T) {
 					!reflect.DeepEqual(body.Operation.Args, args) || body.Salt == nil || body.Signature == "" {
 					t.Errorf("trade body = %s, %v", raw, err)
 				}
-				fmt.Fprint(w, tc.ack)
+				_, _ = fmt.Fprint(w, tc.ack)
 			}))
 			defer srv.Close()
 			c := New(Config{Host: srv.URL, Credentials: &Credentials{Proxy: testProxy, Secret: "fixture"}})
@@ -141,6 +142,184 @@ func TestTradeHTTPCommands(t *testing.T) {
 			}
 			if tc.name == "updateLeverages" && (len(receipt.Results) != 2 || !receipt.Results[1].OutcomeUnknown) {
 				t.Fatalf("expected mixed result: %+v", receipt)
+			}
+		})
+	}
+}
+
+func TestTradeReceiptByTransport(t *testing.T) {
+	t.Parallel()
+	proxy, err := ParsePrivateKey(testKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	arm := &SetAutoCancel{Deadline: time.Now().Add(time.Minute).UnixMilli()}
+	leverage := &UpdateLeverage{Leverage: 7}
+	leverageBatch := UpdateLeverages{*leverage, {InstrumentID: 1, Leverage: 8, Cross: true}}
+	modify := ModifyOrdersByClientID{{ClientOrderID: testClientOrderID, Price: "7", Quantity: "3"}}
+	modifyByID := ModifyOrders{{OrderID: 0, Price: "7", Quantity: "3"}}
+	order := CreateOrder{InstrumentID: 1, Buy: true, Price: "7", Quantity: "3", TimeInForce: GTC}
+	batch := &CreateOrders{Orders: []CreateOrder{order, order}}
+	const amendedOrder = `{"oid":0,"iid":0,"buy":false,"p":"7","qty":"3","tif":"gtc","po":false,"ro":false,"status":"open","rest":"3","fill":"0","cts":0,"uts":0}`
+	const amendedACK = `[{"status":"ok","order":` + amendedOrder + `}]`
+	const expiredWithDiagnostics = `[{"status":"err","error":"command expired","ts":10,"arts":9,"ref":"expired"}]`
+	equivalentACK := strings.Replace(amendedACK, `"p":"7","qty":"3"`, `"p":"7.00","qty":"3.0"`, 1)
+	wrongAmendmentPrice := strings.Replace(amendedACK, `"p":"7"`, `"p":"7.00000000000000000001"`, 1)
+	wrongAmendmentQuantity := strings.Replace(amendedACK, `"qty":"3"`, `"qty":"4"`, 1)
+	for _, tc := range []struct {
+		name      string
+		command   TradeCommand
+		ack       string
+		validHTTP bool
+		validWS   bool
+		rejection string
+	}{
+		{name: "armed auto-cancel", command: arm, ack: fmt.Sprintf(`{"status":"ok","deadline":%d}`, arm.Deadline), validHTTP: true, validWS: true},
+		{name: "short auto-cancel ACK", command: arm, ack: `{"status":"ok"}`, validWS: true},
+		{name: "different auto-cancel deadline", command: arm, ack: `{"status":"ok","deadline":0}`},
+		{name: "short leverage ACK", command: leverage, ack: `{"status":"ok"}`, validWS: true},
+		{name: "matching leverage ACK", command: leverage, ack: `{"status":"ok","instrument_id":0,"leverage":7,"cross":false}`, validHTTP: true, validWS: true},
+		{name: "missing cross mode", command: leverage, ack: `{"status":"ok","instrument_id":0,"leverage":7}`},
+		{name: "wrong leverage instrument", command: leverage, ack: `{"status":"ok","instrument_id":1,"leverage":7,"cross":false}`},
+		{name: "wrong leverage value", command: leverage, ack: `{"status":"ok","instrument_id":0,"leverage":2,"cross":false}`},
+		{name: "wrong cross mode", command: leverage, ack: `{"status":"ok","instrument_id":0,"leverage":7,"cross":true}`},
+		{
+			name: "matching leverage batch ACK", command: leverageBatch[1:],
+			ack: `[{"status":"ok","instrument_id":1,"leverage":8,"cross":true}]`, validHTTP: true, validWS: true,
+		},
+		{
+			name: "zero leverage in batch ACK", command: leverageBatch,
+			ack: `[{"status":"ok","instrument_id":0,"leverage":7,"cross":false},{"status":"ok","instrument_id":1,"leverage":0,"cross":true}]`,
+		},
+		{
+			name: "wrong cross mode in batch ACK", command: leverageBatch,
+			ack: `[{"status":"ok","instrument_id":0,"leverage":7,"cross":false},{"status":"ok","instrument_id":1,"leverage":8,"cross":false}]`,
+		},
+		{name: "contradictory cancel-all ACK", command: &CancelAllOrders{}, ack: `{"status":"ok","error":"service_unavailable"}`},
+		{
+			name: "one identified rejection in a batch object", command: CancelOrders{1, 2},
+			ack: `{"status":"err","oid":1,"error":"order_not_found"}`,
+		},
+		{
+			name: "uncorrelated single cancel rejection is request-wide", command: CancelOrders{1},
+			ack: `[{"status":"err","error":"command expired","ref":"cancel-expired"}]`, rejection: "command expired",
+		},
+		{
+			name: "uncorrelated batch cancel rejection is request-wide", command: CancelOrders{1, 2},
+			ack: `[{"status":"err","error":"command expired","ref":"cancel-expired"}]`, rejection: "command expired",
+		},
+		{
+			name: "uncorrelated client cancel rejection is request-wide", command: CancelOrdersByClientID{testClientOrderID},
+			ack: `[{"status":"err","error":"command expired","ref":"cancel-expired"}]`, rejection: "command expired",
+		},
+		{
+			name: "expired create batch keeps whole-request diagnostics", command: batch,
+			ack: expiredWithDiagnostics, rejection: "command expired",
+		},
+		{
+			name: "expired modify batch by ID", command: append(modifyByID, OrderAmendment{OrderID: 1, Price: "7", Quantity: "3"}),
+			ack: expiredWithDiagnostics, rejection: "command expired",
+		},
+		{
+			name:    "expired modify batch by client ID",
+			command: append(modify, ClientOrderAmendment{ClientOrderID: "00000000000000000000000000000001", Price: "7", Quantity: "3"}),
+			ack:     expiredWithDiagnostics, rejection: "command expired",
+		},
+		{name: "expired singleton modify", command: modifyByID, ack: expiredWithDiagnostics, rejection: "command expired"},
+		{
+			name:    "identified expired modify is not a whole-batch rejection",
+			command: append(modifyByID, OrderAmendment{OrderID: 1, Price: "7", Quantity: "3"}),
+			ack:     `[{"status":"err","error":"command expired","oid":0}]`,
+		},
+		{
+			name: "one unidentified item rejection in a batch array", command: batch,
+			ack: `[{"status":"err","error":"insufficient_margin"}]`,
+		},
+		{
+			name: "one unidentified item rejection in a batch object", command: batch,
+			ack: `{"status":"err","error":"insufficient_margin"}`,
+		},
+		{
+			name: "disconnect tracking cap rejects the whole create", command: batch,
+			ack:       `[{"status":"err","error":"open_orders_limit","ref":"tracking-cap"}]`,
+			rejection: "open_orders_limit",
+		},
+		{
+			name: "identified tracking cap rejection cannot stand for the batch", command: batch,
+			ack: `[{"status":"err","oid":7,"error":"open_orders_limit"}]`,
+		},
+		{
+			name: "client cancel success missing exchange order ID", command: CancelOrdersByClientID{testClientOrderID},
+			ack: `[{"status":"ok","coid":"` + testClientOrderID + `","ts":100}]`,
+		},
+		{
+			name: "legacy client cancel success with exchange order ID", command: CancelOrdersByClientID{testClientOrderID},
+			ack: `[{"status":"ok","oid":0}]`, validHTTP: true, validWS: true,
+		},
+		{name: "truncated amended order", command: modify, ack: `[{"status":"ok","order":{"oid":0,"status":"open"}}]`},
+		{name: "missing amended order ID", command: modify, ack: `[{"status":"ok","order":` + strings.Replace(amendedOrder, `"oid":0,`, "", 1) + `}]`},
+		{name: "null amended order ID", command: modify, ack: `[{"status":"ok","order":` + strings.Replace(amendedOrder, `"oid":0`, `"oid":null`, 1) + `}]`},
+		{name: "null amended order post-only flag", command: modify, ack: `[{"status":"ok","order":` + strings.Replace(amendedOrder, `"po":false`, `"po":null`, 1) + `}]`},
+		{
+			name: "complete amended order with zero and false fields", command: modify,
+			ack: amendedACK, validHTTP: true, validWS: true,
+		},
+		{name: "equivalent amendment by ID", command: modifyByID, ack: equivalentACK, validHTTP: true, validWS: true},
+		{name: "equivalent amendment by client ID", command: modify, ack: equivalentACK, validHTTP: true, validWS: true},
+		{name: "wrong amendment price by ID", command: modifyByID, ack: wrongAmendmentPrice},
+		{name: "wrong amendment price by client ID", command: modify, ack: wrongAmendmentPrice},
+		{name: "wrong amendment quantity by ID", command: modifyByID, ack: wrongAmendmentQuantity},
+		{name: "wrong amendment quantity by client ID", command: modify, ack: wrongAmendmentQuantity},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			trade, err := PrepareTrade(t.Context(), tc.command, &TradeOptions{Signer: proxy})
+			if err != nil {
+				t.Fatal(err)
+			}
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = io.WriteString(w, tc.ack)
+			}))
+			defer srv.Close()
+			client := New(Config{Host: srv.URL})
+
+			for _, transport := range []struct {
+				name  string
+				valid bool
+				read  func(*TradeReceipt) error
+			}{
+				{name: "HTTP", valid: tc.validHTTP, read: func(out *TradeReceipt) error {
+					return client.SubmitTrade(t.Context(), trade, out)
+				}},
+				{name: "WebSocket ACK decoder", valid: tc.validWS, read: func(out *TradeReceipt) error {
+					return trade.DecodeReceipt([]byte(tc.ack), out)
+				}},
+			} {
+				out := TradeReceipt{Results: []TradeResult{{Ref: "prior"}}}
+				err := transport.read(&out)
+				if transport.valid {
+					if err != nil || len(out.Results) != 1 || out.Results[0].Status != "ok" {
+						t.Errorf("%s: expected a successful ACK, got %+v, %v", transport.name, out, err)
+					}
+				} else if tc.rejection != "" {
+					rejection, ok := errors.AsType[*TradeRejection](err)
+					wantRef := "tracking-cap"
+					if tc.rejection == "command expired" {
+						wantRef = "cancel-expired"
+					}
+					if tc.ack == expiredWithDiagnostics {
+						wantRef = "expired"
+						if !ok || rejection.Timestamp == nil || *rejection.Timestamp != 10 ||
+							rejection.ArrivalTimestamp == nil || *rejection.ArrivalTimestamp != 9 {
+							t.Errorf("%s: expiration diagnostics = %+v", transport.name, rejection)
+						}
+					}
+					if !ok || errors.Is(err, ErrTradeResultUnknown) || rejection.Code != tc.rejection ||
+						rejection.Ref != wantRef || len(out.Results) != 1 || out.Results[0].Ref != "prior" {
+						t.Errorf("%s: expected a command rejection with unchanged receipt, got %+v, %v", transport.name, out, err)
+					}
+				} else if !errors.Is(err, ErrTradeResultUnknown) || len(out.Results) != 1 || out.Results[0].Ref != "prior" {
+					t.Errorf("%s: expected an unknown result with unchanged receipt, got %+v, %v", transport.name, out, err)
+				}
 			}
 		})
 	}
@@ -198,18 +377,21 @@ func TestTradeReceiptValidation(t *testing.T) {
 	}
 	var out TradeReceipt
 	for _, tc := range []struct {
-		name string
-		ack  string
+		name           string
+		ack            string
+		wholeRejection bool
 	}{
-		{"whole-command rejection", `[{"status":"err","error":"message_rate_limited","ts":100}]`},
-		{"short batch", `[{"status":"ok","oid":1}]`},
-		{"wrong order", `[{"status":"ok","oid":2},{"status":"ok","oid":1}]`},
-		{"missing acknowledgement", `null`},
+		{name: "whole-command array rejection", ack: `[{"status":"err","error":"message_rate_limited","ts":100}]`, wholeRejection: true},
+		{name: "whole-command object rejection", ack: `{"status":"err","error":"message_rate_limited","ts":100}`, wholeRejection: true},
+		{name: "short batch", ack: `[{"status":"ok","oid":1}]`},
+		{name: "wrong order", ack: `[{"status":"ok","oid":2},{"status":"ok","oid":1}]`},
+		{name: "missing acknowledgement", ack: `null`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			err := trade.DecodeReceipt([]byte(tc.ack), &out)
-			if tc.name == "whole-command rejection" {
-				if reject, ok := errors.AsType[*TradeRejection](err); !ok || reject.Code != "message_rate_limited" {
+			if tc.wholeRejection {
+				if reject, ok := errors.AsType[*TradeRejection](err); !ok || reject.Code != "message_rate_limited" ||
+					errors.Is(err, ErrTradeResultUnknown) {
 					t.Fatalf("expected whole-command rejection, got %v", err)
 				}
 				return
@@ -221,7 +403,42 @@ func TestTradeReceiptValidation(t *testing.T) {
 	}
 }
 
-func TestCancelTradeReceiptWithClientOrderIDOnly(t *testing.T) {
+func TestSingleLeverageBatchRejectionRetainsDiagnostics(t *testing.T) {
+	signer, err := ParsePrivateKey(testKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	trade, err := PrepareTrade(t.Context(), UpdateLeverages{{InstrumentID: 0, Leverage: 2}}, &TradeOptions{Signer: signer})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out TradeReceipt
+	err = trade.DecodeReceipt([]byte(`[{"status":"err","error":"action_rate_limited","ts":0,"arts":1,"ref":"g-abc"}]`), &out)
+	rejection, ok := errors.AsType[*TradeRejection](err)
+	if !ok || errors.Is(err, ErrTradeResultUnknown) || rejection.Code != "action_rate_limited" ||
+		rejection.Timestamp == nil || *rejection.Timestamp != 0 || rejection.ArrivalTimestamp == nil ||
+		*rejection.ArrivalTimestamp != 1 || rejection.Ref != "g-abc" || out.Results != nil {
+		t.Fatalf("whole-request acknowledgement = %+v, %v", out, err)
+	}
+	err = trade.DecodeReceipt([]byte(`[{"status":"err","error":"internal_error","instrument_id":0,"arts":1,"ref":"g-row"}]`), &out)
+	if err != nil || len(out.Results) != 1 || !out.Results[0].OutcomeUnknown || out.Results[0].Ref != "g-row" {
+		t.Fatalf("row acknowledgement = %+v, %v", out, err)
+	}
+	transport := tradeTestTransport(func(*http.Request) (*http.Response, error) {
+		return jsonTestResponse(http.StatusTooManyRequests,
+			`[{"status":"err","error":"action_rate_limited","arts":9,"ref":"g-http"}]`), nil
+	})
+	c := New(Config{HTTPClient: &http.Client{Transport: transport}})
+	err = c.SubmitTrade(t.Context(), trade, &out)
+	api, isAPIError := errors.AsType[*APIError](err)
+	rejection, ok = errors.AsType[*TradeRejection](err)
+	if !isAPIError || api.StatusCode != http.StatusTooManyRequests || !ok || rejection.Ref != "g-http" ||
+		rejection.ArrivalTimestamp == nil || *rejection.ArrivalTimestamp != 9 {
+		t.Fatalf("HTTP rejection = %v", err)
+	}
+}
+
+func TestCancelTradeReceiptMatchesClientOrderID(t *testing.T) {
 	signer, err := ParsePrivateKey(testKey)
 	if err != nil {
 		t.Fatal(err)
@@ -231,9 +448,9 @@ func TestCancelTradeReceiptWithClientOrderIDOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	var out TradeReceipt
-	ack := `[{"status":"ok","coid":"` + testClientOrderID + `"}]`
+	ack := `[{"status":"ok","oid":7,"coid":"` + testClientOrderID + `"}]`
 	if err := trade.DecodeReceipt([]byte(ack), &out); err != nil || len(out.Results) != 1 ||
-		out.Results[0].ClientOrderID != testClientOrderID || out.Results[0].OrderID != nil {
+		out.Results[0].ClientOrderID != testClientOrderID || out.Results[0].OrderID == nil || *out.Results[0].OrderID != 7 {
 		t.Fatalf("client order ID acknowledgement = %+v, %v", out, err)
 	}
 	for _, ack := range []string{
@@ -261,11 +478,14 @@ func TestModifyTradeReceiptWithOptionalClientOrderID(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const first = `{"status":"ok","order":{"oid":4,"status":"open"}}`
-	const second = `{"status":"ok","order":{"oid":5,"coid":"` + secondID + `","status":"open"}}`
+	const first = `{"status":"ok","order":{"oid":4,"iid":2,"buy":true,"p":"9","qty":"2","tif":"gtc","po":true,"ro":true,"status":"open","rest":"1","fill":"1","cts":20,"uts":30}}`
+	const second = `{"status":"ok","order":{"oid":5,"iid":0,"buy":false,"p":"8","qty":"3","tif":"gtc","po":false,"ro":false,"status":"open","rest":"3","fill":"0","cts":0,"uts":30,"coid":"` + secondID + `"}}`
 	var out TradeReceipt
 	if err := trade.DecodeReceipt([]byte(`[`+first+`,`+second+`]`), &out); err != nil || len(out.Results) != 2 ||
-		out.Results[0].Order.OrderID != 4 || out.Results[1].Order.ClientOrderID != secondID {
+		out.Results[0].Order == nil || *out.Results[0].Order != (OrderUpdate{
+		OrderID: 4, InstrumentID: 2, Buy: true, Price: "9", Quantity: "2", TimeInForce: "gtc", PostOnly: true, ReduceOnly: true,
+		Status: "open", RestingQuantity: "1", FilledQuantity: "1", CreatedTimestamp: 20, UpdatedTimestamp: 30,
+	}) || out.Results[1].Order == nil || out.Results[1].Order.ClientOrderID != secondID {
 		t.Fatalf("modify acknowledgement = %+v, %v", out, err)
 	}
 	if err := trade.DecodeReceipt([]byte(`[`+second+`,`+first+`]`), &out); !errors.Is(err, ErrTradeResultUnknown) ||
@@ -292,7 +512,6 @@ func TestTradeHTTPUnknownWithoutTrace(t *testing.T) {
 	calls := 0
 	transport := tradeTestTransport(func(req *http.Request) (*http.Response, error) {
 		calls++
-		defer req.Body.Close()
 		sent, err := io.ReadAll(req.Body)
 		if err != nil || string(sent) != string(trade.payload) {
 			t.Errorf("expected prepared signed body: %v", err)
@@ -352,6 +571,7 @@ func TestTradeHTTPRejection(t *testing.T) {
 		unknown bool
 	}{
 		{"request rejected", http.StatusBadRequest, `[{"status":"err","error":"invalid_request"}]`, false},
+		{"request timeout without receipt", http.StatusRequestTimeout, "", true},
 		{"already ingested", http.StatusUnprocessableEntity, `[{"status":"err","error":"signature_already_used"}]`, true},
 		{"deadline or overload", http.StatusServiceUnavailable, `[{"status":"err","error":"service_unavailable"}]`, true},
 	} {
@@ -359,7 +579,7 @@ func TestTradeHTTPRejection(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				w.Header().Set("Retry-After", "1")
 				w.WriteHeader(tc.status)
-				fmt.Fprint(w, tc.body)
+				_, _ = fmt.Fprint(w, tc.body)
 			}))
 			defer server.Close()
 			c := New(Config{Host: server.URL})
@@ -425,6 +645,11 @@ func TestPositionTPSLOrderWire(t *testing.T) {
 			t.Errorf("%s missing from prepared trade: %s", field, wire)
 		}
 	}
+	cmd.Orders[0].Price = "100.50"
+	if trade, err := PrepareTrade(t.Context(), cmd, &TradeOptions{Signer: proxy}); err == nil || trade != nil {
+		t.Fatalf("position TP/SL with a limit price was signed: %v", err)
+	}
+	cmd.Orders[0].Price = ""
 	cmd.Orders[1].Trigger.ActivationPrice = "0.00000000000000000000000000001"
 	if _, err := PrepareTrade(t.Context(), cmd, &TradeOptions{Signer: proxy}); err == nil {
 		t.Fatal("expected unrepresentable activation price to fail validation")

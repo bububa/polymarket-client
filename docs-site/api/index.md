@@ -20,6 +20,12 @@ See [clob/ws & polybolt Packages](/api/ws) for order book/user streams, beta v2 
 
 See [combo & combo/ws Packages](/api/combo) for combinatorial RFQ quoting, quoter WebSocket sessions, Builder Gateway requests, and collateral return.
 
+## perps & perps/ws
+
+**Hosts:** `https://api.perpetuals.polymarket.com` | `wss://ws.perpetuals.polymarket.com/v1/ws`
+
+See [Perps packages](/api/perps) for market data, proxy credentials, signed trading, WebSocket recovery, funding, and account programs.
+
 ## relayer
 
 **Host:** `https://relayer-v2.polymarket.com` | **Auth:** Relayer API key or Builder HMAC
@@ -105,3 +111,4 @@ All 22 official `/v2/*` endpoints returning `{data, pagination}` (`Page[T]`) or 
 | `Int` / `Int64` / `Uint64` | Defined integer types accepting JSON numbers and quoted strings |
 | `Time` / `Date` | Accept common Polymarket timestamp and date encodings |
 | `StringSlice` / `Float64Slice` | Accept arrays and string-encoded arrays |
+| `Slice[T]` | Decodes JSON arrays atomically, rejecting `null` and `{}` elements while preserving an empty array |

@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/bububa/polymarket-client/shared"
 )
 
 // InstrumentParams filters the instrument list. A nil InstrumentID lists all
@@ -64,6 +66,27 @@ func (c *Client) GetTickers(ctx context.Context, filter *InstrumentFilter) ([]Ti
 	return getList[Ticker](ctx, c, "tickers", filter.query())
 }
 
+// TickerParams filters tickers by instrument ID, exact canonical symbol, or both.
+type TickerParams struct {
+	InstrumentID *InstrumentID
+	Symbol       string
+}
+
+// GetFilteredTickers lists tickers matching every supplied filter.
+func (c *Client) GetFilteredTickers(ctx context.Context, params *TickerParams) ([]Ticker, error) {
+	if params == nil {
+		return c.GetTickers(ctx, nil)
+	}
+	q := (&InstrumentFilter{InstrumentID: params.InstrumentID}).query()
+	if params.Symbol != "" {
+		if q == nil {
+			q = make(url.Values)
+		}
+		q.Set("symbol", params.Symbol)
+	}
+	return getList[Ticker](ctx, c, "tickers", q)
+}
+
 // GetStatistics lists rolling 24-hour statistics for the selected instruments.
 func (c *Client) GetStatistics(ctx context.Context, filter *InstrumentFilter) ([]Statistic, error) {
 	rows, err := getList[Statistic](ctx, c, "statistics", filter.query())
@@ -97,7 +120,26 @@ func (c *Client) GetBook(ctx context.Context, params *BookParams, out *Book) err
 	default:
 		return fmt.Errorf("perps: invalid book depth %d", params.Depth)
 	}
-	return getInto(ctx, c, "book", query, out)
+	var response struct {
+		Book
+		InstrumentID *InstrumentID `json:"instrument_id,omitempty"`
+		Timestamp    *int64        `json:"timestamp,omitempty"`
+		Sequence     *uint64       `json:"sequence,omitempty"`
+	}
+	if err := getInto(ctx, c, "book", query, &response); err != nil {
+		return err
+	}
+	if response.InstrumentID == nil || *response.InstrumentID != params.InstrumentID {
+		return errors.New("perps: order book instrument does not match request")
+	}
+	if response.Bids == nil || response.Asks == nil || response.Timestamp == nil || response.Sequence == nil {
+		return errors.New("perps: order book requires bids, asks, timestamp and sequence")
+	}
+	response.Book.InstrumentID = *response.InstrumentID
+	response.Book.Timestamp = *response.Timestamp
+	response.Book.Sequence = *response.Sequence
+	*out = response.Book
+	return nil
 }
 
 // GetIndex retrieves the reference index for a named asset.
@@ -108,7 +150,16 @@ func (c *Client) GetIndex(ctx context.Context, asset string, out *Index) error {
 	if strings.TrimSpace(asset) == "" {
 		return errors.New("perps: index asset is required")
 	}
-	return getInto(ctx, c, "index", url.Values{"asset": {asset}}, out)
+	var response struct {
+		Index
+		Constituents shared.Slice[IndexConstituent] `json:"constituents,omitempty"`
+	}
+	if err := getInto(ctx, c, "index", url.Values{"asset": {asset}}, &response); err != nil {
+		return err
+	}
+	response.Index.Constituents = response.Constituents
+	*out = response.Index
+	return nil
 }
 
 // GetFees returns the fee schedules, including every published tier.

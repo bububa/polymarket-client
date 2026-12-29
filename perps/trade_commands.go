@@ -66,7 +66,7 @@ func (orders ModifyOrders) tradeCommand(int64) (tradeOperation, error) {
 		}
 		wire = append(wire, map[string]any{"oid": row.OrderID, "p": row.Price, "qty": row.Quantity})
 		op.positional = append(op.positional, []any{row.OrderID, row.Price, row.Quantity})
-		op.identity = append(op.identity, tradeIdentity{orderID: row.OrderID})
+		op.identity = append(op.identity, tradeIdentity{orderID: row.OrderID, price: row.Price, quantity: row.Quantity})
 	}
 	op.args = wire
 	return op, nil
@@ -87,7 +87,7 @@ func (orders ModifyOrdersByClientID) tradeCommand(int64) (tradeOperation, error)
 		}
 		wire = append(wire, map[string]any{"coid": row.ClientOrderID, "p": row.Price, "qty": row.Quantity})
 		op.positional = append(op.positional, []any{row.ClientOrderID, row.Price, row.Quantity})
-		op.identity = append(op.identity, tradeIdentity{clientOrderID: row.ClientOrderID})
+		op.identity = append(op.identity, tradeIdentity{clientOrderID: row.ClientOrderID, price: row.Price, quantity: row.Quantity})
 	}
 	op.args = wire
 	return op, nil
@@ -112,9 +112,40 @@ func (p *SetAutoCancel) tradeCommand(now int64) (tradeOperation, error) {
 	if p == nil || (p.Deadline != 0 && p.Deadline < now+5000) {
 		return op, errors.New("auto-cancel deadline must be zero or at least five seconds in the future")
 	}
-	op.args = map[string]any{"time": p.Deadline}
-	op.positional = []any{uint64(p.Deadline)}
+	op.autoCancelTime = p.Deadline
+	op.args = map[string]any{"time": op.autoCancelTime}
+	op.positional = []any{uint64(op.autoCancelTime)}
 	return op, nil
+}
+
+// CancelOnDisconnectScope selects which orders the venue cancels when the socket disconnects.
+type CancelOnDisconnectScope string
+
+const (
+	CancelOnDisconnectOff     CancelOnDisconnectScope = "off"
+	CancelOnDisconnectSession CancelOnDisconnectScope = "session"
+	CancelOnDisconnectAccount CancelOnDisconnectScope = "account"
+)
+
+// SetCancelOnDisconnect changes the preference on one authenticated WebSocket.
+// New connections always start off.
+type SetCancelOnDisconnect struct {
+	Scope CancelOnDisconnectScope
+}
+
+func (p *SetCancelOnDisconnect) tradeCommand(int64) (tradeOperation, error) {
+	if p == nil {
+		return tradeOperation{}, errors.New("cancel-on-disconnect scope is required")
+	}
+	switch p.Scope {
+	case CancelOnDisconnectOff, CancelOnDisconnectSession, CancelOnDisconnectAccount:
+	default:
+		return tradeOperation{}, errors.New("invalid cancel-on-disconnect scope")
+	}
+	scope := string(p.Scope)
+	return tradeOperation{
+		name: "cancelOnDisconnect", args: map[string]string{"scope": scope}, positional: []any{scope},
+	}, nil
 }
 
 func (p *UpdateLeverage) tradeCommand(int64) (tradeOperation, error) {
@@ -123,7 +154,7 @@ func (p *UpdateLeverage) tradeCommand(int64) (tradeOperation, error) {
 		return op, errors.New("leverage must be positive")
 	}
 	op.args, op.positional = p.encode()
-	op.identity = []tradeIdentity{{instrumentID: p.InstrumentID}}
+	op.identity = []tradeIdentity{{leverage: *p}}
 	return op, nil
 }
 
@@ -147,7 +178,7 @@ func (p UpdateLeverages) tradeCommand(int64) (tradeOperation, error) {
 		args, values := item.encode()
 		wire = append(wire, args)
 		op.positional = append(op.positional, values)
-		op.identity = append(op.identity, tradeIdentity{instrumentID: item.InstrumentID})
+		op.identity = append(op.identity, tradeIdentity{leverage: item})
 	}
 	op.args = wire
 	return op, nil

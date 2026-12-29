@@ -22,11 +22,14 @@ func TestLeaderboardAndCompetitionRoutes(t *testing.T) {
 		},
 		{
 			name: "competition list", method: "GET", path: "/v1/info/competitions", query: "address=" + testProxy,
-			response: `{"timestamp":1000,"live_competition_id":null,"landing_competition_id":9007199254740993,"competitions":[{"competition_id":9007199254740993,"name":"Next","status":"upcoming","internal":true,"award_kind":"lottery"}]}`,
+			response: `{"timestamp":1000,"live_competition_id":13,"live_competition_ids":[13,14],
+				"landing_competition_id":9007199254740993,"competitions":[
+				{"competition_id":9007199254740993,"name":"Next","status":"upcoming","internal":true,"award_kind":"lottery"}]}`,
 			call: stage4Read(func(ctx context.Context, c *Client, out *CompetitionList) error {
 				return c.GetCompetitions(ctx, testProxy, out)
 			}, func(out CompetitionList) bool {
-				return out.LiveID == nil && out.LandingID != nil && *out.LandingID == id &&
+				return out.LiveID != nil && *out.LiveID == 13 && len(out.LiveIDs) == 2 && out.LiveIDs[0] == 13 && out.LiveIDs[1] == 14 &&
+					out.LandingID != nil && *out.LandingID == id &&
 					len(out.Items) == 1 && out.Items[0].ID == id && out.Items[0].Internal && out.Items[0].AwardKind == "lottery"
 			}),
 		},
@@ -57,11 +60,12 @@ func TestLeaderboardAndCompetitionRoutes(t *testing.T) {
 		},
 		{
 			name: "competition detail", method: "GET", path: "/v1/info/competition", query: "competition_id=9007199254740993",
-			response: `{"competition_id":9007199254740993,"status":"live","start_trading_instrument_id":0,"markets":[{"instrument_id":0,"boost":"2.00"}],"prize_tiers":[{"from_rank":1,"to_rank":1,"amount":"10000.00"}]}`,
+			response: `{"competition_id":9007199254740993,"status":"live","start_trading_instrument_id":0,"markets":[{"instrument_id":0,"boost":"2.00"}],"prize_tiers":[{"from_rank":1,"to_rank":1,"amount":"10000.00"}],"award":{"kind":"ranked","score_formula":"pnl_times_sqrt_boosted_volume"}}`,
 			call: stage4Read(func(ctx context.Context, c *Client, out *Competition) error {
 				return c.GetCompetition(ctx, id, out)
 			}, func(out Competition) bool {
 				return out.ID == id && out.StartTradingInstrumentID != nil && *out.StartTradingInstrumentID == 0 &&
+					out.Award != nil && out.Award.ScoreFormula == "pnl_times_sqrt_boosted_volume" &&
 					len(out.Markets) == 1 && out.Markets[0].Boost == "2.00" &&
 					len(out.PrizeTiers) == 1 && out.PrizeTiers[0].Amount == "10000.00"
 			}),
@@ -91,11 +95,21 @@ func TestLeaderboardAndCompetitionRoutes(t *testing.T) {
 			}),
 		},
 		{
+			name: "raffle widget", method: "GET", path: "/v1/info/competition/widget", query: "address=" + testProxy,
+			response: `{"timestamp":1000,"competition_id":13,"qualified":false,"tickets":0,"row_state":"live","rescore_pending":true}`,
+			call: stage4Read(func(ctx context.Context, c *Client, out *CompetitionWidget) error {
+				return c.GetCompetitionWidget(ctx, testProxy, out)
+			}, func(out CompetitionWidget) bool {
+				return out.Tickets != nil && *out.Tickets == 0 && out.RowState == "live" &&
+					out.Qualified != nil && !*out.Qualified && string(out.RescorePending) == "true"
+			}),
+		},
+		{
 			name: "no live widget", method: "GET", path: "/v1/info/competition/widget", response: `{"timestamp":1000}`,
 			call: stage4Read(func(ctx context.Context, c *Client, out *CompetitionWidget) error {
 				return c.GetCompetitionWidget(ctx, "", out)
 			}, func(out CompetitionWidget) bool {
-				return out.Timestamp == 1000 && out.CompetitionID == nil && out.Qualified == nil
+				return out.Timestamp == 1000 && out.CompetitionID == nil && out.Qualified == nil && out.RescorePending == nil
 			}),
 		},
 	})

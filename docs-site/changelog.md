@@ -4,6 +4,12 @@ outline: deep
 
 # Changelog
 
+## Unreleased
+
+- Add [Perps REST and WebSocket clients](/api/perps) for perpetual futures, including market data, account queries, proxy management, trading, pUSD funding, and Builder fees.
+- Support concurrent WebSocket orders, cancel-on-disconnect, subscription recovery, and bounded retries for identified `order_in_flight` cancellations.
+- Add `shared.Slice[T]` to reject `null` and empty-object entries in JSON arrays without publishing a partial result.
+
 ## v1.5.1 (2026-12-28)
 
 ### Fixed

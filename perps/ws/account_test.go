@@ -22,6 +22,12 @@ var accountCredentials = perps.Credentials{
 	Proxy: "0x9965507D1a55bcC2695C58ba16FB37d819B0A4dc", Secret: "mock-perps-secret",
 }
 
+func portfolioSnapshot(accountValue string) string {
+	return `{"positions":[],"margin":{"total_account_value":"` + accountValue + `","available_order_margin":"0",
+		"total_initial_margin":"0","total_maintenance_margin":"0","total_position_value":"0"},
+		"withdrawable":"0","in_liquidation":false,"fee_tier":0,"timestamp":0}`
+}
+
 func expectAuth(s socketPeer, reply string) bool {
 	s.t.Helper()
 	var req struct {
@@ -51,6 +57,92 @@ func expectAuth(s socketPeer, reply string) bool {
 	return true
 }
 
+func TestCorporateActionsAndPrivateTradeHistory(t *testing.T) {
+	t.Parallel()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		accept(t, w, r, func(s socketPeer) {
+			if !expectAuth(s, `{"status":"ok"}`) {
+				return
+			}
+			req, ok := s.expect("sub", "corporate-actions::97", "trade-history", "portfolio")
+			if !ok {
+				return
+			}
+			s.ack(req, `[{"status":"ok"},{"status":"ok"},{"status":"ok"}]`)
+			s.send(`{"ch":"corporate-actions::97","ets":100,"ts":101,"sq":30,"data":{
+				"instrument_id":97,"kind":"split","old_shares":"1","new_shares":"8","share_unit_version":1}}`)
+			s.send(`{"ch":"trade-history","ets":100,"ts":101,"sq":31,"data":[{"type":"stock_split","position_delta":"7"}]}`)
+			s.send(`{"ch":"portfolio","ets":100,"ts":102,"sq":32,"data":{
+				"sequence":32,"positions":[{"instrument_id":97,"size":"1","sequence":31,"share_unit_version":1}],
+				"margin":{"total_account_value":"0","available_order_margin":"0","total_initial_margin":"0",
+				"total_maintenance_margin":"0","total_position_value":"1"},
+				"withdrawable":"0","in_liquidation":false,"fee_tier":0,"timestamp":102}}`)
+			s.waitForClose()
+		})
+	}))
+	defer server.Close()
+	client := ws.New(ws.WithHost(server.URL), ws.WithCredentials(accountCredentials))
+	defer func() { _ = client.Close() }()
+	noError(t, client.Connect(t.Context()))
+	iid := perps.InstrumentID(97)
+	_, err := client.Subscribe(t.Context(), ws.Subscription{Topic: ws.TopicCorporateActions, InstrumentID: &iid},
+		ws.Subscription{Topic: ws.TopicTradeHistory}, ws.Subscription{Topic: ws.TopicPortfolio})
+	noError(t, err)
+	action, ok := nextEvent(t, client).(ws.CorporateActionEvent)
+	if !ok || action.Action.ShareUnitVersion == nil || *action.Action.ShareUnitVersion != 1 || action.Action.NewShares != "8" {
+		t.Fatalf("corporate action = %+v", action)
+	}
+	history, ok := nextEvent(t, client).(ws.TradeHistoryEvent)
+	if !ok || string(history.Data) != `[{"type":"stock_split","position_delta":"7"}]` {
+		t.Fatalf("trade history = %+v", history)
+	}
+	portfolio, ok := nextEvent(t, client).(ws.PortfolioEvent)
+	if !ok || portfolio.Portfolio.Sequence == nil || *portfolio.Portfolio.Sequence != 32 ||
+		len(portfolio.Portfolio.Positions) != 1 || portfolio.Portfolio.Positions[0].ShareUnitVersion == nil ||
+		*portfolio.Portfolio.Positions[0].ShareUnitVersion != *action.Action.ShareUnitVersion {
+		t.Fatalf("portfolio after share-unit change = %+v", portfolio)
+	}
+}
+
+func TestFundsUpdatesAcceptObjectsAndBatches(t *testing.T) {
+	t.Parallel()
+	const deposit = `{"hash":"0x","asset":"pUSD","amount":"10","status":"confirmed"}`
+	const withdrawal = `{"withdraw_id":17,"asset":"pUSD","amount":"2","fee":"0","hash":"0x","status":"confirmed"}`
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		accept(t, w, r, func(s socketPeer) {
+			if !expectAuth(s, `{"status":"ok"}`) {
+				return
+			}
+			req, ok := s.expect("sub", "deposits", "withdrawals")
+			if !ok {
+				return
+			}
+			s.ack(req, `[{"status":"ok"},{"status":"ok"}]`)
+			s.send(`{"ch":"deposits","ts":101,"sq":1,"data":` + deposit + `}`)
+			s.send(`{"ch":"withdrawals","ts":102,"sq":1,"data":` + withdrawal + `}`)
+			s.send(`{"ch":"deposits","ts":103,"sq":2,"data":[` + deposit + `,` + deposit + `]}`)
+			s.send(`{"ch":"withdrawals","ts":104,"sq":2,"data":[` + withdrawal + `,` + withdrawal + `]}`)
+			s.waitForClose()
+		})
+	}))
+	defer server.Close()
+	client := ws.New(ws.WithHost(server.URL), ws.WithCredentials(accountCredentials), ws.WithAutoReconnect(false))
+	defer func() { _ = client.Close() }()
+	noError(t, client.Connect(t.Context()))
+	_, err := client.Subscribe(t.Context(), ws.Subscription{Topic: ws.TopicDeposits}, ws.Subscription{Topic: ws.TopicWithdrawals})
+	noError(t, err)
+	for _, count := range []int{1, 2} {
+		in, ok := nextEvent(t, client).(ws.DepositsEvent)
+		if !ok || in.Sequence != uint64(count) || len(in.Deposits) != count || in.Deposits[0].Amount != "10" {
+			t.Fatalf("deposit update = %+v", in)
+		}
+		out, ok := nextEvent(t, client).(ws.WithdrawalsEvent)
+		if !ok || out.Sequence != uint64(count) || len(out.Withdrawals) != count || out.Withdrawals[0].WithdrawalID != 17 {
+			t.Fatalf("withdrawal update = %+v", out)
+		}
+	}
+}
+
 func TestAuthenticatedReplayAndRecovery(t *testing.T) {
 	t.Parallel()
 	var connections atomic.Int32
@@ -58,6 +150,12 @@ func TestAuthenticatedReplayAndRecovery(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		attempt := connections.Add(1)
 		accept(t, w, r, func(s socketPeer) {
+			if attempt == 2 {
+				if expectAuth(s, `{"status":"err","error":"ip_rate_limited"}`) {
+					s.waitForClose()
+				}
+				return
+			}
 			if !expectAuth(s, `{"status":"ok","pod":"auth-pod"}`) {
 				return
 			}
@@ -74,7 +172,7 @@ func TestAuthenticatedReplayAndRecovery(t *testing.T) {
 				}
 				return
 			}
-			if attempt != 2 {
+			if attempt != 3 {
 				t.Errorf("unexpected connection %d", attempt)
 				return
 			}
@@ -82,18 +180,18 @@ func TestAuthenticatedReplayAndRecovery(t *testing.T) {
 			if !ok {
 				return
 			}
-			s.send(`{"ch":"portfolio","ts":10,"sq":4,"data":{"margin":{"total_account_value":"56.78"}}}`)
+			s.send(`{"ch":"portfolio","ts":10,"sq":4,"data":` + portfolioSnapshot("56.78") + `}`)
 			s.send(`{"ch":"notifications","ts":11,"sq":9,"data":{"id":"one","type":"position_opened"}}`)
 			s.ack(req, `[{"status":"err","error":"builder_disabled"},{"status":"ok"},{"status":"ok"}]`)
 			s.send(`{"ch":"notifications","ts":12,"sq":9,"data":{"id":"two","type":"position_closed"}}`)
 			s.send(`{"ch":"notifications","ts":13,"sq":30,"type":"resync"}`)
-			s.send(`{"ch":"portfolio","ts":14,"sq":6,"data":{"margin":{"total_account_value":"60.00"}}}`)
+			s.send(`{"ch":"portfolio","ts":14,"sq":6,"data":` + portfolioSnapshot("60.00") + `}`)
 			s.waitForClose()
 		})
 	}))
 	defer srv.Close()
 	c := ws.New(ws.WithHost(srv.URL), ws.WithCredentials(accountCredentials))
-	defer c.Close()
+	defer func() { _ = c.Close() }()
 	noError(t, c.Connect(t.Context()))
 	if c.Pod() != "auth-pod" {
 		t.Fatalf("pod = %q", c.Pod())
@@ -105,7 +203,11 @@ func TestAuthenticatedReplayAndRecovery(t *testing.T) {
 	)
 	noError(t, err)
 	close(drop)
-	nextError(t, c) // transport interruption
+	_ = nextError(t, c) // transport interruption
+	err = nextError(t, c)
+	if reject, ok := errors.AsType[*ws.AuthError](err); !ok || reject.Code != "ip_rate_limited" {
+		t.Fatalf("expected temporary authentication rate limit, got %v", err)
+	}
 	err = nextError(t, c)
 	if reject, ok := errors.AsType[*ws.SubscriptionError](err); !ok || reject.Ack.Channel != "builderFills" {
 		t.Fatalf("private partial replay result = %v", err)
@@ -175,7 +277,7 @@ func TestReplayRejectionWhenErrorsFull(t *testing.T) {
 				if !ok {
 					return
 				}
-				s.send(`{"ch":"portfolio","ts":2,"sq":4,"data":{"margin":{"total_account_value":"7.25"}}}`)
+				s.send(`{"ch":"portfolio","ts":2,"sq":4,"data":` + portfolioSnapshot("7.25") + `}`)
 				s.ack(req, `[`+strings.Repeat(`{"status":"err","error":"unavailable"},`, publicChannels)+
 					`{"status":"err","error":"notifications_disabled","ref":"retry-2"},{"status":"ok"}]`)
 				s.waitForClose()
@@ -186,7 +288,7 @@ func TestReplayRejectionWhenErrorsFull(t *testing.T) {
 	}))
 	defer srv.Close()
 	c := ws.New(ws.WithHost(srv.URL), ws.WithCredentials(accountCredentials))
-	defer c.Close()
+	defer func() { _ = c.Close() }()
 	noError(t, c.Connect(t.Context()))
 	_, err := c.Subscribe(t.Context(), subscriptions...)
 	noError(t, err)
@@ -229,10 +331,10 @@ func TestAuthenticationStopsOnRevokedCredentials(t *testing.T) {
 	}))
 	defer srv.Close()
 	c := ws.New(ws.WithHost(srv.URL), ws.WithCredentials(accountCredentials))
-	defer c.Close()
+	defer func() { _ = c.Close() }()
 	noError(t, c.Connect(t.Context()))
 	close(drop)
-	nextError(t, c)
+	_ = nextError(t, c)
 	err := nextError(t, c)
 	if _, ok := errors.AsType[*ws.AuthError](err); !ok || strings.Contains(err.Error(), accountCredentials.Secret) {
 		t.Fatalf("expected redacted authentication rejection")
@@ -244,6 +346,23 @@ func TestAuthenticationStopsOnRevokedCredentials(t *testing.T) {
 		if connections.Load() != 2 || c.IsConnected() {
 			t.Fatal("expected reconnect to stop after the credentials were rejected")
 		}
+	}
+}
+
+func TestAuthenticationRejectsContradictoryAck(t *testing.T) {
+	t.Parallel()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		accept(t, w, r, func(s socketPeer) {
+			if expectAuth(s, `{"status":"ok","error":"unauthorized"}`) {
+				s.waitForClose()
+			}
+		})
+	}))
+	defer srv.Close()
+	c := ws.New(ws.WithHost(srv.URL), ws.WithCredentials(accountCredentials))
+	defer func() { _ = c.Close() }()
+	if err := c.Connect(t.Context()); err == nil || c.IsConnected() {
+		t.Fatalf("contradictory auth acknowledgement: connected = %t, err = %v", c.IsConnected(), err)
 	}
 }
 
@@ -260,7 +379,7 @@ func TestCloseWhileAuthenticating(t *testing.T) {
 	}))
 	defer srv.Close()
 	c := ws.New(ws.WithHost(srv.URL), ws.WithCredentials(accountCredentials))
-	defer c.Close()
+	defer func() { _ = c.Close() }()
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
 	result := make(chan error, 1)
@@ -288,14 +407,14 @@ func ExampleWithCredentials() {
 				w.WriteHeader(http.StatusUnauthorized)
 				return
 			}
-			fmt.Fprint(w, `{"margin":{"total_account_value":"100.00"}}`)
+			_, _ = fmt.Fprint(w, portfolioSnapshot("100.00"))
 			return
 		}
 		conn, err := websocket.Accept(w, r, nil)
 		if err != nil {
 			return
 		}
-		defer conn.CloseNow()
+		defer func() { _ = conn.CloseNow() }()
 		var auth request
 		if wsjson.Read(ctx, conn, &auth) != nil || auth.Request != "post" {
 			return
@@ -310,7 +429,7 @@ func ExampleWithCredentials() {
 		if wsjson.Write(ctx, conn, map[string]any{"id": subscription.ID, "data": []map[string]string{{"status": "ok"}}}) != nil {
 			return
 		}
-		_ = conn.Write(ctx, websocket.MessageText, []byte(`{"ch":"portfolio","ts":10,"sq":1,"data":{"margin":{"total_account_value":"105.00"}}}`))
+		_ = conn.Write(ctx, websocket.MessageText, []byte(`{"ch":"portfolio","ts":10,"sq":1,"data":`+portfolioSnapshot("105.00")+`}`))
 		_, _, _ = conn.Read(ctx)
 	}))
 	defer srv.Close()
@@ -322,7 +441,7 @@ func ExampleWithCredentials() {
 	}
 	fmt.Println("snapshot:", snapshot.Margin.TotalAccountValue)
 	stream := ws.New(ws.WithHost(srv.URL), ws.WithCredentials(accountCredentials))
-	defer stream.Close()
+	defer func() { _ = stream.Close() }()
 	if err := stream.Connect(ctx); err != nil {
 		panic(err)
 	}

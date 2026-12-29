@@ -70,7 +70,7 @@ func TestSubmitWithdrawal(t *testing.T) {
 			body.Salt == nil || *body.Salt != 0 || body.Timestamp != timestamp {
 			t.Errorf("withdraw body = %+v, %v", body, err)
 		}
-		fmt.Fprint(w, `{"status":"ok","withdraw_id":9007199254740993}`)
+		_, _ = fmt.Fprint(w, `{"status":"ok","withdraw_id":9007199254740993}`)
 	}))
 	defer server.Close()
 	client := New(Config{Host: server.URL, Credentials: stage4Credentials()})
@@ -113,7 +113,6 @@ func TestInternalTransferLostReceiptAndExactReplay(t *testing.T) {
 	var firstBody string
 	transport := tradeTestTransport(func(r *http.Request) (*http.Response, error) {
 		checkStage4Request(t, r, http.MethodPost, internalTransferPath, false, "")
-		defer r.Body.Close()
 		body, err := io.ReadAll(r.Body)
 		if err != nil {
 			return nil, err
@@ -180,7 +179,7 @@ func TestCollateralResponseClassification(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Retry-After", "1")
 				w.WriteHeader(test.status)
-				fmt.Fprint(w, test.body)
+				_, _ = fmt.Fprint(w, test.body)
 			}))
 			defer server.Close()
 			client := New(Config{Host: server.URL})

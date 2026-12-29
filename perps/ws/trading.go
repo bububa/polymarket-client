@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/bububa/polymarket-client/perps"
+	"github.com/bububa/polymarket-client/perps/internal/submission"
 )
 
 // SubmitTrade sends a prepared Perps operation once and waits for the ACK.
@@ -29,26 +30,45 @@ func (c *Client) SubmitTrade(ctx context.Context, trade *perps.SignedTrade, out 
 			return perps.ErrCredentialMismatch
 		}
 	}
-	body, err := trade.MarshalJSON()
+	body, err := trade.WebSocketPayload()
 	if err != nil {
 		return err
 	}
-	if err := c.lockSubscriptions(ctx); err != nil {
-		return err
-	}
-	defer c.unlockSubscriptions()
-	if err := trade.Validate(); err != nil {
-		return err
-	}
-
 	c.mu.Lock()
 	socket := c.socket
 	c.mu.Unlock()
 	if socket == nil || socket.ctx.Err() != nil {
+		if c.ctx.Err() != nil {
+			return ErrClosed
+		}
 		return ErrNotConnected
 	}
+	return c.submitTrade(ctx, socket, trade, body, out)
+}
+
+func (c *Client) submitTrade(
+	ctx context.Context, socket *connection, trade *perps.SignedTrade, body []byte, out *perps.TradeReceipt,
+) error {
+	waitCtx, cancelWait := submission.Waiting(ctx)
+	release, err := socket.reserveTradeSlot(waitCtx, trade.IsCancelAll())
+	cause := context.Cause(waitCtx)
+	cancelWait()
+	if err != nil {
+		if errors.Is(cause, submission.ErrDeadline) {
+			return cause
+		}
+		return err
+	}
+	if err := submission.BeforeSend(ctx); err != nil {
+		release()
+		return err
+	}
+	if err := trade.Validate(); err != nil {
+		release()
+		return err
+	}
 	frame := tradePost{body: body}
-	data, attempted, err := socket.exchange(ctx, "trade", c.ackTimeout, &frame.id, &frame)
+	data, attempted, err := socket.exchange(ctx, "trade", c.ackTimeout, &frame.id, &frame, release)
 	if err != nil {
 		if attempted {
 			return fmt.Errorf("%w: %w", perps.ErrTradeResultUnknown, err)
@@ -57,25 +77,57 @@ func (c *Client) SubmitTrade(ctx context.Context, trade *perps.SignedTrade, out 
 	}
 	var receipt perps.TradeReceipt
 	if err := trade.DecodeReceipt(data, &receipt); err != nil {
-		// Keep error classification when a venue message needs credential redaction.
-		if redacted := socket.redactError(err); redacted != err {
-			if rejection, ok := errors.AsType[*perps.TradeRejection](err); ok {
-				redacted = &perps.TradeRejection{Code: socket.redact(rejection.Code)}
-			}
+		if rejection, ok := errors.AsType[*perps.TradeRejection](err); ok && socket.secret != "" {
+			redacted := *rejection
+			redacted.Code = socket.redact(redacted.Code)
+			redacted.Ref = socket.redact(redacted.Ref)
 			if errors.Is(err, perps.ErrTradeResultUnknown) {
-				return fmt.Errorf("%w: %w", perps.ErrTradeResultUnknown, redacted)
+				return fmt.Errorf("%w: %w", perps.ErrTradeResultUnknown, &redacted)
 			}
-			return redacted
+			return &redacted
 		}
-		return err
+		return socket.redactError(err)
 	}
 	if socket.secret != "" {
 		for i := range receipt.Results {
 			receipt.Results[i].Error = socket.redact(receipt.Results[i].Error)
+			receipt.Results[i].Ref = socket.redact(receipt.Results[i].Ref)
 		}
 	}
 	*out = receipt
 	return nil
+}
+
+// The smaller ordinary pool leaves one of the gateway's slots for cancel-all.
+func (s *connection) reserveTradeSlot(ctx context.Context, cancelAll bool) (func(), error) {
+	if !cancelAll {
+		if err := s.acquireTradeSlot(ctx, s.ordinaryTrades); err != nil {
+			return nil, err
+		}
+	}
+	if err := s.acquireTradeSlot(ctx, s.trades); err != nil {
+		if !cancelAll {
+			<-s.ordinaryTrades
+		}
+		return nil, err
+	}
+	return func() {
+		<-s.trades
+		if !cancelAll {
+			<-s.ordinaryTrades
+		}
+	}, nil
+}
+
+func (s *connection) acquireTradeSlot(ctx context.Context, slots chan struct{}) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-s.ctx.Done():
+		return ErrNotConnected
+	case slots <- struct{}{}:
+		return nil
+	}
 }
 
 type tradePost struct {

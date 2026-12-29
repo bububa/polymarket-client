@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+
+	"github.com/bububa/polymarket-client/shared"
 )
 
 // InstrumentID is the exchange's unsigned 32-bit instrument identifier.
@@ -69,10 +71,30 @@ type Instrument struct {
 	PostOnly          bool                  `json:"post_only,omitempty"`
 	UILiveTime        *int64                `json:"ui_live_time,omitempty"`
 	OpensAt           *int64                `json:"opens_at,omitempty"`
+	Sequence          *uint64               `json:"sequence,omitempty"`
+	ShareUnitVersion  *uint64               `json:"share_unit_version,omitempty"`
+	SplitPhase        string                `json:"split_phase,omitempty"`
+	Frozen            *bool                 `json:"frozen,omitempty"`
+	PriceObservedAt   *int64                `json:"price_observed_at,omitempty"`
 	Settlement        *InstrumentSettlement `json:"settlement,omitempty"`
 	FeeOverride       *FeeOverride          `json:"fee_override,omitempty"`
 	FundingMultiplier *FundingMultiplier    `json:"funding_multiplier,omitempty"`
 	Logo              *InstrumentLogo       `json:"logo,omitempty"`
+}
+
+// UnmarshalJSON decodes instrument metadata and its risk tiers.
+func (i *Instrument) UnmarshalJSON(data []byte) error {
+	type instrument Instrument
+	response := struct {
+		instrument
+		RiskTiers shared.Slice[RiskTier] `json:"risk_tiers,omitempty"`
+	}{instrument: instrument(*i), RiskTiers: i.RiskTiers}
+	if err := json.Unmarshal(data, &response); err != nil {
+		return err
+	}
+	response.instrument.RiskTiers = response.RiskTiers
+	*i = Instrument(response.instrument)
+	return nil
 }
 
 // RiskTier associates a notional lower bound with a leverage limit.
@@ -94,6 +116,21 @@ type FeeOverride struct {
 	StartTime int64             `json:"start_time,omitempty"`
 	EndTime   *int64            `json:"end_time,omitempty"`
 	Tiers     []FeeOverrideTier `json:"tiers,omitempty"`
+}
+
+// UnmarshalJSON decodes a fee override and its tiers.
+func (f *FeeOverride) UnmarshalJSON(data []byte) error {
+	type override FeeOverride
+	response := struct {
+		override
+		Tiers shared.Slice[FeeOverrideTier] `json:"tiers,omitempty"`
+	}{override: override(*f), Tiers: f.Tiers}
+	if err := json.Unmarshal(data, &response); err != nil {
+		return err
+	}
+	response.override.Tiers = response.Tiers
+	*f = FeeOverride(response.override)
+	return nil
 }
 
 // FeeOverrideTier contains the maker and taker fee overrides for a tier.
@@ -129,7 +166,11 @@ type Ticker struct {
 	FundingRate      string         `json:"funding_rate,omitempty"`
 	NextFunding      int64          `json:"next_funding,omitempty"`
 	Timestamp        int64          `json:"timestamp,omitempty"`
+	Sequence         *uint64        `json:"sequence,omitempty"`
 	ShareUnitVersion *uint64        `json:"share_unit_version,omitempty"`
+	SplitPhase       string         `json:"split_phase,omitempty"`
+	Frozen           *bool          `json:"frozen,omitempty"`
+	PriceObservedAt  *int64         `json:"price_observed_at,omitempty"`
 	PricingStatus    *PricingStatus `json:"pricing_status,omitempty"`
 }
 
@@ -288,11 +329,16 @@ func decodeTuple(data []byte, fields ...any) error {
 
 // Index describes an asset's reference index and its price constituents.
 type Index struct {
-	Asset         string             `json:"asset,omitempty"`
-	IndexPrice    string             `json:"index_price,omitempty"`
-	Constituents  []IndexConstituent `json:"constituents,omitempty"`
-	Timestamp     int64              `json:"ts,omitempty"`
-	PricingStatus *PricingStatus     `json:"pricing_status,omitempty"`
+	Asset            string             `json:"asset,omitempty"`
+	IndexPrice       string             `json:"index_price,omitempty"`
+	Constituents     []IndexConstituent `json:"constituents,omitempty"`
+	Timestamp        int64              `json:"ts,omitempty"`
+	Sequence         *uint64            `json:"sequence,omitempty"`
+	ShareUnitVersion *uint64            `json:"share_unit_version,omitempty"`
+	SplitPhase       string             `json:"split_phase,omitempty"`
+	Frozen           *bool              `json:"frozen,omitempty"`
+	PriceObservedAt  *int64             `json:"price_observed_at,omitempty"`
+	PricingStatus    *PricingStatus     `json:"pricing_status,omitempty"`
 }
 
 // PricingStatus describes the exchange's current pricing mode and restrictions.
@@ -329,14 +375,15 @@ const (
 
 // Trade is a public trade or permanent-settlement fill.
 type Trade struct {
-	TradeID      uint64       `json:"trade_id,omitempty"`
-	InstrumentID InstrumentID `json:"instrument_id,omitempty"`
-	Side         TradeSide    `json:"side,omitempty"`
-	Price        string       `json:"price,omitempty"`
-	Quantity     string       `json:"quantity,omitempty"`
-	Timestamp    int64        `json:"timestamp,omitempty"`
-	Hash         string       `json:"hash,omitempty"`
-	Settlement   bool         `json:"settlement,omitempty"`
+	TradeID            uint64              `json:"trade_id,omitempty"`
+	InstrumentID       InstrumentID        `json:"instrument_id,omitempty"`
+	Side               TradeSide           `json:"side,omitempty"`
+	Price              string              `json:"price,omitempty"`
+	Quantity           string              `json:"quantity,omitempty"`
+	Timestamp          int64               `json:"timestamp,omitempty"`
+	Hash               string              `json:"hash,omitempty"`
+	Settlement         bool                `json:"settlement,omitempty"`
+	LiquidationDetails *LiquidationDetails `json:"liquidation_details,omitempty"`
 }
 
 // FundingRate is a historical funding rate and its timestamp.
@@ -350,6 +397,21 @@ type Fees struct {
 	FeeSchedule []FeeScheduleEntry `json:"fee_schedule,omitempty"`
 }
 
+// UnmarshalJSON decodes the published fee schedules.
+func (f *Fees) UnmarshalJSON(data []byte) error {
+	type fees Fees
+	response := struct {
+		fees
+		FeeSchedule shared.Slice[FeeScheduleEntry] `json:"fee_schedule,omitempty"`
+	}{fees: fees(*f), FeeSchedule: f.FeeSchedule}
+	if err := json.Unmarshal(data, &response); err != nil {
+		return err
+	}
+	response.fees.FeeSchedule = response.FeeSchedule
+	*f = Fees(response.fees)
+	return nil
+}
+
 // FeeScheduleEntry describes default rates for an instrument type or the
 // effective rates and override for a specific instrument.
 type FeeScheduleEntry struct {
@@ -361,6 +423,21 @@ type FeeScheduleEntry struct {
 	InstrumentID      *InstrumentID  `json:"instrument_id,omitempty"`
 	VolumeWindowHours uint64         `json:"volume_window_hours,omitempty"`
 	FeeOverride       *FeeOverride   `json:"fee_override,omitempty"`
+}
+
+// UnmarshalJSON decodes one schedule and its fee tiers.
+func (f *FeeScheduleEntry) UnmarshalJSON(data []byte) error {
+	type schedule FeeScheduleEntry
+	response := struct {
+		schedule
+		Tiers shared.Slice[FeeTier] `json:"tiers,omitempty"`
+	}{schedule: schedule(*f), Tiers: f.Tiers}
+	if err := json.Unmarshal(data, &response); err != nil {
+		return err
+	}
+	response.schedule.Tiers = response.Tiers
+	*f = FeeScheduleEntry(response.schedule)
+	return nil
 }
 
 // FeeTier holds rates for a minimum 30-day volume.

@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"net/url"
 	"strconv"
+
+	"github.com/bububa/polymarket-client/perps/internal/wire"
 )
 
 // ErrMissingFillsCursor means a fills response has more results but provides
@@ -28,6 +30,33 @@ func (p *AccountHistoryParams) query() (url.Values, error) {
 		setWindow(q, p.StartTimestamp, p.EndTimestamp)
 	}
 	return q, nil
+}
+
+func accountHistoryPage[T any](ctx context.Context, c *Client, route string, query url.Values, out *HistoryPage[T]) error {
+	var page historyResponse[T]
+	if err := accountGet(ctx, c, route, query, &page); err != nil {
+		return err
+	}
+	if page.Data == nil || page.More == nil {
+		return fmt.Errorf("perps: %s response requires data and more", route)
+	}
+	*out = HistoryPage[T]{Data: page.Data, More: *page.More, Cursor: page.Cursor}
+	return nil
+}
+
+func validatedAccountHistoryPage[T any](
+	ctx context.Context, c *Client, route string, query url.Values, out *HistoryPage[T], required ...string,
+) error {
+	var page HistoryPage[json.RawMessage]
+	if err := accountHistoryPage(ctx, c, route, query, &page); err != nil {
+		return err
+	}
+	rows, err := wire.DecodeRows[T](page.Data, route+" record", required...)
+	if err != nil {
+		return err
+	}
+	*out = HistoryPage[T]{Data: rows, More: page.More, Cursor: page.Cursor}
+	return nil
 }
 
 // FillsParams filters fills for a private or public account.
@@ -154,10 +183,16 @@ func (c *Client) GetPositionFills(ctx context.Context, params *PositionFillsPara
 }
 
 func readFills(ctx context.Context, c *Client, route string, q url.Values, private bool, out *FillsPage) error {
-	var response historyResponse[AccountFill]
-	get := getInto[historyResponse[AccountFill]]
+	// Preserve the missing-cursor error when a legacy page ends with an
+	// incomplete record. DecodeRows checks every record before publishing it.
+	type fillsResponse struct {
+		historyResponse[json.RawMessage]
+		Data []json.RawMessage `json:"data,omitempty"`
+	}
+	var response fillsResponse
+	get := getInto[fillsResponse]
 	if private {
-		get = accountGet[historyResponse[AccountFill]]
+		get = accountGet[fillsResponse]
 	}
 	if err := get(ctx, c, route, q, &response); err != nil {
 		return err
@@ -165,16 +200,37 @@ func readFills(ctx context.Context, c *Client, route string, q url.Values, priva
 	if response.Data == nil || response.More == nil {
 		return fmt.Errorf("perps: %s response requires data and more", route)
 	}
-	if *response.More && response.Cursor == "" {
+	legacyCursor := *response.More && response.Cursor == ""
+	if legacyCursor {
 		// The legacy last-trade-ID cursor is accepted for private fills and
 		// unfiltered public fills only.
 		requiresServerCursor := route == "position-fills" || (!private && q.Has("instrument_id"))
 		if requiresServerCursor || len(response.Data) == 0 {
 			return fmt.Errorf("%w: %s", ErrMissingFillsCursor, route)
 		}
-		response.Cursor = strconv.FormatUint(response.Data[len(response.Data)-1].TradeID, 10)
+		if err := wire.RequireFields(response.Data[len(response.Data)-1], "trade_id"); err != nil {
+			return fmt.Errorf("%w: %s last fill has no trade ID", ErrMissingFillsCursor, route)
+		}
 	}
-	*out = FillsPage{Data: response.Data, More: *response.More, Cursor: response.Cursor}
+	rows, err := wire.DecodeRows[AccountFill](response.Data, "fill", "trade_id", "order_id", "instrument_id",
+		"side", "price", "quantity", "timestamp")
+	if err != nil {
+		return fmt.Errorf("perps: %s: %w", route, err)
+	}
+	if instrumentID := q.Get("instrument_id"); instrumentID != "" {
+		for i, row := range rows {
+			if instrumentID != strconv.FormatUint(uint64(row.InstrumentID), 10) {
+				return fmt.Errorf("perps: %s fill at index %d does not match the requested instrument", route, i)
+			}
+		}
+	}
+	if legacyCursor {
+		response.Cursor = strconv.FormatUint(rows[len(rows)-1].TradeID, 10)
+	}
+	if *response.More && response.Cursor == q.Get("cursor") {
+		return fmt.Errorf("%w: %s cursor did not advance", ErrMissingFillsCursor, route)
+	}
+	*out = FillsPage{Data: rows, More: *response.More, Cursor: response.Cursor}
 	return nil
 }
 
@@ -240,7 +296,7 @@ func accountSeries(
 		return err
 	}
 	q.Set("interval", string(p.Interval))
-	return accountGet(ctx, c, route, q, out)
+	return accountHistoryPage(ctx, c, route, q, out)
 }
 
 // AccountFundingParams filters funding payments, optionally for one instrument.
@@ -265,17 +321,19 @@ func (c *Client) GetAccountFunding(ctx context.Context, params *AccountFundingPa
 	if out == nil {
 		return ErrNilOutput
 	}
-	if params == nil {
-		return accountGet(ctx, c, "funding", nil, out)
+	var q url.Values
+	if params != nil {
+		var err error
+		q, err = params.query()
+		if err != nil {
+			return err
+		}
+		if params.InstrumentID != nil {
+			setInstrumentID(q, *params.InstrumentID)
+		}
 	}
-	q, err := params.AccountHistoryParams.query()
-	if err != nil {
-		return err
-	}
-	if params.InstrumentID != nil {
-		setInstrumentID(q, *params.InstrumentID)
-	}
-	return accountGet(ctx, c, "funding", q, out)
+	return validatedAccountHistoryPage(ctx, c, "funding", q, out,
+		"id", "instrument_id", "size", "funding_rate", "funding_asset", "funding", "timestamp")
 }
 
 // BackstopsParams selects backstop history. Keep the bounds unchanged across pages.
@@ -317,20 +375,51 @@ func (c *Client) GetBackstops(ctx context.Context, params *BackstopsParams, out 
 	var q url.Values
 	if params != nil {
 		var err error
-		q, err = params.AccountHistoryParams.query()
+		q, err = params.query()
 		if err != nil {
 			return err
 		}
 		setOptionalQuery(q, "cursor", params.Cursor)
 	}
-	var page BackstopsPage
-	if err := accountGet(ctx, c, "backstops", q, &page); err != nil {
+	type backstopRow struct {
+		AccountBackstop
+		InstrumentID json.RawMessage `json:"instrument_id,omitempty"`
+	}
+	var response struct {
+		historyResponse[json.RawMessage]
+		Coverage *BackstopCoverage `json:"coverage,omitempty"`
+	}
+	if err := accountGet(ctx, c, "backstops", q, &response); err != nil {
 		return err
 	}
-	if page.More && len(page.Data) != 0 {
-		page.Cursor = strconv.FormatUint(page.Data[len(page.Data)-1].ID, 10)
+	if response.Data == nil || response.More == nil {
+		return errors.New("perps: backstops response requires data and more")
 	}
-	*out = page
+	records, err := wire.DecodeRows[backstopRow](response.Data, "backstop transfer",
+		"id", "cross", "asset", "transferred", "cash_before", "cash_after", "timestamp", "sequence")
+	if err != nil {
+		return err
+	}
+	rows := make([]AccountBackstop, len(records))
+	for i, record := range records {
+		if record.InstrumentID == nil {
+			return fmt.Errorf("perps: backstop transfer at index %d requires instrument_id", i)
+		}
+		if err := json.Unmarshal(record.InstrumentID, &record.AccountBackstop.InstrumentID); err != nil {
+			return fmt.Errorf("perps: decode backstop transfer instrument_id at index %d: %w", i, err)
+		}
+		rows[i] = record.AccountBackstop
+	}
+	if *response.More && len(rows) != 0 {
+		response.Cursor = strconv.FormatUint(rows[len(rows)-1].ID, 10)
+	}
+	if *response.More && (response.Cursor == "" || response.Cursor == q.Get("cursor")) {
+		return errors.New("perps: backstops response requires a new continuation cursor")
+	}
+	*out = BackstopsPage{
+		HistoryPage: HistoryPage[AccountBackstop]{Data: rows, More: *response.More, Cursor: response.Cursor},
+		Coverage:    response.Coverage,
+	}
 	return nil
 }
 

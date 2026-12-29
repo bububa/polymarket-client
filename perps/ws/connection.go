@@ -9,9 +9,11 @@ import (
 	"sync"
 	"time"
 
+	"github.com/bububa/polymarket-client/perps/internal/submission"
 	"github.com/coder/websocket"
-	"github.com/coder/websocket/wsjson"
 )
+
+const maxInFlightTrades = 16
 
 type connection struct {
 	conn   *websocket.Conn
@@ -23,9 +25,12 @@ type connection struct {
 	resync bool
 	secret string
 
-	mu      sync.Mutex
-	lastID  uint64
-	pending chan json.RawMessage
+	mu             sync.Mutex
+	lastID         uint64
+	pending        map[uint64]pendingRequest
+	trades         chan struct{}
+	ordinaryTrades chan struct{}
+	writer         chan struct{}
 
 	// Protected by mu. The reader stages early updates without blocking ACKs.
 	replaying    bool
@@ -36,11 +41,19 @@ type connection struct {
 	sequences map[string]uint64
 }
 
+type pendingRequest struct {
+	reply   chan json.RawMessage
+	release func()
+	timer   *time.Timer
+}
+
 func newConnection(ctx context.Context, conn *websocket.Conn, buffer int, resync bool) *connection {
 	ctx, cancel := context.WithCancelCause(ctx)
 	return &connection{
 		conn: conn, ctx: ctx, cancel: cancel, done: make(chan struct{}),
 		events: make(chan Event, buffer), resync: resync, replaying: resync,
+		pending: make(map[uint64]pendingRequest), trades: make(chan struct{}, maxInFlightTrades),
+		ordinaryTrades: make(chan struct{}, maxInFlightTrades-1), writer: make(chan struct{}, 1),
 	}
 }
 
@@ -61,7 +74,7 @@ func (s *connection) request(
 		Request  string   `json:"req,omitempty"`
 		Channels []string `json:"chs,omitempty"`
 	}{Request: operation, Channels: channels}
-	data, _, err := s.exchange(ctx, operation, timeout, &request.ID, &request)
+	data, _, err := s.exchange(ctx, operation, timeout, &request.ID, &request, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -85,34 +98,54 @@ func (s *connection) request(
 	return acks, nil
 }
 
-// exchange runs under the subscription lock. An uncertain reply invalidates
-// the socket so the next connection can replay the confirmed state.
+// A trade hands its slot to exchange, which retains it until an ACK or socket
+// termination even if the caller stops waiting. A trade gets one more timeout
+// interval for a late ACK; a control request invalidates the socket immediately.
 func (s *connection) exchange(
-	ctx context.Context, operation string, timeout time.Duration, requestID *uint64, request any,
+	ctx context.Context, operation string, timeout time.Duration, requestID *uint64, request any, release func(),
 ) (json.RawMessage, bool, error) {
+	var id uint64
+	var attempted bool
+	defer func() {
+		switch {
+		case id == 0:
+			if release != nil {
+				release()
+			}
+		case !attempted || release == nil:
+			s.mu.Lock()
+			s.takePending(id)
+			s.mu.Unlock()
+		}
+	}()
 	if err := ctx.Err(); err != nil {
 		return nil, false, err
 	}
+	s.mu.Lock()
 	if err := context.Cause(s.ctx); err != nil {
+		s.mu.Unlock()
 		return nil, false, err
 	}
-	s.mu.Lock()
 	s.lastID++
-	*requestID = s.lastID
+	id = s.lastID
+	*requestID = id
 	reply := make(chan json.RawMessage, 1)
-	s.pending = reply
+	s.pending[id] = pendingRequest{reply: reply, release: release}
 	s.mu.Unlock()
-	defer func() {
-		s.mu.Lock()
-		s.pending = nil
-		s.mu.Unlock()
-	}()
 
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	stop := context.AfterFunc(s.ctx, cancel)
 	defer stop()
-	if err := wsjson.Write(ctx, s.conn, request); err != nil {
+	payload, err := json.Marshal(request)
+	if err != nil {
+		return nil, false, err
+	}
+	attempted, err = s.write(ctx, payload)
+	if err != nil {
+		if !attempted {
+			return nil, false, err
+		}
 		err = fmt.Errorf("perps ws: write %s request: %w", operation, s.redactError(err))
 		s.cancel(err)
 		return nil, true, err
@@ -131,15 +164,37 @@ func (s *connection) exchange(
 				err = cause
 			}
 			err = fmt.Errorf("perps ws: wait for %s acknowledgement: %w", operation, err)
-			s.cancel(err)
+			if release == nil {
+				s.cancel(err)
+			} else if s.ctx.Err() == nil {
+				s.armLateTradeAckTimeout(id, timeout)
+			}
 			return nil, true, err
 		}
 	}
 	return data, true, nil
 }
 
+func (s *connection) armLateTradeAckTimeout(id uint64, timeout time.Duration) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	pending, ok := s.pending[id]
+	if !ok {
+		return
+	}
+	pending.timer = time.AfterFunc(timeout, func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if _, ok := s.pending[id]; ok {
+			s.cancel(fmt.Errorf("perps ws: no late acknowledgement for trade request %d: %w", id, context.DeadlineExceeded))
+		}
+	})
+	s.pending[id] = pending
+}
+
 func (s *connection) read(staleTimeout time.Duration) {
 	defer close(s.done)
+	defer s.clearPending()
 	stale := fmt.Errorf("perps ws: read: %w", context.DeadlineExceeded)
 	for {
 		// Record the cause on the connection before the read cancellation
@@ -183,7 +238,7 @@ func (s *connection) dispatch(data []byte) error {
 		}
 		event, err = decodePrivateEvent(t, &msg)
 	case t == TopicBook || t == TopicBBO || t == TopicTrades || t == TopicKlines ||
-		t == TopicTickers || t == TopicStatistics:
+		t == TopicTickers || t == TopicStatistics || t == TopicCorporateActions:
 		event, err = decodeEvent(&msg)
 	default:
 		return nil
@@ -191,7 +246,9 @@ func (s *connection) dispatch(data []byte) error {
 	if err != nil {
 		return fmt.Errorf("perps ws: decode %s update: %w", msg.Channel, err)
 	}
-	if Topic(topic).private() && topic != string(TopicNotifications) && topic != string(TopicBuilderFills) {
+	// TP/SL examples show nonconsecutive sequences on the same account channel.
+	if _, resync := event.(ResyncEvent); !resync && Topic(topic).private() &&
+		topic != string(TopicNotifications) && topic != string(TopicBuilderFills) && topic != string(TopicTPSL) {
 		event = s.checkSequence(&msg, event)
 	}
 	return s.queueEvent(event)
@@ -206,11 +263,6 @@ func (s *connection) checkSequence(msg *frame, event Event) Event {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	previous, seen := s.sequences[msg.Channel]
-	// TP/SL updates carry order-specific channels. Bound the observations on
-	// long-lived connections without mixing sequences from distinct orders.
-	if !seen && len(s.sequences) >= defaultBuffer && strings.HasPrefix(msg.Channel, "tpsl::") {
-		s.clearSequencesLocked(TopicTPSL)
-	}
 	if s.sequences == nil {
 		s.sequences = make(map[string]uint64)
 	}
@@ -227,13 +279,6 @@ func (s *connection) checkSequence(msg *frame, event Event) Event {
 
 func (s *connection) clearSequencesLocked(topic Topic) {
 	delete(s.sequences, string(topic))
-	if topic == TopicTPSL {
-		for channel := range s.sequences {
-			if strings.HasPrefix(channel, "tpsl::") {
-				delete(s.sequences, channel)
-			}
-		}
-	}
 }
 
 func (s *connection) queueEvent(event Event) error {
@@ -279,11 +324,29 @@ func (s *connection) takeReplayEvent() (Event, bool) {
 func (s *connection) deliverAck(id uint64, data json.RawMessage) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if id == s.lastID && s.pending != nil {
-		select {
-		case s.pending <- data:
-		default:
-		}
+	if pending := s.takePending(id); pending.reply != nil {
+		pending.reply <- data
+	}
+}
+
+// takePending removes a request and releases its slot exactly once. Caller holds mu.
+func (s *connection) takePending(id uint64) pendingRequest {
+	pending := s.pending[id]
+	delete(s.pending, id)
+	if pending.timer != nil {
+		pending.timer.Stop()
+	}
+	if pending.release != nil {
+		pending.release()
+	}
+	return pending
+}
+
+func (s *connection) clearPending() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for id := range s.pending {
+		s.takePending(id)
 	}
 }
 
@@ -342,7 +405,7 @@ func (c *Client) serve(s *connection) error {
 				drainingReplay = false
 				if lost {
 					c.report(fmt.Errorf("perps ws: restore subscriptions: %w", ErrEventBufferFull))
-					if marker, ok := next.(ResyncEvent); !ok || marker.Channel != "" {
+					if marker, ok := next.(ResyncEvent); !ok || marker.Reason != ResyncBufferOverflow {
 						next = ResyncEvent{Reason: ResyncBufferOverflow}
 						continue
 					}
@@ -357,5 +420,26 @@ func (c *Client) serve(s *connection) error {
 func (s *connection) ping(timeout time.Duration) error {
 	ctx, cancel := context.WithTimeout(s.ctx, timeout)
 	defer cancel()
-	return s.conn.Write(ctx, websocket.MessageText, []byte(`{"id":0,"req":"post","op":{"type":"ping"}}`))
+	_, err := s.write(ctx, []byte(`{"id":0,"req":"post","op":{"type":"ping"}}`))
+	return err
+}
+
+// Serialize application writes before entering the socket writer. Only the
+// wait for the writer is governed by the retry budget; after taking it, the
+// request context governs the write and acknowledgement.
+func (s *connection) write(ctx context.Context, payload []byte) (bool, error) {
+	waitCtx, cancelWait := submission.Waiting(ctx)
+	select {
+	case <-waitCtx.Done():
+		cause := context.Cause(waitCtx)
+		cancelWait()
+		return false, cause
+	case s.writer <- struct{}{}:
+		cancelWait()
+	}
+	defer func() { <-s.writer }()
+	if err := submission.BeforeSend(ctx); err != nil {
+		return false, err
+	}
+	return true, s.conn.Write(ctx, websocket.MessageText, payload)
 }

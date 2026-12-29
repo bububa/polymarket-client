@@ -44,7 +44,8 @@ type OrderTrigger struct {
 }
 
 // CreateOrder describes an order or a grouped TP/SL leg. Prices and quantities
-// are plain decimal strings. A position-wide trigger may use Quantity "0".
+// are plain decimal strings. A position trigger uses a market exit and may
+// use Quantity "0" to close the full position.
 type CreateOrder struct {
 	InstrumentID  InstrumentID
 	Buy           bool
@@ -186,6 +187,9 @@ func (p *CreateOrders) encode(now int64, out *tradeOperation) error {
 func (p CreateOrder) encode(now int64, trigger bool, group TPSLGroup) (map[string]any, []any, error) {
 	if (p.Trigger != nil) != trigger {
 		return nil, nil, errors.New("trigger legs must match the TP/SL group")
+	}
+	if group == TPSLPosition && p.Price != "" {
+		return nil, nil, errors.New("position TP/SL requires a market exit without a limit price")
 	}
 	if err := orderAmounts(p.Price, p.Quantity, p.TimeInForce == GTC || p.TimeInForce == GTD || p.PostOnly,
 		group == TPSLPosition); err != nil {

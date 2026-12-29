@@ -104,7 +104,7 @@ graph TB
 ## Authentication Flow
 
 CLOB uses three-tier authentication with increasing privilege. Perps uses
-[proxy credentials and operation-specific signatures](perps-development.md#鉴权签名与资金).
+[proxy credentials and operation-specific signatures](perps-account.md).
 
 ```mermaid
 sequenceDiagram

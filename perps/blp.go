@@ -2,10 +2,15 @@ package perps
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strconv"
+
+	"github.com/bububa/polymarket-client/perps/internal/wire"
+	"github.com/bububa/polymarket-client/shared"
 )
 
 // BLPEnrollment describes the authenticated participant's instrument subscriptions.
@@ -61,7 +66,25 @@ type BLPLiquidationsPage struct {
 
 // GetBLPEnrollment reads subscriptions. An account outside the program receives HTTP 404.
 func (c *Client) GetBLPEnrollment(ctx context.Context, out *BLPEnrollment) error {
-	return credentialRequest(ctx, c, http.MethodGet, "/v1/blp/enrollment", nil, nil, out)
+	if out == nil {
+		return ErrNilOutput
+	}
+	var response struct {
+		BLP         *bool                         `json:"blp,omitempty"`
+		Instruments shared.Slice[json.RawMessage] `json:"instruments,omitempty"`
+	}
+	if err := credentialRequest(ctx, c, http.MethodGet, "/v1/blp/enrollment", nil, nil, &response); err != nil {
+		return err
+	}
+	if response.BLP == nil || response.Instruments == nil {
+		return errors.New("perps: BLP enrollment response requires blp and instruments")
+	}
+	instruments, err := wire.DecodeRows[BLPInstrument](response.Instruments, "BLP instrument", "instrument_id", "symbol")
+	if err != nil {
+		return err
+	}
+	*out = BLPEnrollment{BLP: *response.BLP, Instruments: instruments}
+	return nil
 }
 
 // SetBLPSubscription subscribes or unsubscribes a participant. Subscribing sets
@@ -85,7 +108,7 @@ func (c *Client) GetBLPLiquidations(ctx context.Context, params *BLPLiquidations
 	var q url.Values
 	if params != nil {
 		var err error
-		q, err = params.AccountHistoryParams.query()
+		q, err = params.query()
 		if err != nil {
 			return err
 		}
@@ -99,22 +122,29 @@ func (c *Client) GetBLPLiquidations(ctx context.Context, params *BLPLiquidations
 	}
 	type liquidationRow struct {
 		BLPLiquidation
-		ID *uint64 `json:"liquidation_id,omitempty"`
+		Trades shared.Slice[json.RawMessage] `json:"trades,omitempty"`
 	}
-	var result historyResponse[liquidationRow]
+	var result historyResponse[json.RawMessage]
 	if err := credentialRequest(ctx, c, http.MethodGet, "/v1/blp/liquidations", q, nil, &result); err != nil {
 		return err
 	}
 	if result.Data == nil || result.More == nil {
 		return errors.New("perps: BLP liquidations response requires data and more")
 	}
-	page := BLPLiquidationsPage{Data: make([]BLPLiquidation, len(result.Data)), More: *result.More}
-	for i, row := range result.Data {
-		if row.ID == nil {
-			return errors.New("perps: BLP liquidation is missing its ID")
+	rows, err := wire.DecodeRows[liquidationRow](result.Data, "BLP liquidation",
+		"liquidation_id", "timestamp", "cross", "margin", "trades")
+	if err != nil {
+		return err
+	}
+	page := BLPLiquidationsPage{Data: make([]BLPLiquidation, len(rows)), More: *result.More}
+	for i, row := range rows {
+		trades, err := wire.DecodeRows[BLPLiquidationTrade](row.Trades, "BLP liquidation trade",
+			"trade_id", "instrument_id", "side", "quantity", "price")
+		if err != nil {
+			return fmt.Errorf("perps: BLP liquidation at index %d: %w", i, err)
 		}
+		row.BLPLiquidation.Trades = trades
 		page.Data[i] = row.BLPLiquidation
-		page.Data[i].LiquidationID = *row.ID
 	}
 	if page.More {
 		if len(page.Data) == 0 {

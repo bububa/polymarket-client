@@ -2,10 +2,14 @@ package perps
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
 	"strconv"
+
+	"github.com/bububa/polymarket-client/perps/internal/wire"
+	"github.com/bububa/polymarket-client/shared"
 )
 
 // KlineInterval is a Perps candle or mark-price bucket size.
@@ -177,14 +181,15 @@ func (c *Client) GetBookHistory(ctx context.Context, params *BookHistoryParams, 
 	if params.Cursor != "" {
 		query.Set("cursor", params.Cursor)
 	}
-	page, err := readHistory[BookSnapshot](ctx, c, "book-history", query)
+	page, err := readHistory[json.RawMessage](ctx, c, "book-history", query)
 	if err != nil {
 		return err
 	}
-	if *page.More && page.Cursor == "" {
-		return errors.New("perps: book history continuation has no cursor")
+	snapshots, err := wire.DecodeRows[BookSnapshot](page.Data, "book history snapshot", "timestamp", "bids", "asks")
+	if err != nil {
+		return err
 	}
-	*out = BookHistoryPage{Data: page.Data, More: *page.More, Cursor: page.Cursor}
+	*out = BookHistoryPage{Data: snapshots, More: *page.More, Cursor: page.Cursor}
 	return nil
 }
 
@@ -213,12 +218,42 @@ func (c *Client) GetBookDepthHistory(ctx context.Context, params *BookDepthParam
 // GetRecentTrades retrieves one page of public trades. Pass the returned Cursor
 // with the same instrument, time bounds and sort direction to continue the query.
 func (c *Client) GetRecentTrades(ctx context.Context, params *HistoryParams, out *HistoryPage[Trade]) error {
-	return getWindowHistory(ctx, c, "trades", params, out)
+	if out == nil {
+		return ErrNilOutput
+	}
+	page, err := readWindowHistory(ctx, c, "trades", params)
+	if err != nil {
+		return err
+	}
+	trades, err := wire.DecodeRows[Trade](page.Data, "public trade", "trade_id", "instrument_id",
+		"side", "price", "quantity", "timestamp", "settlement", "hash")
+	if err != nil {
+		return err
+	}
+	for i, trade := range trades {
+		if trade.InstrumentID != params.InstrumentID {
+			return fmt.Errorf("perps: public trade at index %d does not match the requested instrument", i)
+		}
+	}
+	*out = HistoryPage[Trade]{Data: trades, More: *page.More, Cursor: page.Cursor}
+	return nil
 }
 
 // GetFundingHistory retrieves one page of public funding rates.
 func (c *Client) GetFundingHistory(ctx context.Context, params *HistoryParams, out *HistoryPage[FundingRate]) error {
-	return getWindowHistory(ctx, c, "funding", params, out)
+	if out == nil {
+		return ErrNilOutput
+	}
+	page, err := readWindowHistory(ctx, c, "funding", params)
+	if err != nil {
+		return err
+	}
+	rates, err := wire.DecodeRows[FundingRate](page.Data, "funding rate", "funding_rate", "timestamp")
+	if err != nil {
+		return err
+	}
+	*out = HistoryPage[FundingRate]{Data: rates, More: *page.More, Cursor: page.Cursor}
+	return nil
 }
 
 func getBucketHistory[T any](ctx context.Context, c *Client, route string, params *KlineParams, out *HistoryPage[T]) error {
@@ -239,33 +274,31 @@ func getBucketHistory[T any](ctx context.Context, c *Client, route string, param
 	return getHistory(ctx, c, route, query, out)
 }
 
-func getWindowHistory[T any](ctx context.Context, c *Client, route string, params *HistoryParams, out *HistoryPage[T]) error {
-	if out == nil {
-		return ErrNilOutput
-	}
+func readWindowHistory(ctx context.Context, c *Client, route string, params *HistoryParams) (historyResponse[json.RawMessage], error) {
+	var page historyResponse[json.RawMessage]
 	if params == nil {
-		return errors.New("perps: history params are required")
+		return page, errors.New("perps: history params are required")
 	}
 	query, err := historyQuery(params.InstrumentID, params.StartTimestamp, params.EndTimestamp)
 	if err != nil {
-		return err
+		return page, err
 	}
 	if params.Cursor != "" {
 		if route != "trades" {
-			return errors.New("perps: funding history does not accept a cursor")
+			return page, errors.New("perps: funding history does not accept a cursor")
 		}
 		query.Set("cursor", params.Cursor)
 	}
 	if params.Sort != "" {
 		if route != "trades" {
-			return errors.New("perps: funding history does not accept a sort direction")
+			return page, errors.New("perps: funding history does not accept a sort direction")
 		}
 		if params.Sort != SortAscending && params.Sort != SortDescending {
-			return errors.New("perps: invalid trade sort direction")
+			return page, errors.New("perps: invalid trade sort direction")
 		}
 		query.Set("sort", string(params.Sort))
 	}
-	return getHistory(ctx, c, route, query, out)
+	return readHistory[json.RawMessage](ctx, c, route, query)
 }
 
 func getHistory[T any](ctx context.Context, c *Client, route string, query url.Values, out *HistoryPage[T]) error {
@@ -278,9 +311,9 @@ func getHistory[T any](ctx context.Context, c *Client, route string, query url.V
 }
 
 type historyResponse[T any] struct {
-	Data   []T    `json:"data,omitempty"`
-	More   *bool  `json:"more,omitempty"`
-	Cursor string `json:"cursor,omitempty"`
+	Data   shared.Slice[T] `json:"data,omitempty"`
+	More   *bool           `json:"more,omitempty"`
+	Cursor string          `json:"cursor,omitempty"`
 }
 
 func readHistory[T any](ctx context.Context, c *Client, route string, query url.Values) (historyResponse[T], error) {
@@ -290,6 +323,11 @@ func readHistory[T any](ctx context.Context, c *Client, route string, query url.
 	}
 	if page.Data == nil || page.More == nil {
 		return page, fmt.Errorf("perps: %s response requires data and more", route)
+	}
+	if *page.More && (route == "trades" || route == "book-history") {
+		if page.Cursor == "" || page.Cursor == query.Get("cursor") {
+			return page, fmt.Errorf("perps: %s response requires a new continuation cursor", route)
+		}
 	}
 	return page, nil
 }

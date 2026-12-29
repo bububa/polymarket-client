@@ -20,10 +20,10 @@ func ExampleClient_GetBLPLiquidations() {
 		}
 		switch q.Get("cursor") {
 		case "":
-			fmt.Fprint(w, `{"data":[{"liquidation_id":71,"timestamp":1400,"cross":false,"trades":[]},
-				{"liquidation_id":72,"timestamp":1500,"cross":false,"trades":[]}],"more":true}`)
+			_, _ = fmt.Fprint(w, `{"data":[{"liquidation_id":71,"timestamp":1400,"cross":false,"margin":"0","trades":[]},
+				{"liquidation_id":72,"timestamp":1500,"cross":false,"margin":"0","trades":[]}],"more":true}`)
 		case "72":
-			fmt.Fprint(w, `{"data":[{"liquidation_id":73,"timestamp":1600,"cross":true,"trades":[]}],"more":false}`)
+			_, _ = fmt.Fprint(w, `{"data":[{"liquidation_id":73,"timestamp":1600,"cross":true,"margin":"0","trades":[]}],"more":false}`)
 		default:
 			http.Error(w, "wrong cursor", http.StatusBadRequest)
 		}

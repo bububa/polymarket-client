@@ -4,8 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/url"
 	"strconv"
+
+	"github.com/bububa/polymarket-client/perps/internal/wire"
+	"github.com/bububa/polymarket-client/shared"
 )
 
 // TransferHistoryParams filters deposit or withdrawal history.
@@ -64,30 +68,31 @@ type InternalTransfer struct {
 
 // GetDeposits retrieves one page of the account's deposit history.
 func (c *Client) GetDeposits(ctx context.Context, params *TransferHistoryParams, out *HistoryPage[Deposit]) error {
-	return transferHistory(ctx, c, "deposits", "deposit_status", params, out)
+	return transferHistory(ctx, c, "deposits", "deposit_status", params, out, "hash", "asset", "amount", "status")
 }
 
 // GetWithdrawals retrieves one page of the account's withdrawal history.
 func (c *Client) GetWithdrawals(ctx context.Context, params *TransferHistoryParams, out *HistoryPage[Withdrawal]) error {
-	return transferHistory(ctx, c, "withdrawals", "withdrawal_status", params, out)
+	return transferHistory(ctx, c, "withdrawals", "withdrawal_status", params, out, "withdraw_id", "asset", "amount", "status")
 }
 
 func transferHistory[T Deposit | Withdrawal](
-	ctx context.Context, c *Client, route, statusKey string, p *TransferHistoryParams, out *HistoryPage[T],
+	ctx context.Context, c *Client, route, statusKey string, p *TransferHistoryParams, out *HistoryPage[T], required ...string,
 ) error {
 	if out == nil {
 		return ErrNilOutput
 	}
-	if p == nil {
-		return accountGet(ctx, c, route, nil, out)
+	var q url.Values
+	if p != nil {
+		var err error
+		q, err = p.query()
+		if err != nil {
+			return err
+		}
+		setOptionalQuery(q, statusKey, p.Status)
+		setOptionalQuery(q, "hash", p.Hash)
 	}
-	q, err := p.AccountHistoryParams.query()
-	if err != nil {
-		return err
-	}
-	setOptionalQuery(q, statusKey, p.Status)
-	setOptionalQuery(q, "hash", p.Hash)
-	return accountGet(ctx, c, route, q, out)
+	return validatedAccountHistoryPage(ctx, c, route, q, out, required...)
 }
 
 // GetInternalTransfers retrieves one page of the account's internal transfers.
@@ -101,7 +106,7 @@ func (c *Client) GetInternalTransfers(ctx context.Context, params *InternalTrans
 			return errors.New("perps: invalid transfer direction")
 		}
 		var err error
-		q, err = params.AccountHistoryParams.query()
+		q, err = params.query()
 		if err != nil {
 			return err
 		}
@@ -170,6 +175,12 @@ type NotificationItem struct {
 	Timestamp    int64        `json:"ts,omitempty"`
 }
 
+type notificationItemRow struct {
+	NotificationItem
+	ReadAt    json.RawMessage `json:"read_at,omitempty"`
+	Timestamp *int64          `json:"ts,omitempty"`
+}
+
 // NotificationsParams filters a notifications page. During backfill, keep
 // SinceSequence and Limit fixed while advancing Cursor.
 type NotificationsParams struct {
@@ -206,7 +217,45 @@ func (c *Client) GetNotifications(ctx context.Context, params *NotificationsPara
 			q.Set("limit", strconv.Itoa(params.Limit))
 		}
 	}
-	return accountGet(ctx, c, "notifications", q, out)
+	var page struct {
+		NotificationsPage
+		Items                 shared.Slice[notificationItemRow] `json:"items,omitempty"`
+		HasMore               *bool                             `json:"has_more,omitempty"`
+		DurableSourceSequence *uint64                           `json:"durable_source_seq,omitempty"`
+		Unread                *uint64                           `json:"unread,omitempty"`
+		NextCursor            json.RawMessage                   `json:"next_cursor,omitempty"`
+	}
+	if err := accountGet(ctx, c, "notifications", q, &page); err != nil {
+		return err
+	}
+	if page.Items == nil || page.HasMore == nil || page.DurableSourceSequence == nil || page.Unread == nil || page.NextCursor == nil {
+		return errors.New("perps: notifications response requires items, has_more, durable_source_seq, unread and next_cursor")
+	}
+	var cursor *string
+	if err := json.Unmarshal(page.NextCursor, &cursor); err != nil {
+		return fmt.Errorf("perps: decode notifications cursor: %w", err)
+	}
+	if *page.HasMore && (cursor == nil || *cursor == "" || *cursor == q.Get("cursor")) {
+		return errors.New("perps: notifications response requires a new continuation cursor")
+	}
+	items := make([]NotificationItem, len(page.Items))
+	for i, row := range page.Items {
+		if row.Notification.ID == "" || row.Timestamp == nil || row.ReadAt == nil {
+			return fmt.Errorf("perps: incomplete notification item at index %d", i)
+		}
+		items[i] = row.NotificationItem
+		items[i].Timestamp = *row.Timestamp
+		if err := json.Unmarshal(row.ReadAt, &items[i].ReadAt); err != nil {
+			return fmt.Errorf("perps: decode read_at for notification item at index %d: %w", i, err)
+		}
+	}
+	page.NotificationsPage.Items = items
+	page.NotificationsPage.HasMore = *page.HasMore
+	page.NotificationsPage.DurableSourceSequence = *page.DurableSourceSequence
+	page.NotificationsPage.Unread = *page.Unread
+	page.NotificationsPage.NextCursor = cursor
+	*out = page.NotificationsPage
+	return nil
 }
 
 // BuilderEarning is one indexed or live builder receipt.
@@ -254,15 +303,60 @@ func (c *Client) GetBuilderEarnings(ctx context.Context, params *BuilderEarnings
 	if out == nil {
 		return ErrNilOutput
 	}
-	if params == nil {
-		return accountGet(ctx, c, "builder-earnings", nil, out)
+	var q url.Values
+	if params != nil {
+		var err error
+		q, err = builderEarningsQuery(&params.AccountHistoryParams, params.AsOfSequence)
+		if err != nil {
+			return err
+		}
+		setOptionalQuery(q, "cursor", params.Cursor)
 	}
-	q, err := builderEarningsQuery(&params.AccountHistoryParams, params.AsOfSequence)
+	var page struct {
+		historyResponse[json.RawMessage]
+		StartTimestamp *int64  `json:"start_timestamp,omitempty"`
+		EndTimestamp   *int64  `json:"end_timestamp,omitempty"`
+		AsOfSequence   *uint64 `json:"as_of_sequence,omitempty"`
+	}
+	if err := accountGet(ctx, c, "builder-earnings", q, &page); err != nil {
+		return err
+	}
+	if page.Data == nil || page.More == nil || page.StartTimestamp == nil || page.EndTimestamp == nil || page.AsOfSequence == nil {
+		return errors.New("perps: builder earnings response requires data, more, the time window and as_of_sequence")
+	}
+	if err := validateWindow(page.StartTimestamp, page.EndTimestamp); err != nil {
+		return fmt.Errorf("perps: invalid builder earnings window: %w", err)
+	}
+	if params != nil && params.Cursor != "" &&
+		((params.StartTimestamp != nil && *params.StartTimestamp != *page.StartTimestamp) ||
+			(params.EndTimestamp != nil && *params.EndTimestamp != *page.EndTimestamp) ||
+			(params.AsOfSequence != nil && *params.AsOfSequence != *page.AsOfSequence)) {
+		return errors.New("perps: builder earnings continuation changed the time window or cutoff")
+	}
+	if params != nil && params.AsOfSequence != nil && *page.AsOfSequence > *params.AsOfSequence {
+		return errors.New("perps: builder earnings response exceeds the requested cutoff")
+	}
+	if *page.More && (page.Cursor == "" || page.Cursor == q.Get("cursor")) {
+		return errors.New("perps: builder earnings response requires a new continuation cursor")
+	}
+	earnings, err := wire.DecodeBuilderEarnings[BuilderEarning](page.Data)
 	if err != nil {
 		return err
 	}
-	setOptionalQuery(q, "cursor", params.Cursor)
-	return accountGet(ctx, c, "builder-earnings", q, out)
+	for i, earning := range earnings {
+		if earning.Timestamp < *page.StartTimestamp || earning.Timestamp > *page.EndTimestamp || earning.Sequence > *page.AsOfSequence {
+			return fmt.Errorf("perps: builder earning at index %d is outside the response window or cutoff", i)
+		}
+	}
+	*out = BuilderEarningsPage{
+		Data:           earnings,
+		More:           *page.More,
+		Cursor:         page.Cursor,
+		StartTimestamp: *page.StartTimestamp,
+		EndTimestamp:   *page.EndTimestamp,
+		AsOfSequence:   *page.AsOfSequence,
+	}
+	return nil
 }
 
 func builderEarningsQuery(params *AccountHistoryParams, asOf *uint64) (url.Values, error) {

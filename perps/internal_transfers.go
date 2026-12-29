@@ -25,8 +25,8 @@ func (c *Client) ListInternalTransfers(ctx context.Context, params *InternalTran
 	if query.EndTimestamp != nil {
 		end = *query.EndTimestamp
 	}
-	const ninetyDaysMillis = (90 * 24 * time.Hour) / time.Millisecond
-	start := max(0, now-int64(ninetyDaysMillis))
+	const historyWindow = 90 * 24 * time.Hour
+	start := max(0, now-historyWindow.Milliseconds())
 	if query.StartTimestamp != nil {
 		start = *query.StartTimestamp
 	}

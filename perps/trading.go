@@ -11,7 +11,9 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/bububa/polymarket-client/internal/polyhttp"
 	"github.com/bububa/polymarket-client/perps/internal/signing"
+	"github.com/bububa/polymarket-client/perps/internal/submission"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/signer/core/apitypes"
@@ -44,6 +46,9 @@ type SignedTrade struct {
 // Proxy is the address of the signer of the trading request.
 func (t *SignedTrade) Proxy() common.Address { return t.proxy }
 
+// IsCancelAll reports whether the command cancels all orders in its scope.
+func (t *SignedTrade) IsCancelAll() bool { return t != nil && t.operation.name == "cancelAll" }
+
 // Validate checks that a trade was prepared and its explicit deadline is still valid.
 func (t *SignedTrade) Validate() error {
 	if t == nil || len(t.payload) == 0 {
@@ -70,16 +75,32 @@ type tradeOperation struct {
 	path       string
 	deadline   bool
 	batch      bool
+	httpOnly   bool
 	group      TPSLGroup
 	args       any
 	positional []any
 	identity   []tradeIdentity
+
+	autoCancelTime int64
+}
+
+// WebSocketPayload returns the signed envelope for a WebSocket command.
+func (t *SignedTrade) WebSocketPayload() ([]byte, error) {
+	if err := t.Validate(); err != nil {
+		return nil, err
+	}
+	if t.operation.httpOnly {
+		return nil, errors.New("perps: trade command requires HTTP")
+	}
+	return t.MarshalJSON()
 }
 
 type tradeIdentity struct {
 	orderID       uint64
 	clientOrderID string
-	instrumentID  InstrumentID
+	price         string
+	quantity      string
+	leverage      UpdateLeverage
 }
 
 type signedTradeBody struct {
@@ -157,18 +178,46 @@ func (c *Client) SubmitTrade(ctx context.Context, trade *SignedTrade, out *Trade
 	}
 	var raw json.RawMessage
 	op := trade.operation
+	if op.method == "" {
+		return errors.New("perps: trade command requires WebSocket")
+	}
 	err := signedRequest(ctx, c, op.method, op.path, trade.payload, &raw, ErrTradeResultUnknown)
 	if err != nil {
+		if api, ok := errors.AsType[*APIError](err); ok {
+			response := api.Body
+			var batch []json.RawMessage
+			if json.Unmarshal(response, &batch) == nil && len(batch) == 1 {
+				response = batch[0]
+			}
+			var result TradeResult
+			if json.Unmarshal(response, &result) == nil && result.Status == "err" && result.Error != "" {
+				return errors.Join(err, result.rejection())
+			}
+		}
 		return err
 	}
-	return trade.DecodeReceipt(raw, out)
+	return trade.decodeReceipt(raw, out, true)
 }
 
 func signedRequest[T any](ctx context.Context, c *Client, method, path string, body any, out *T, unknown error) error {
-	if err := ctx.Err(); err != nil {
+	return submitHTTPRequest(ctx, c, method, path, body, nil, out, unknown)
+}
+
+func submitHTTPRequest[T any](
+	ctx context.Context, c *Client, method, path string, body any, headers map[string]string, out *T, unknown error,
+) error {
+	return submitHTTP(ctx, c.accountHTTP, unknown, func(ctx context.Context, client *polyhttp.Client) error {
+		return requestInto(ctx, client, method, path, nil, body, headers, out)
+	})
+}
+
+func submitHTTP(
+	ctx context.Context, base *polyhttp.Client, unknown error, send func(context.Context, *polyhttp.Client) error,
+) error {
+	if err := submission.BeforeSend(ctx); err != nil {
 		return err
 	}
-	client := *c.accountHTTP
+	client := *base
 	transport := client.HTTPClient.Transport
 	if transport == nil {
 		transport = http.DefaultTransport
@@ -185,19 +234,26 @@ func signedRequest[T any](ctx context.Context, c *Client, method, path string, b
 			GotConn: func(httptrace.GotConnInfo) { connected.Store(true) },
 		})
 	}
+	ctx, httpClient, cleanup := submission.BoundHTTP(ctx, client.HTTPClient)
+	client.HTTPClient = httpClient
+	defer cleanup()
 	var received bool
 	client.OnResponse = func(resp *http.Response) {
 		received = true
-		if c.accountHTTP.OnResponse != nil {
-			c.accountHTTP.OnResponse(resp)
+		if base.OnResponse != nil {
+			base.OnResponse(resp)
 		}
 	}
-	err := requestInto(ctx, &client, method, path, nil, body, nil, out)
+	err := send(ctx, &client)
+	if !received && errors.Is(context.Cause(ctx), submission.ErrDeadline) {
+		return submission.ErrDeadline
+	}
 	if err == nil || !attempted {
 		return err
 	}
 	if received {
-		if api, ok := errors.AsType[*APIError](err); ok && api.StatusCode < 500 && !tradeSignatureAlreadyUsed(api) {
+		if api, ok := errors.AsType[*APIError](err); ok && api.StatusCode < 500 &&
+			api.StatusCode != http.StatusRequestTimeout && !tradeSignatureAlreadyUsed(api) {
 			return err
 		}
 	} else if standard && !connected.Load() {

@@ -45,7 +45,7 @@ func accept(t *testing.T, w http.ResponseWriter, r *http.Request, script func(so
 		t.Errorf("accept: %v", err)
 		return
 	}
-	defer conn.CloseNow()
+	defer func() { _ = conn.CloseNow() }()
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
 	script(socketPeer{t: t, ctx: ctx, conn: conn})
@@ -142,7 +142,8 @@ func TestPublicSubscriptions(t *testing.T) {
 				`{"ch":"tickers::all","ts":202,"sq":91,"data":[{"iid":0,"mark":"4"},{"iid":1,"mark":"5"}]}`,
 				`{"ch":"tickers::all","ts":202,"sq":92,"data":{"iid":0,"mark":"6"}}`,
 				`{"ch":"tickers::0","ts":202,"sq":91,"data":{"iid":0,"mark":"4","fr":"-0.001",
-					"share_unit_version":0,"pricing_status":{"mode":"bounded","no_increase":true}}}`,
+					"sequence":9007199254740993,"share_unit_version":0,"split_phase":"live","frozen":false,"price_observed_at":199,
+					"pricing_status":{"mode":"bounded","no_increase":true}}}`,
 				`{"ch":"statistics::all","ts":203,"sq":91,"data":[{"iid":0,"vol":"7","klines":[]}]}`,
 				`{"ch":"statistics::all","ts":203,"sq":92,"data":{"iid":1,"vol":"9","klines":[]}}`,
 				`{"ch":"statistics::0","ts":203,"sq":94,"data":{"iid":0,"vol":"8","open":"2","share_unit_version":2,
@@ -159,7 +160,7 @@ func TestPublicSubscriptions(t *testing.T) {
 	defer srv.Close()
 
 	c := ws.New(ws.WithHost(srv.URL), ws.WithAutoReconnect(false))
-	defer c.Close()
+	defer func() { _ = c.Close() }()
 	noError(t, c.Connect(t.Context()))
 	if !c.IsConnected() || c.Pod() != "local-perps" {
 		t.Fatal("not connected to the expected gateway pod")
@@ -221,7 +222,9 @@ func TestPublicSubscriptions(t *testing.T) {
 		t.Fatalf("single ticker = %+v", singleTicker)
 	}
 	ticker := singleTicker.Tickers[0]
-	if ticker.ShareUnitVersion == nil || *ticker.ShareUnitVersion != 0 || ticker.PricingStatus == nil ||
+	if singleTicker.Sequence != 91 || ticker.Sequence == nil || *ticker.Sequence != 9007199254740993 ||
+		ticker.Frozen == nil || *ticker.Frozen || ticker.PriceObservedAt == nil || *ticker.PriceObservedAt != 199 ||
+		ticker.ShareUnitVersion == nil || *ticker.ShareUnitVersion != 0 || ticker.SplitPhase != "live" || ticker.PricingStatus == nil ||
 		ticker.PricingStatus.Mode != "bounded" || !ticker.PricingStatus.NoIncrease {
 		t.Fatalf("single ticker metadata = %+v", ticker)
 	}
@@ -271,7 +274,7 @@ func TestCommandWideSubscriptionAcknowledgements(t *testing.T) {
 	}))
 	defer server.Close()
 	client := ws.New(ws.WithHost(server.URL), ws.WithAutoReconnect(false))
-	defer client.Close()
+	defer func() { _ = client.Close() }()
 	noError(t, client.Connect(t.Context()))
 	subs := []ws.Subscription{{Topic: ws.TopicTickers}, {Topic: ws.TopicStatistics}}
 
@@ -322,7 +325,7 @@ func TestReconnectRetriesCommandWideSubscriptionRejection(t *testing.T) {
 	}))
 	defer server.Close()
 	client := ws.New(ws.WithHost(server.URL))
-	defer client.Close()
+	defer func() { _ = client.Close() }()
 	noError(t, client.Connect(t.Context()))
 	_, err := client.Subscribe(t.Context(), ws.Subscription{Topic: ws.TopicStatistics}, ws.Subscription{Topic: ws.TopicTickers})
 	close(disconnect)
@@ -331,6 +334,57 @@ func TestReconnectRetriesCommandWideSubscriptionRejection(t *testing.T) {
 	if !ok || len(event.RejectedSubscriptions) != 0 || connections.Load() != 3 {
 		t.Fatalf("expected both subscriptions restored on third connection: event = %+v, connections = %d",
 			event, connections.Load())
+	}
+}
+
+func TestReconnectIsolatesPermanentCommandWideSubscriptionRejection(t *testing.T) {
+	t.Parallel()
+	var connections atomic.Int32
+	drop := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := connections.Add(1)
+		accept(t, w, r, func(s socketPeer) {
+			req, ok := s.expect("sub", "book::0", "trades::0")
+			if !ok {
+				return
+			}
+			if n == 1 {
+				s.ack(req, `{"status":"ok"}`)
+				select {
+				case <-drop:
+				case <-s.ctx.Done():
+				}
+				return
+			}
+			s.ack(req, `{"status":"err","error":"invalid channel"}`)
+			if book, ok := s.expect("sub", "book::0"); ok {
+				s.ack(book, `{"status":"ok"}`)
+			}
+			if trades, ok := s.expect("sub", "trades::0"); ok {
+				s.ack(trades, `{"status":"err","error":"invalid channel","ref":"gone"}`)
+			}
+			s.send(bookFrame)
+			s.waitForClose()
+		})
+	}))
+	defer server.Close()
+	client := ws.New(ws.WithHost(server.URL))
+	defer func() { _ = client.Close() }()
+	noError(t, client.Connect(t.Context()))
+	id := new(perps.InstrumentID)
+	_, err := client.Subscribe(t.Context(),
+		ws.Subscription{Topic: ws.TopicBook, InstrumentID: id},
+		ws.Subscription{Topic: ws.TopicTrades, InstrumentID: id},
+	)
+	close(drop)
+	noError(t, err)
+	event, ok := nextEvent(t, client).(ws.ResyncEvent)
+	if !ok || len(event.RejectedSubscriptions) != 1 || event.RejectedSubscriptions[0].Channel != "trades::0" ||
+		event.RejectedSubscriptions[0].Ref != "gone" || connections.Load() != 2 {
+		t.Fatalf("reconnect event = %+v, connections = %d", event, connections.Load())
+	}
+	if _, ok := nextEvent(t, client).(ws.BookEvent); !ok {
+		t.Fatal("book updates did not resume")
 	}
 }
 
@@ -363,7 +417,7 @@ func TestReconnectReplaysOnlyConfirmedSubscriptions(t *testing.T) {
 	}))
 	defer srv.Close()
 	c := ws.New(ws.WithHost(srv.URL))
-	defer c.Close()
+	defer func() { _ = c.Close() }()
 	noError(t, c.Connect(t.Context()))
 	id := perps.InstrumentID(0)
 	book := ws.Subscription{Topic: ws.TopicBook, InstrumentID: &id}
@@ -418,7 +472,7 @@ func TestReconnectRetainsAcceptedChannelsAfterReplayRejection(t *testing.T) {
 	}))
 	defer srv.Close()
 	c := ws.New(ws.WithHost(srv.URL))
-	defer c.Close()
+	defer func() { _ = c.Close() }()
 	noError(t, c.Connect(t.Context()))
 	id := perps.InstrumentID(0)
 	book := ws.Subscription{Topic: ws.TopicBook, InstrumentID: &id}
@@ -427,7 +481,7 @@ func TestReconnectRetainsAcceptedChannelsAfterReplayRejection(t *testing.T) {
 	noError(t, err)
 	close(dropFirst)
 
-	nextError(t, c) // The original socket closed.
+	_ = nextError(t, c) // The original socket closed.
 	rejected, ok := errors.AsType[*ws.SubscriptionError](nextError(t, c))
 	if !ok || rejected.Ack.Channel != "trades::0" || rejected.Ack.Ref != "replay-1" {
 		t.Fatalf("expected a replay rejection for trades, got %v", rejected)
@@ -496,19 +550,23 @@ func TestReconnectBuffersUpdatesBeforeReplayAck(t *testing.T) {
 			}))
 			defer srv.Close()
 			c := ws.New(ws.WithHost(srv.URL), ws.WithEventBuffer(1))
-			defer c.Close()
+			defer func() { _ = c.Close() }()
 			noError(t, c.Connect(t.Context()))
 			id := perps.InstrumentID(0)
 			_, err := c.Subscribe(t.Context(), ws.Subscription{Topic: ws.TopicBook, InstrumentID: &id})
 			noError(t, err)
 			close(dropFirst)
 
-			nextError(t, c) // The original socket closed.
+			_ = nextError(t, c) // The original socket closed.
 			event := nextEvent(t, c)
-			if _, ok := event.(ws.ResyncEvent); !ok {
+			marker, ok := event.(ws.ResyncEvent)
+			if !ok {
 				t.Fatalf("expected resync before replay updates, got %T", event)
 			}
 			if tt.lost {
+				if marker.Reason != ws.ResyncBufferOverflow {
+					t.Fatalf("expected replay overflow marker, got %+v", marker)
+				}
 				if err := nextError(t, c); !errors.Is(err, ws.ErrEventBufferFull) {
 					t.Fatalf("expected reported replay overflow, got %v", err)
 				}
@@ -541,6 +599,8 @@ func TestUncertainAcknowledgements(t *testing.T) {
 	}{
 		{name: "timeout"},
 		{name: "empty ack", ack: `[]`},
+		{name: "contradictory channel ack", ack: `[{"status":"ok","error":"unauthorized"}]`},
+		{name: "contradictory command ack", ack: `{"status":"ok","error":"unauthorized"}`},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			var connections atomic.Int32
@@ -563,7 +623,7 @@ func TestUncertainAcknowledgements(t *testing.T) {
 			}))
 			defer srv.Close()
 			c := ws.New(ws.WithHost(srv.URL), ws.WithAckTimeout(120*time.Millisecond))
-			defer c.Close()
+			defer func() { _ = c.Close() }()
 			noError(t, c.Connect(t.Context()))
 			id := perps.InstrumentID(0)
 			book := ws.Subscription{Topic: ws.TopicBook, InstrumentID: &id}
@@ -602,7 +662,7 @@ func TestHeartbeatAndStaleSession(t *testing.T) {
 	defer srv.Close()
 	c := ws.New(ws.WithHost(srv.URL), ws.WithHeartbeatInterval(15*time.Millisecond),
 		ws.WithStaleTimeout(250*time.Millisecond), ws.WithAutoReconnect(false))
-	defer c.Close()
+	defer func() { _ = c.Close() }()
 	noError(t, c.Connect(t.Context()))
 	if err := nextError(t, c); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("expected stale connection timeout, got %v", err)
@@ -625,7 +685,7 @@ func TestCloseReleasesPendingSubscription(t *testing.T) {
 	}))
 	defer srv.Close()
 	c := ws.New(ws.WithHost(srv.URL))
-	defer c.Close()
+	defer func() { _ = c.Close() }()
 	noError(t, c.Connect(t.Context()))
 	result := make(chan error, 1)
 	id := perps.InstrumentID(0)
@@ -663,7 +723,7 @@ func TestDialErrorIncludesPod(t *testing.T) {
 	}))
 	defer srv.Close()
 	c := ws.New(ws.WithHost(srv.URL))
-	defer c.Close()
+	defer func() { _ = c.Close() }()
 	err := c.Connect(t.Context())
 	dial, ok := errors.AsType[*ws.DialError](err)
 	if !ok || dial.HTTPStatus != 503 || dial.Pod != "perps-overloaded" || dial.RetryAfter != 2*time.Second {
@@ -684,7 +744,7 @@ func ExampleClient_Subscribe() {
 		if err != nil {
 			return
 		}
-		defer conn.CloseNow()
+		defer func() { _ = conn.CloseNow() }()
 		var req request
 		if wsjson.Read(r.Context(), conn, &req) == nil {
 			_ = wsjson.Write(r.Context(), conn, map[string]any{"id": req.ID, "data": []ws.Ack{{Status: "ok"}}})
@@ -714,7 +774,7 @@ func ExampleClient_Subscribe() {
 	fmt.Println(instrument.Symbol, snapshot.Bids[0].Price)
 
 	stream := ws.New(ws.WithHost(server.URL + "/v1/ws"))
-	defer stream.Close()
+	defer func() { _ = stream.Close() }()
 	if err := stream.Connect(ctx); err != nil {
 		return
 	}

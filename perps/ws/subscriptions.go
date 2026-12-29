@@ -17,29 +17,31 @@ import (
 type Topic string
 
 const (
-	TopicBook          Topic = "book"
-	TopicBBO           Topic = "bbo"
-	TopicTrades        Topic = "trades"
-	TopicKlines        Topic = "klines"
-	TopicTickers       Topic = "tickers"
-	TopicStatistics    Topic = "statistics"
-	TopicBalances      Topic = "balances"
-	TopicPortfolio     Topic = "portfolio"
-	TopicOrders        Topic = "orders"
-	TopicFills         Topic = "fills"
-	TopicFunding       Topic = "funding"
-	TopicDeposits      Topic = "deposits"
-	TopicWithdrawals   Topic = "withdrawals"
-	TopicBackstop      Topic = "backstop"
-	TopicTPSL          Topic = "tpsl"
-	TopicNotifications Topic = "notifications"
-	TopicBuilderFills  Topic = "builderFills"
+	TopicBook             Topic = "book"
+	TopicBBO              Topic = "bbo"
+	TopicTrades           Topic = "trades"
+	TopicKlines           Topic = "klines"
+	TopicTickers          Topic = "tickers"
+	TopicStatistics       Topic = "statistics"
+	TopicBalances         Topic = "balances"
+	TopicPortfolio        Topic = "portfolio"
+	TopicOrders           Topic = "orders"
+	TopicFills            Topic = "fills"
+	TopicFunding          Topic = "funding"
+	TopicDeposits         Topic = "deposits"
+	TopicWithdrawals      Topic = "withdrawals"
+	TopicBackstop         Topic = "backstop"
+	TopicTPSL             Topic = "tpsl"
+	TopicNotifications    Topic = "notifications"
+	TopicBuilderFills     Topic = "builderFills"
+	TopicCorporateActions Topic = "corporate-actions"
+	TopicTradeHistory     Topic = "trade-history"
 )
 
 func (t Topic) private() bool {
 	switch t {
 	case TopicBalances, TopicPortfolio, TopicOrders, TopicFills, TopicFunding, TopicDeposits,
-		TopicWithdrawals, TopicBackstop, TopicTPSL, TopicNotifications, TopicBuilderFills:
+		TopicWithdrawals, TopicBackstop, TopicTPSL, TopicNotifications, TopicBuilderFills, TopicTradeHistory:
 		return true
 	default:
 		return false
@@ -129,7 +131,7 @@ func (s *Subscription) channel() (string, error) {
 			return "", fmt.Errorf("perps ws: invalid kline interval %q", s.Interval)
 		}
 		return base + "::" + string(s.Interval), nil
-	case TopicBBO, TopicTrades, TopicTickers, TopicStatistics:
+	case TopicBBO, TopicTrades, TopicTickers, TopicStatistics, TopicCorporateActions:
 		return base, nil
 	default:
 		return "", fmt.Errorf("perps ws: unknown topic %q", s.Topic)
@@ -264,7 +266,10 @@ func decodeAcks(data json.RawMessage, channels []string) (acks []Ack, commandWid
 	}
 	for i := range acks {
 		ack := &acks[i]
-		if ack.Status != "ok" && (ack.Status != "err" || ack.Error == "") {
+		switch {
+		case ack.Status == "ok" && ack.Error == "":
+		case ack.Status == "err" && ack.Error != "":
+		default:
 			return nil, false, fmt.Errorf("invalid subscription acknowledgement for %s", channels[i])
 		}
 		ack.Channel = channels[i]

@@ -4,10 +4,13 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strconv"
 	"strings"
 
 	"github.com/bububa/polymarket-client/perps"
+	"github.com/bububa/polymarket-client/perps/internal/wire"
+	"github.com/bububa/polymarket-client/shared"
 )
 
 // BalanceEvent updates one asset balance.
@@ -154,13 +157,22 @@ type BuilderFillsEvent struct {
 	Earnings []perps.BuilderEarning `json:",omitempty"`
 }
 
+// TradeHistoryEvent carries a private history update, including event-specific
+// adjustment fields that are not part of the ordinary fills stream.
+type TradeHistoryEvent struct {
+	EventMeta
+	Data json.RawMessage `json:"data,omitempty"`
+}
+
+func (TradeHistoryEvent) perpsEvent() {}
+
 func decodePrivateEvent(topic Topic, msg *frame) (Event, error) {
 	if msg.Timestamp == nil || msg.Sequence == nil {
 		return nil, errors.New("private frame requires ts and sq")
 	}
 	if msg.Channel != string(topic) {
-		_, order, _ := strings.Cut(msg.Channel, "::")
-		if _, err := strconv.ParseUint(order, 10, 64); topic != TopicTPSL || err != nil {
+		_, account, _ := strings.Cut(msg.Channel, "::")
+		if _, err := strconv.ParseUint(account, 10, 64); topic != TopicTPSL || err != nil {
 			return nil, errors.New("invalid private update channel")
 		}
 	}
@@ -168,7 +180,7 @@ func decodePrivateEvent(topic Topic, msg *frame) (Event, error) {
 	if msg.EventTimestamp != nil && *msg.EventTimestamp != 0 {
 		meta.EventTimestamp = msg.EventTimestamp
 	}
-	if msg.Type == "resync" && (topic == TopicNotifications || topic == TopicBuilderFills) {
+	if msg.Type == "resync" && (topic == TopicNotifications || topic == TopicBuilderFills || topic == TopicTradeHistory) {
 		return ResyncEvent{
 			Reason: ResyncServer, Channel: meta.Channel, Timestamp: meta.Timestamp,
 			EventTimestamp: meta.EventTimestamp, Sequence: meta.Sequence,
@@ -176,48 +188,124 @@ func decodePrivateEvent(topic Topic, msg *frame) (Event, error) {
 	}
 	switch topic {
 	case TopicBalances:
-		value, err := decodeUpdate[perps.Balance](msg.Data)
+		value, err := decodeUpdate[perps.Balance](msg.Data, "asset", "balance", "value")
 		return BalanceEvent{EventMeta: meta, Balance: value}, err
 	case TopicPortfolio:
-		value, err := decodeUpdate[perps.Portfolio](msg.Data)
+		var value perps.Portfolio
+		err := wire.DecodePortfolio(msg.Data, &value)
 		return PortfolioEvent{EventMeta: meta, Portfolio: value}, err
 	case TopicOrders:
-		value, err := decodeUpdate[OrderUpdate](msg.Data)
+		value, err := decodeUpdate[OrderUpdate](msg.Data, "oid", "status")
 		return OrderEvent{EventMeta: meta, Order: value}, err
 	case TopicFills:
-		values, err := decodeUpdate[[]FillUpdate](msg.Data)
+		rows, err := decodeUpdate[shared.Slice[json.RawMessage]](msg.Data)
+		if err != nil {
+			return nil, err
+		}
+		values, err := wire.DecodeRows[FillUpdate](rows, "fill", "tid", "oid", "iid", "side", "p", "qty", "ts")
 		return FillsEvent{EventMeta: meta, Fills: values}, err
 	case TopicFunding:
-		value, err := decodeUpdate[FundingUpdate](msg.Data)
+		value, err := decodeUpdate[FundingUpdate](msg.Data, "id", "iid", "sz", "fr", "fund", "fua", "ts")
 		return FundingEvent{EventMeta: meta, Payment: value}, err
 	case TopicDeposits:
-		values, err := decodeUpdate[[]DepositUpdate](msg.Data)
+		rows, err := updateRows(msg.Data)
+		if err != nil {
+			return nil, err
+		}
+		values, err := wire.DecodeRows[DepositUpdate](rows, "deposit", "hash", "asset", "amount", "status")
 		return DepositsEvent{EventMeta: meta, Deposits: values}, err
 	case TopicWithdrawals:
-		values, err := decodeUpdate[[]WithdrawalUpdate](msg.Data)
+		values, err := decodeWithdrawalUpdates(msg.Data)
 		return WithdrawalsEvent{EventMeta: meta, Withdrawals: values}, err
 	case TopicBackstop:
-		value, err := decodeUpdate[BackstopUpdate](msg.Data)
+		value, err := decodeBackstopUpdate(msg.Data)
 		return BackstopEvent{EventMeta: meta, Backstop: value}, err
 	case TopicTPSL:
-		value, err := decodeUpdate[TPSLEvent](msg.Data)
+		value, err := decodeUpdate[TPSLEvent](msg.Data, "oid", "st")
 		value.EventMeta = meta
 		return value, err
 	case TopicNotifications:
 		value, err := decodeUpdate[perps.Notification](msg.Data)
 		return NotificationEvent{EventMeta: meta, Notification: value}, err
 	case TopicBuilderFills:
-		values, err := decodeUpdate[[]perps.BuilderEarning](msg.Data)
+		rows, err := decodeUpdate[shared.Slice[json.RawMessage]](msg.Data)
+		if err != nil {
+			return nil, err
+		}
+		values, err := wire.DecodeBuilderEarnings[perps.BuilderEarning](rows)
 		return BuilderFillsEvent{EventMeta: meta, Earnings: values}, err
+	case TopicTradeHistory:
+		rows, err := updateRows(msg.Data)
+		if err != nil {
+			return nil, err
+		}
+		if err := wire.ValidateTradeHistoryRows(rows); err != nil {
+			return nil, err
+		}
+		return TradeHistoryEvent{EventMeta: meta, Data: msg.Data}, nil
 	default:
 		return nil, errors.New("unknown private channel")
 	}
 }
 
-func decodeUpdate[T any](data json.RawMessage) (T, error) {
+func updateRows(data json.RawMessage) ([]json.RawMessage, error) {
+	if bytes.HasPrefix(bytes.TrimSpace(data), []byte("{")) {
+		return []json.RawMessage{data}, nil
+	}
+	return decodeUpdate[shared.Slice[json.RawMessage]](data)
+}
+
+func decodeWithdrawalUpdates(data json.RawMessage) ([]WithdrawalUpdate, error) {
+	rows, err := updateRows(data)
+	if err != nil {
+		return nil, err
+	}
+	type withdrawalRow struct {
+		WithdrawalUpdate
+		ID *uint64 `json:"withdraw_id,omitempty"`
+	}
+	updates, err := wire.DecodeRows[withdrawalRow](rows, "withdrawal", "asset", "amount", "status")
+	if err != nil {
+		return nil, err
+	}
+	values := make([]WithdrawalUpdate, len(updates))
+	for i, row := range updates {
+		// Some frames identify a withdrawal by hash only; pending ones may
+		// have an ID but no on-chain transaction yet.
+		if row.ID == nil && row.Hash == "" {
+			return nil, fmt.Errorf("perps ws: withdrawal at index %d requires an ID or a hash", i)
+		}
+		values[i] = row.WithdrawalUpdate
+		if row.ID != nil {
+			values[i].WithdrawalID = *row.ID
+		}
+	}
+	return values, nil
+}
+
+func decodeBackstopUpdate(data json.RawMessage) (BackstopUpdate, error) {
+	type backstopRow struct {
+		BackstopUpdate
+		Positions shared.Slice[json.RawMessage] `json:"pos,omitempty"`
+	}
+	row, err := decodeUpdate[backstopRow](data, "lid", "mgn", "pos")
+	if err != nil {
+		return BackstopUpdate{}, err
+	}
+	row.BackstopUpdate.Positions, err = wire.DecodeRows[BackstopPosition](row.Positions, "backstop position",
+		"tid", "iid", "side", "qty", "p")
+	return row.BackstopUpdate, err
+}
+
+func decodeUpdate[T any](data json.RawMessage, required ...string) (T, error) {
 	var out T
 	if bytes.Equal(bytes.TrimSpace(data), []byte("null")) {
 		return out, errors.New("null private update")
+	}
+	if len(required) > 0 {
+		if err := wire.RequireFields(data, required...); err != nil {
+			return out, err
+		}
 	}
 	err := json.Unmarshal(data, &out)
 	return out, err

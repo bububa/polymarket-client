@@ -194,12 +194,14 @@ func TestClientPublicMarketAPI(t *testing.T) {
 		},
 		{
 			route: "trades", query: "instrument_id=0&start_timestamp=0",
-			body: `{"data":[{"trade_id":9007199254740993,"price":"2","quantity":"3","side":"short","settlement":true}],"more":true}`,
+			body: `{"data":[{"trade_id":9007199254740993,"instrument_id":0,"price":"2","quantity":"3","side":"short","timestamp":0,"settlement":true,"hash":"0x"}],
+				"more":true,"cursor":"next+/="}`,
 			check: func(c *perps.Client) error {
 				var start int64
 				err := c.GetRecentTrades(ctx, &perps.HistoryParams{StartTimestamp: &start}, trades)
 				return checkRow(err, trades.Data, func(tr perps.Trade) bool {
-					return tr.TradeID == 9_007_199_254_740_993 && tr.Settlement && tr.Side == perps.TradeSideShort
+					return tr.TradeID == 9_007_199_254_740_993 && tr.Settlement && tr.Side == perps.TradeSideShort &&
+						trades.More && trades.Cursor == "next+/="
 				}, true)
 			},
 		},
@@ -276,7 +278,14 @@ func TestGetBookOutputOnFailure(t *testing.T) {
 		body   string
 	}{
 		{name: "rate limited", status: 429, body: `{"status":"err","error":"ip_rate_limited"}`},
-		{name: "invalid tuple", status: 200, body: `{"sequence":6,"bids":[["90",null]],"asks":[]}`},
+		{name: "invalid tuple", status: 200, body: `{"instrument_id":0,"timestamp":0,"sequence":6,"bids":[["90",null]],"asks":[]}`},
+		{name: "wrong instrument", status: 200, body: `{"instrument_id":1,"timestamp":0,"sequence":6,"bids":[],"asks":[]}`},
+		{name: "missing instrument", status: 200, body: `{"timestamp":0,"sequence":6,"bids":[],"asks":[]}`},
+		{name: "null instrument", status: 200, body: `{"instrument_id":null,"timestamp":0,"sequence":6,"bids":[],"asks":[]}`},
+		{name: "identity only", status: 200, body: `{"instrument_id":0}`},
+		{name: "missing timestamp", status: 200, body: `{"instrument_id":0,"sequence":0,"bids":[],"asks":[]}`},
+		{name: "null sequence", status: 200, body: `{"instrument_id":0,"timestamp":0,"sequence":null,"bids":[],"asks":[]}`},
+		{name: "null side", status: 200, body: `{"instrument_id":0,"timestamp":0,"sequence":0,"bids":null,"asks":[]}`},
 		{name: "missing body", status: 200, body: ``},
 		{name: "null body", status: 200, body: `null`},
 	}
@@ -300,6 +309,20 @@ func TestGetBookOutputOnFailure(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestGetBookAllowsEmptySidesAndZeroSequence(t *testing.T) {
+	t.Parallel()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `{"instrument_id":0,"timestamp":0,"sequence":0,"bids":[],"asks":[]}`)
+	}))
+	defer srv.Close()
+	out := perps.Book{InstrumentID: 7, Timestamp: 7, Sequence: 7}
+	err := perps.New(perps.Config{Host: srv.URL}).GetBook(t.Context(), &perps.BookParams{}, &out)
+	if err != nil || out.InstrumentID != 0 || out.Timestamp != 0 || out.Sequence != 0 ||
+		out.Bids == nil || out.Asks == nil || len(out.Bids) != 0 || len(out.Asks) != 0 {
+		t.Fatalf("empty order book = %+v, %v", out, err)
 	}
 }
 

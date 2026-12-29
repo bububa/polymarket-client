@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"strings"
 	"testing"
 )
 
@@ -50,6 +51,112 @@ func TestBuilderReadRoutes(t *testing.T) {
 			}),
 		},
 	})
+}
+
+func TestGetBuilderApprovalsRejectsIncompleteRecords(t *testing.T) {
+	t.Parallel()
+	const approval = `{"trader":"` + testOwner + `","builder":"` + fundingDestination +
+		`","max_fee_rate":"0","approval_version":1,"timestamp":0,"sequence":0}`
+	for _, tc := range []struct {
+		name, row string
+		valid     bool
+	}{
+		{name: "null row", row: `null`},
+		{name: "empty row", row: `{}`},
+		{name: "missing sequence", row: strings.Replace(approval, `,"sequence":0`, "", 1)},
+		{name: "wrong builder", row: strings.Replace(approval, fundingDestination, "0x1111111111111111111111111111111111111111", 1)},
+		{name: "revocation with zero sequence", row: approval, valid: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tr := tradeTestTransport(func(r *http.Request) (*http.Response, error) {
+				checkStage4Request(t, r, http.MethodGet, "/v1/account/builder-approvals", true, "builder="+fundingDestination)
+				return jsonTestResponse(http.StatusOK, `{"data":[`+tc.row+`]}`), nil
+			})
+			client := New(Config{HTTPClient: &http.Client{Transport: tr}, Credentials: stage4Credentials()})
+			out, err := client.GetBuilderApprovals(t.Context(), fundingDestination)
+			if tc.valid {
+				if err != nil || len(out) != 1 || out[0].MaxFeeRate != "0" || out[0].Sequence != 0 {
+					t.Fatalf("valid revocation = %+v, %v", out, err)
+				}
+			} else if err == nil || out != nil {
+				t.Fatalf("invalid approvals = %+v, %v", out, err)
+			}
+		})
+	}
+}
+
+func TestBuilderEarningsSummaryRequiresCutoff(t *testing.T) {
+	t.Parallel()
+	cutoff := uint64(44)
+	for _, tc := range []struct {
+		name, fields, rows string
+		valid              bool
+	}{
+		{name: "missing cutoff", rows: `[]`},
+		{name: "null cutoff", fields: `,"as_of_sequence":null`, rows: `[]`},
+		{name: "above requested cutoff", fields: `,"as_of_sequence":45`, rows: `[]`},
+		{name: "missing summary fields", fields: `,"as_of_sequence":0`, rows: `[{}]`},
+		{name: "null summary row", fields: `,"as_of_sequence":0`, rows: `[null]`},
+		{name: "missing fill count", fields: `,"as_of_sequence":0`,
+			rows: `[{"fee_asset":"pUSD","notional":"0","builder_fee":"0"}]`},
+		{name: "explicit zero cutoff", fields: `,"as_of_sequence":0`, rows: `[]`, valid: true},
+		{name: "explicit zero fill count", fields: `,"as_of_sequence":0`,
+			rows: `[{"fee_asset":"pUSD","notional":"0","builder_fee":"0","fill_count":0}]`, valid: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			transport := tradeTestTransport(func(r *http.Request) (*http.Response, error) {
+				checkStage4Request(t, r, http.MethodGet, "/v1/account/builder-earnings-summary", true, "as_of_sequence=44")
+				body := `{"data":` + tc.rows + `,"start_timestamp":0,"end_timestamp":0,"trader_count":0,"active_approval_count":0` + tc.fields + `}`
+				return jsonTestResponse(http.StatusOK, body), nil
+			})
+			c := New(Config{HTTPClient: &http.Client{Transport: transport}, Credentials: stage4Credentials()})
+			out := BuilderEarningsSummary{AsOfSequence: 42, TraderCount: 3}
+			err := c.GetBuilderEarningsSummary(t.Context(), &BuilderEarningsSummaryParams{AsOfSequence: &cutoff}, &out)
+			if tc.valid {
+				if err != nil || out.Data == nil || out.AsOfSequence != 0 || out.TraderCount != 0 {
+					t.Fatalf("valid builder earnings summary = %+v, %v", out, err)
+				}
+			} else if err == nil || out.AsOfSequence != 42 || out.TraderCount != 3 {
+				t.Fatalf("invalid builder earnings summary changed output: %+v, %v", out, err)
+			}
+		})
+	}
+}
+
+func TestBuilderApprovalRequiresReceiptWatermark(t *testing.T) {
+	t.Parallel()
+	signer, err := ParsePrivateKey(testKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	params := &BuilderApprovalParams{Owner: signer, Builder: fundingDestination, Version: 2, MaxFeeRate: "0"}
+	for _, tc := range []struct {
+		name, fields string
+		valid        bool
+	}{
+		{name: "missing sequence", fields: `,"timestamp":0`},
+		{name: "null timestamp", fields: `,"timestamp":null,"sequence":0`},
+		{name: "explicit zero watermark", fields: `,"timestamp":0,"sequence":0`, valid: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			transport := tradeTestTransport(func(r *http.Request) (*http.Response, error) {
+				checkStage4Request(t, r, http.MethodPost, "/v1/account/builder-approvals", false, "")
+				body := `{"trader":"` + signer.Address().Hex() + `","builder":"` + fundingDestination +
+					`","max_fee_rate":"0","approval_version":2` + tc.fields + `}`
+				return jsonTestResponse(http.StatusOK, body), nil
+			})
+			client := New(Config{HTTPClient: &http.Client{Transport: transport}})
+			out := BuilderApproval{Version: 1, Timestamp: 8, Sequence: 9}
+			err := client.ApproveBuilderFee(t.Context(), params, &out)
+			if tc.valid {
+				if err != nil || out.Version != 2 || out.Timestamp != 0 || out.Sequence != 0 {
+					t.Fatalf("valid approval = %+v, %v", out, err)
+				}
+			} else if !errors.Is(err, ErrBuilderResultUnknown) || out.Version != 1 || out.Timestamp != 8 || out.Sequence != 9 {
+				t.Fatalf("incomplete approval changed output: %+v, %v", out, err)
+			}
+		})
+	}
 }
 
 func TestSignedBuilderWrites(t *testing.T) {
@@ -109,7 +216,6 @@ func TestSignedBuilderWrites(t *testing.T) {
 			// same request without synchronizing state across goroutines.
 			transport := tradeTestTransport(func(r *http.Request) (*http.Response, error) {
 				checkStage4Request(t, r, tt.method, tt.path, false, "")
-				defer r.Body.Close()
 				err := json.NewDecoder(r.Body).Decode(&wire)
 				if err != nil || wire.Operation.Type != tt.op || string(wire.Operation.Args) != tt.wireArgs ||
 					wire.Signature == "" || wire.Salt == nil {
@@ -137,7 +243,6 @@ func TestBuilderVersionConflictDoesNotResubmit(t *testing.T) {
 	}
 	requests := 0
 	transport := tradeTestTransport(func(r *http.Request) (*http.Response, error) {
-		defer r.Body.Close()
 		requests++
 		return jsonTestResponse(http.StatusConflict, `{"status":"err","error":"builder_approval_version"}`), nil
 	})

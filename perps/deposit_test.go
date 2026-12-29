@@ -34,7 +34,7 @@ func ExampleBuildDepositCalls() {
 				http.Error(w, "wrong wallet nonce request", http.StatusBadRequest)
 				return
 			}
-			fmt.Fprintf(w, `{"address":%q,"nonce":"9"}`, owner.Address().Hex())
+			_, _ = fmt.Fprintf(w, `{"address":%q,"nonce":"9"}`, owner.Address().Hex())
 		case "/submit":
 			var body relayer.SubmitTransactionRequest
 			if err := json.NewDecoder(r.Body).Decode(&body); err != nil ||
@@ -43,23 +43,23 @@ func ExampleBuildDepositCalls() {
 				http.Error(w, "invalid deposit batch", http.StatusBadRequest)
 				return
 			}
-			fmt.Fprint(w, `{"transactionID":"deposit-1","state":"STATE_NEW"}`)
+			_, _ = fmt.Fprint(w, `{"transactionID":"deposit-1","state":"STATE_NEW"}`)
 		case "/v1/account/transactions/deposit-1":
 			state := relayer.StateMined
 			if statusPolls.Add(1) > 1 {
 				state = relayer.StateConfirmed
 			}
-			fmt.Fprintf(w, `{"transaction_id":"deposit-1","transaction_hash":%q,"state":%q}`, hash, state)
+			_, _ = fmt.Fprintf(w, `{"transaction_id":"deposit-1","transaction_hash":%q,"state":%q}`, hash, state)
 		case "/v1/account/deposits":
 			if r.URL.Query().Get("hash") != hash || r.Header.Get("polymarket-secret") != "fixture-secret" {
 				http.Error(w, "missing deposit history filter or credentials", http.StatusBadRequest)
 				return
 			}
 			if historyReads.Add(1) == 1 {
-				fmt.Fprint(w, `{"data":[],"more":false}`)
+				_, _ = fmt.Fprint(w, `{"data":[],"more":false}`)
 				return
 			}
-			fmt.Fprintf(w, `{"data":[{"hash":%q,"asset":"pUSD","amount":"10","status":"confirmed"}],"more":false}`, hash)
+			_, _ = fmt.Fprintf(w, `{"data":[{"hash":%q,"asset":"pUSD","amount":"10","status":"confirmed"}],"more":false}`, hash)
 		default:
 			http.NotFound(w, r)
 		}

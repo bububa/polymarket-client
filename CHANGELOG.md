@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Add `perps` and `perps/ws` for perpetual futures market data, account queries, proxy management, signed trading, Polygon pUSD funding, Builder fees, and account programs.
+- Support concurrent Perps WebSocket trading, cancel-on-disconnect, subscription recovery, and explicit resync events. Add bounded retries for identified `order_in_flight` cancellation results and HTTP controls for active TWAPs.
+- Add `shared.Slice[T]` for JSON arrays that reject `null` and empty-object records before publishing a response.
+
 ## [v1.5.1] - 2026-12-28
 
 ### Fixed

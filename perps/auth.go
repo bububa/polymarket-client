@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -12,6 +13,8 @@ import (
 	"time"
 
 	"github.com/bububa/polymarket-client/internal/polyauth"
+	"github.com/bububa/polymarket-client/perps/internal/wire"
+	"github.com/bububa/polymarket-client/shared"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/math"
 	"github.com/ethereum/go-ethereum/crypto"
@@ -59,10 +62,20 @@ func (c *Credentials) Validate() error {
 	if !validAddress(c.Proxy) {
 		return errors.New("perps: invalid proxy address")
 	}
-	if c.Expiry != 0 && c.Expiry <= time.Now().UnixMilli() {
+	// Older SDK versions could copy a nanosecond expiry into cached credentials.
+	if expiry := proxyExpiryMillis(c.Expiry); expiry != 0 && expiry <= time.Now().UnixMilli() {
 		return ErrCredentialsExpired
 	}
 	return nil
+}
+
+func proxyExpiryMillis(expiry int64) int64 {
+	// Match the official SDKs: values above the largest safe JS integer are nanoseconds.
+	const maxSafeInteger = 1<<53 - 1
+	if expiry > maxSafeInteger {
+		return time.Duration(expiry).Milliseconds()
+	}
+	return expiry
 }
 
 // CredentialInfo lists proxy metadata for an authenticated account. It cannot
@@ -72,7 +85,7 @@ type CredentialInfo struct {
 	Keys    []ProxyKey `json:"keys,omitempty"`
 }
 
-// ProxyKey is one proxy returned by the account credentials endpoint.
+// ProxyKey is one proxy returned by the account credentials endpoint. Expiry is in Unix milliseconds.
 type ProxyKey struct {
 	Proxy  string `json:"proxy,omitempty"`
 	Expiry int64  `json:"expiry,omitempty"`
@@ -147,14 +160,27 @@ func (c *Client) GetCredentials(ctx context.Context, out *CredentialInfo) error 
 	if out == nil {
 		return ErrNilOutput
 	}
-	var info CredentialInfo
+	var info struct {
+		Address string                        `json:"address,omitempty"`
+		Keys    shared.Slice[json.RawMessage] `json:"keys,omitempty"`
+	}
 	if err := accountGet(ctx, c, "credentials", nil, &info); err != nil {
 		return err
 	}
 	if !validAddress(info.Address) || info.Keys == nil {
 		return errors.New("perps: invalid credential metadata")
 	}
-	*out = info
+	keys, err := wire.DecodeRows[ProxyKey](info.Keys, "proxy key", "proxy", "expiry")
+	if err != nil {
+		return err
+	}
+	for i := range keys {
+		if !validAddress(keys[i].Proxy) {
+			return fmt.Errorf("perps: invalid proxy address at index %d", i)
+		}
+		keys[i].Expiry = proxyExpiryMillis(keys[i].Expiry)
+	}
+	*out = CredentialInfo{Address: info.Address, Keys: keys}
 	return nil
 }
 
@@ -268,24 +294,22 @@ type proxyRequest struct {
 }
 
 type proxyResponse struct {
-	Status string `json:"status,omitempty"`
+	operationStatus
 	Secret string `json:"secret,omitempty"`
-	Error  string `json:"error,omitempty"`
 }
 
 func proxyWrite(ctx context.Context, c *Client, method string, body *proxyRequest, out *proxyResponse) error {
 	if err := signedRequest(ctx, c, method, proxyPath, body, out, ErrProxyResultUnknown); err != nil {
 		return err
 	}
-	if out.Status == "err" && out.Error != "" {
-		rejection := &APIError{StatusCode: http.StatusOK, Code: out.Error}
-		if out.Error == "signature_already_used" {
+	if rejection := receiptRejection(out.operationStatus); rejection != nil {
+		if indeterminateAccountRejection(rejection.Code) {
 			return fmt.Errorf("%w: %w", ErrProxyResultUnknown, rejection)
 		}
 		return rejection
 	}
-	if out.Status != "ok" {
-		return fmt.Errorf("%w: unexpected proxy operation status", ErrProxyResultUnknown)
+	if out.Status != "ok" || out.Error != "" {
+		return fmt.Errorf("%w: invalid proxy operation acknowledgement", ErrProxyResultUnknown)
 	}
 	return nil
 }
@@ -337,15 +361,22 @@ func credentialRequest[T any](
 	if out == nil {
 		return ErrNilOutput
 	}
-	if err := c.credentials.Validate(); err != nil {
+	headers, err := c.credentialHeaders()
+	if err != nil {
 		return err
 	}
-	headers := map[string]string{proxyHeader: c.credentials.Proxy, secretHeader: c.credentials.Secret}
-	err := requestInto(ctx, c.accountHTTP, method, path, query, body, headers, out)
+	err = requestInto(ctx, c.accountHTTP, method, path, query, body, headers, out)
 	if api, ok := errors.AsType[*APIError](err); ok {
 		return redactAPIError(api, c.credentials.Secret)
 	}
 	return err
+}
+
+func (c *Client) credentialHeaders() (map[string]string, error) {
+	if err := c.credentials.Validate(); err != nil {
+		return nil, err
+	}
+	return map[string]string{proxyHeader: c.credentials.Proxy, secretHeader: c.credentials.Secret}, nil
 }
 
 func redactAPIError(api *APIError, secret string) *APIError {

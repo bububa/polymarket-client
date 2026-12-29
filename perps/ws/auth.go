@@ -35,7 +35,7 @@ func (s *connection) authenticate(ctx context.Context, credentials *perps.Creden
 	request.Operation.Type = "auth"
 	request.Operation.Args.Proxy = credentials.Proxy
 	request.Operation.Args.Secret = credentials.Secret
-	data, _, err := s.exchange(ctx, "auth", timeout, &request.ID, &request)
+	data, _, err := s.exchange(ctx, "auth", timeout, &request.ID, &request, nil)
 	if err != nil {
 		return err
 	}
@@ -50,7 +50,7 @@ func (s *connection) authenticate(ctx context.Context, credentials *perps.Creden
 	switch {
 	case ack.Status == "err" && ack.Code != "":
 		return &AuthError{Code: s.redact(ack.Code)}
-	case ack.Status != "ok":
+	case ack.Status != "ok" || ack.Code != "":
 		return errors.New("perps ws: invalid authentication acknowledgement")
 	}
 	if ack.Pod != "" {
@@ -78,12 +78,7 @@ func terminalAuthError(err error) bool {
 		return dial.HTTPStatus == http.StatusUnauthorized || dial.HTTPStatus == http.StatusForbidden
 	}
 	if auth, ok := errors.AsType[*AuthError](err); ok {
-		switch auth.Code {
-		case "message_rate_limited", "rate_limited", "internal_error", "service_unavailable":
-			return false
-		default:
-			return true
-		}
+		return !transientControlError(auth.Code)
 	}
 	return false
 }

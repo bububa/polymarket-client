@@ -92,10 +92,5 @@ func indeterminateAccountRejection(code string) bool {
 func submitAccountWrite[T any](
 	ctx context.Context, c *Client, method, path string, payload json.RawMessage, out *T, unknown error,
 ) error {
-	err := signedRequest(ctx, c, method, path, []byte(payload), out, unknown)
-	if api, ok := errors.AsType[*APIError](err); ok && api.StatusCode == http.StatusRequestTimeout &&
-		!errors.Is(err, unknown) {
-		return fmt.Errorf("%w: %w", unknown, err)
-	}
-	return err
+	return signedRequest(ctx, c, method, path, []byte(payload), out, unknown)
 }
