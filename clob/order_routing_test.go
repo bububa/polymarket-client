@@ -39,7 +39,7 @@ func TestBuilderAndApprovalRouteTogether(t *testing.T) {
 			if r.URL.Path != "/balance-allowance" {
 				t.Error(r.URL)
 			}
-			fmt.Fprintf(w, `{"allowances":{%q:%q}}`, tc.exchange.Hex(), MaxApprovalAmount().String())
+			_, _ = fmt.Fprintf(w, `{"allowances":{%q:%q}}`, tc.exchange.Hex(), MaxApprovalAmount().String())
 		})
 		b := NewOrderBuilder(client)
 		opts := &CreateOrderOptions{TickSize: "0.01", NegRisk: tc.negRisk}
@@ -92,7 +92,7 @@ func TestApprovalBindsMakerBeforeIO(t *testing.T) {
 	contracts, _ := Contracts(PolygonChainID)
 	handler := func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
-		fmt.Fprintf(w, `{"allowances":{%q:%q}}`, contracts.ExchangeV3.Hex(), MaxApprovalAmount().String())
+		_, _ = fmt.Fprintf(w, `{"allowances":{%q:%q}}`, contracts.ExchangeV3.Hex(), MaxApprovalAmount().String())
 	}
 	c := migrationClient(t, handler)
 	owner := c.Signer().Address()
@@ -248,9 +248,9 @@ func TestAutomaticMarketOptionsRequireValidResponses(t *testing.T) {
 		client := migrationClient(t, func(w http.ResponseWriter, r *http.Request) {
 			switch r.URL.Path {
 			case "/tick-size/" + token:
-				fmt.Fprint(w, tc.tick)
+				_, _ = fmt.Fprint(w, tc.tick)
 			case "/neg-risk":
-				fmt.Fprint(w, tc.neg)
+				_, _ = fmt.Fprint(w, tc.neg)
 			default:
 				t.Errorf("unexpected order request %s", r.URL)
 			}
@@ -261,7 +261,7 @@ func TestAutomaticMarketOptionsRequireValidResponses(t *testing.T) {
 		}
 	}
 	client := migrationClient(t, func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprint(w, `{"neg_risk":false,"minimum_tick_size":"0.01"}`)
+		_, _ = fmt.Fprint(w, `{"neg_risk":false,"minimum_tick_size":"0.01"}`)
 	})
 	var options GetMarketOptionsResponse
 	if err := NewOrderBuilder(client).GetMarketOptions(t.Context(), token, &options); err != nil || options.TickSize != "0.01" || options.NegRisk {

@@ -58,9 +58,9 @@ func TestOrderErrorCodePreservesReceipts(t *testing.T) {
 	c := migrationClient(t, func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/order":
-			fmt.Fprint(w, rejected)
+			_, _ = fmt.Fprint(w, rejected)
 		case "/orders":
-			fmt.Fprint(w, `[{"success":true,"orderID":"ok","status":"live"},`+rejected+`,{"success":false,"orderID":"","status":"","errorMsg":"not enough balance / allowance"}]`)
+			_, _ = fmt.Fprint(w, `[{"success":true,"orderID":"ok","status":"live"},`+rejected+`,{"success":false,"orderID":"","status":"","errorMsg":"not enough balance / allowance"}]`)
 		default:
 			t.Errorf("unexpected path %s", r.URL)
 		}
@@ -110,7 +110,7 @@ func TestOrderErrorCodePreservesReceipts(t *testing.T) {
 func TestOrderHTTPErrorDoesNotReplaceReceipt(t *testing.T) {
 	c := migrationClient(t, func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusBadRequest)
-		fmt.Fprint(w, `{"code":"VENUE_REJECTED","error":"invalid nonce"}`)
+		_, _ = fmt.Fprint(w, `{"code":"VENUE_REJECTED","error":"invalid nonce"}`)
 	})
 	req := PostOrderRequest{Owner: "k", OrderType: GTC, Order: SignedOrder{TokenID: "42", MakerAmount: "100", TakerAmount: "200", Side: Buy}}
 	if err := c.SignOrder(&req.Order); err != nil {

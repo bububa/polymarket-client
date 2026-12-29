@@ -357,17 +357,17 @@ func TestWithSignOrderSaltValidationAndGetOrderNullAndTradesReadonly(t *testing.
 	// GetOrder HTTP 200 null -> ErrOrderNotFound; GetTrades readonly fallback + cycle guard
 	var tradeCalls int
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.URL.Path == "/data/order/missing":
+		switch r.URL.Path {
+		case "/data/order/missing":
 			_, _ = w.Write([]byte("null"))
-		case r.URL.Path == "/data/trades":
+		case "/data/trades":
 			tradeCalls++
 			if r.Header.Get("POLY_READONLY_API_KEY") != "ro-key" {
 				t.Errorf("expected readonly api key header, got %q", r.Header.Get("POLY_READONLY_API_KEY"))
 			}
 			// Repeat same next_cursor to exercise cycle guard
 			_, _ = w.Write([]byte(`{"limit":10,"count":1,"data":[{` + tradeFields + `,"id":"t1","status":"CONFIRMED"}],"next_cursor":"CUR1"}`))
-		case r.URL.Path == "/ok":
+		case "/ok":
 			w.Header().Set("Poly-RateLimit-Remaining", "199")
 			w.Header().Set("Poly-RateLimit-Reset", "1760000060")
 			w.Header().Set("Poly-RateLimit-Tier", "standard")

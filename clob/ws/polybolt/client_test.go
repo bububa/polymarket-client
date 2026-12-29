@@ -65,7 +65,7 @@ func TestAuthSubscribeSnapshotAndLiveUpdates(t *testing.T) {
 		if err != nil {
 			return
 		}
-		defer conn.CloseNow()
+		defer func() { _ = conn.CloseNow() }()
 		for {
 			var frame map[string]any
 			if err := wsjson.Read(r.Context(), conn, &frame); err != nil {
@@ -125,7 +125,7 @@ func TestAuthSubscribeSnapshotAndLiveUpdates(t *testing.T) {
 		},
 		ChainlinkAPIKey: "cl-username-123",
 	})
-	defer client.Close()
+	defer func() { _ = client.Close() }()
 
 	if err := client.Connect(context.Background()); err != nil {
 		t.Fatal(err)
@@ -176,7 +176,7 @@ func TestNonClosingErrors4010And4011KeepConnectionOpen(t *testing.T) {
 		if err != nil {
 			return
 		}
-		defer conn.CloseNow()
+		defer func() { _ = conn.CloseNow() }()
 		for {
 			var frame map[string]any
 			if err := wsjson.Read(r.Context(), conn, &frame); err != nil {
@@ -193,11 +193,12 @@ func TestNonClosingErrors4010And4011KeepConnectionOpen(t *testing.T) {
 				ch := item["channel"].(string)
 				filter := item["filter"].(map[string]any)
 				prov, _ := filter["provider"].(string)
-				if prov == "" {
+				switch prov {
+				case "":
 					_ = wsjson.Write(r.Context(), conn, map[string]any{
 						"op": "error", "code": ErrorCodeProviderRequired, "status": StatusProviderRequired, "channel": ch, "rid": rid,
 					})
-				} else if prov == "chainlink" {
+				case "chainlink":
 					_ = wsjson.Write(r.Context(), conn, map[string]any{
 						"op": "error", "code": ErrorCodeChainlinkKeyRequired, "status": StatusChainlinkKeyRequired, "channel": ch, "rid": rid,
 					})
@@ -213,7 +214,7 @@ func TestNonClosingErrors4010And4011KeepConnectionOpen(t *testing.T) {
 		URL:         "ws" + strings.TrimPrefix(srv.URL, "http"),
 		Credentials: &clob.Credentials{Key: "k", Secret: "s", Passphrase: "p"},
 	})
-	defer client.Close()
+	defer func() { _ = client.Close() }()
 
 	if err := client.Connect(context.Background()); err != nil {
 		t.Fatal(err)
@@ -246,7 +247,7 @@ func TestCloseCode4003ReconnectsAndReplaysWhile4008Stops(t *testing.T) {
 			if err != nil {
 				return
 			}
-			defer conn.CloseNow()
+			defer func() { _ = conn.CloseNow() }()
 			for {
 				var frame map[string]any
 				if err := wsjson.Read(r.Context(), conn, &frame); err != nil {
@@ -288,7 +289,7 @@ func TestCloseCode4003ReconnectsAndReplaysWhile4008Stops(t *testing.T) {
 				}
 			},
 		})
-		defer client.Close()
+		defer func() { _ = client.Close() }()
 
 		if err := client.Connect(context.Background()); err != nil {
 			t.Fatal(err)
@@ -321,7 +322,7 @@ func TestCloseCode4003ReconnectsAndReplaysWhile4008Stops(t *testing.T) {
 			if err != nil {
 				return
 			}
-			defer conn.CloseNow()
+			defer func() { _ = conn.CloseNow() }()
 			var frame map[string]any
 			if err := wsjson.Read(r.Context(), conn, &frame); err != nil {
 				return
@@ -354,7 +355,7 @@ func TestCloseCode4003ReconnectsAndReplaysWhile4008Stops(t *testing.T) {
 				}
 			},
 		})
-		defer client.Close()
+		defer func() { _ = client.Close() }()
 
 		if err := client.Connect(context.Background()); err != nil {
 			t.Fatal(err)
@@ -426,7 +427,7 @@ func TestPolyBoltRemediationHardening(t *testing.T) {
 		if err != nil {
 			return
 		}
-		defer conn.CloseNow()
+		defer func() { _ = conn.CloseNow() }()
 		for {
 			var frame map[string]any
 			if err := wsjson.Read(r.Context(), conn, &frame); err != nil {
@@ -455,7 +456,7 @@ func TestPolyBoltRemediationHardening(t *testing.T) {
 		AccessToken: "tok-1",
 		AckTimeout:  10 * time.Second,
 	})
-	defer client.Close()
+	defer func() { _ = client.Close() }()
 
 	if err := client.Connect(context.Background()); err != nil {
 		t.Fatal(err)
@@ -494,7 +495,7 @@ func TestPolyBoltRetryAfterOn429AndAuthExpiredStopsReconnect(t *testing.T) {
 		defer srv.Close()
 
 		client := New(Config{URL: "ws" + strings.TrimPrefix(srv.URL, "http")})
-		defer client.Close()
+		defer func() { _ = client.Close() }()
 
 		err := client.Connect(context.Background())
 		var closeErr *CloseError

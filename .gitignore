@@ -31,3 +31,5 @@ config.toml
 .idea
 .venv-golden
 mise.toml
+memory.db
+memory.db-*

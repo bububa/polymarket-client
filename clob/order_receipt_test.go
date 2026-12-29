@@ -30,8 +30,9 @@ func TestOrderDecimalPrecision(t *testing.T) {
 			t.Fatal(err)
 		}
 		expected := decimal.RequireFromString(tc.want)
-		var making *shared.Decimal = r.MakingAmount
-		var taking *Decimal = r.TakingAmount
+		var making *shared.Decimal
+		var taking *Decimal
+		making, taking = r.MakingAmount, r.TakingAmount
 		if making == nil || taking == nil || !making.Equal(expected) || !taking.Equal(expected) {
 			t.Fatalf("%s: %+v", payload, r)
 		}
@@ -60,10 +61,10 @@ func TestPlacementReceiptValidation(t *testing.T) {
 	}
 	c := migrationClient(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/order" {
-			fmt.Fprint(w, `{}`)
+			_, _ = fmt.Fprint(w, `{}`)
 			return
 		}
-		fmt.Fprint(w, `[{"orderID":"a","success":true,"status":"live","makingAmount":"9007199254740993"},{"success":true,"orderID":"b","status":"matched","makingAmount":" "},null,{"orderID":"c","success":true,"status":"matched","takingAmount":"0.000001"}]`)
+		_, _ = fmt.Fprint(w, `[{"orderID":"a","success":true,"status":"live","makingAmount":"9007199254740993"},{"success":true,"orderID":"b","status":"matched","makingAmount":" "},null,{"orderID":"c","success":true,"status":"matched","takingAmount":"0.000001"}]`)
 	})
 	req := PostOrderRequest{Owner: "k", OrderType: GTC, Order: SignedOrder{TokenID: "42", MakerAmount: "100", TakerAmount: "200", Side: Buy}}
 	if err := c.SignOrder(&req.Order); err != nil {
@@ -86,7 +87,7 @@ func TestHeartbeatRequiresNewID(t *testing.T) {
 				w.WriteHeader(204)
 				return
 			}
-			fmt.Fprint(w, raw)
+			_, _ = fmt.Fprint(w, raw)
 		})
 		ack := HeartbeatResponse{HeartbeatID: "previous"}
 		if err := c.SendHeartbeat(t.Context(), "previous", &ack); err == nil || ack.HeartbeatID != "previous" {
@@ -111,25 +112,25 @@ func TestPlacementSettlement(t *testing.T) {
 		switch r.URL.Query().Get("id") {
 		case "a":
 			if calls.Add(1) == 1 {
-				fmt.Fprint(w, `{"limit":100,"count":1,"next_cursor":"LTE=","data":[{`+tradeFields+`,"id":"a","status":"TRADE_STATUS_MINED","transaction_hash":"replaced"}]}`)
+				_, _ = fmt.Fprint(w, `{"limit":100,"count":1,"next_cursor":"LTE=","data":[{`+tradeFields+`,"id":"a","status":"TRADE_STATUS_MINED","transaction_hash":"replaced"}]}`)
 				return
 			}
-			fmt.Fprint(w, `{"limit":100,"count":1,"next_cursor":"LTE=","data":[{`+tradeFields+`,"id":"a","status":"TRADE_STATUS_CONFIRMED","transaction_hash":"`+first+`"}]}`)
+			_, _ = fmt.Fprint(w, `{"limit":100,"count":1,"next_cursor":"LTE=","data":[{`+tradeFields+`,"id":"a","status":"TRADE_STATUS_CONFIRMED","transaction_hash":"`+first+`"}]}`)
 		case "b":
-			fmt.Fprint(w, `{"limit":100,"count":1,"next_cursor":"LTE=","data":[{`+tradeFields+`,"id":"b","status":"TRADE_STATUS_FAILED","transaction_hash":"failed"}]}`)
+			_, _ = fmt.Fprint(w, `{"limit":100,"count":1,"next_cursor":"LTE=","data":[{`+tradeFields+`,"id":"b","status":"TRADE_STATUS_FAILED","transaction_hash":"failed"}]}`)
 		case "c":
-			fmt.Fprint(w, `{"limit":100,"count":1,"next_cursor":"LTE=","data":[{`+tradeFields+`,"id":"c","status":"CONFIRMED","transaction_hash":"`+second+`"}]}`)
+			_, _ = fmt.Fprint(w, `{"limit":100,"count":1,"next_cursor":"LTE=","data":[{`+tradeFields+`,"id":"c","status":"CONFIRMED","transaction_hash":"`+second+`"}]}`)
 		case "d":
-			fmt.Fprint(w, `{"limit":100,"count":1,"next_cursor":"LTE=","data":[{`+tradeFields+`,"id":"d","status":"CONFIRMED","transaction_hash":"`+first+`"}]}`)
+			_, _ = fmt.Fprint(w, `{"limit":100,"count":1,"next_cursor":"LTE=","data":[{`+tradeFields+`,"id":"d","status":"CONFIRMED","transaction_hash":"`+first+`"}]}`)
 		case "malformed":
-			fmt.Fprint(w, `{"limit":100,"count":1,"next_cursor":"LTE=","data":[{`+tradeFields+`,"id":"malformed","status":"CONFIRMED","transaction_hash":"bad"}]}`)
+			_, _ = fmt.Fprint(w, `{"limit":100,"count":1,"next_cursor":"LTE=","data":[{`+tradeFields+`,"id":"malformed","status":"CONFIRMED","transaction_hash":"bad"}]}`)
 		case "missing":
-			fmt.Fprint(w, `{"limit":100,"count":1,"next_cursor":"LTE=","data":[{`+tradeFields+`,"id":"missing","status":"CONFIRMED"}]}`)
+			_, _ = fmt.Fprint(w, `{"limit":100,"count":1,"next_cursor":"LTE=","data":[{`+tradeFields+`,"id":"missing","status":"CONFIRMED"}]}`)
 		case "pending":
-			fmt.Fprint(w, `{"data":[],"limit":100,"count":0,"next_cursor":"LTE="}`)
+			_, _ = fmt.Fprint(w, `{"data":[],"limit":100,"count":0,"next_cursor":"LTE="}`)
 		case "RETRYING", "MATCHED_NOT_BROADCASTED", "UNKNOWN":
 			id := r.URL.Query().Get("id")
-			fmt.Fprintf(w, `{"data":[{`+tradeFields+`,"id":%q,"status":"TRADE_STATUS_%s","transaction_hash":%q}],"limit":10,"count":1,"next_cursor":"LTE="}`, id, id, first)
+			_, _ = fmt.Fprintf(w, `{"data":[{`+tradeFields+`,"id":%q,"status":"TRADE_STATUS_%s","transaction_hash":%q}],"limit":10,"count":1,"next_cursor":"LTE="}`, id, id, first)
 		default:
 			t.Errorf("unexpected lookup %v", r.URL)
 		}
@@ -226,7 +227,7 @@ func TestOrderDecimalPresence(t *testing.T) {
 
 func TestBatchCountMismatchPreservesServerOrder(t *testing.T) {
 	c := migrationClient(t, func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprint(w, `[{"success":true,"orderID":"returned","status":"live"}]`)
+		_, _ = fmt.Fprint(w, `[{"success":true,"orderID":"returned","status":"live"}]`)
 	})
 	req := PostOrderRequest{Owner: "k", OrderType: GTC, Order: SignedOrder{TokenID: "42", MakerAmount: "100", TakerAmount: "200", Side: Buy}}
 	if err := c.SignOrder(&req.Order); err != nil {
@@ -280,7 +281,7 @@ func TestBatchReceiptOptionalFields(t *testing.T) {
 
 func TestOrderQueriesRejectIncompleteResponses(t *testing.T) {
 	for _, body := range []string{`{"id":"other","status":"LIVE"}`, `{"id":"a"}`, `{"id":"a","status":"LIVE"}`, `{"data":[{"id":"a"}]}`, `{}`, `null`, `{"data":null}`, `{"orders":[{}]}`, ""} {
-		c := migrationClient(t, func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, body) })
+		c := migrationClient(t, func(w http.ResponseWriter, r *http.Request) { _, _ = fmt.Fprint(w, body) })
 		order := OpenOrder{ID: "a", Status: "old"}
 		if err := c.GetOrder(t.Context(), &order); err == nil || order.ID != "a" || order.Status != "old" {
 			t.Fatal(body, order, err)
@@ -295,7 +296,7 @@ func TestOrderQueriesRejectIncompleteResponses(t *testing.T) {
 func TestOrderSubmissionTruncatedSuccess(t *testing.T) {
 	c := migrationClient(t, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Length", "100")
-		fmt.Fprint(w, `{"success":true`)
+		_, _ = fmt.Fprint(w, `{"success":true`)
 	})
 	req := PostOrderRequest{Owner: "k", OrderType: GTC, Order: SignedOrder{TokenID: "42", MakerAmount: "100", TakerAmount: "200", Side: Buy}}
 	if err := c.SignOrder(&req.Order); err != nil {
@@ -325,7 +326,9 @@ func TestPlacementResponseLostBeforeHeaders(t *testing.T) {
 			t.Error(err)
 			return
 		}
-		conn.Close()
+		if err := conn.Close(); err != nil {
+			t.Error(err)
+		}
 	})
 	req := PostOrderRequest{Owner: "k", OrderType: GTC, Order: SignedOrder{TokenID: "42", MakerAmount: "100", TakerAmount: "200", Side: Buy}}
 	if err := c.SignOrder(&req.Order); err != nil {
@@ -380,10 +383,10 @@ func TestRequiredOrderFields(t *testing.T) {
 			}
 			c := migrationClient(t, func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path == "/data/order/order-1" {
-					w.Write(body)
+					_, _ = w.Write(body)
 					return
 				}
-				fmt.Fprintf(w, `{"data":[%s],"limit":10,"count":1,"next_cursor":""}`, body)
+				_, _ = fmt.Fprintf(w, `{"data":[%s],"limit":10,"count":1,"next_cursor":""}`, body)
 			})
 			old := OpenOrder{ID: "order-1", Status: "old"}
 			if err := c.GetOrder(t.Context(), &old); (err == nil) != (key == "signer_address" || key == "expiration") || err != nil && old.Status != "old" {
@@ -410,10 +413,10 @@ func TestOrderReadExactDecimalsAndFilters(t *testing.T) {
 		row = strings.Replace(row, `"original_size":"10"`, `"original_size":"10.000000000000000001","signer_address":"`+signer+`"`, 1)
 		c := migrationClient(t, func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Path == "/data/order/order-1" {
-				fmt.Fprint(w, row)
+				_, _ = fmt.Fprint(w, row)
 				return
 			}
-			fmt.Fprintf(w, `{"data":[%s],"limit":10,"count":1,"next_cursor":"LTE="}`, row)
+			_, _ = fmt.Fprintf(w, `{"data":[%s],"limit":10,"count":1,"next_cursor":"LTE="}`, row)
 		})
 		order := OpenOrder{ID: "order-1"}
 		if err := c.GetOrder(t.Context(), &order); err != nil || order.Price.String() != tc.want || order.OriginalSize.String() != "10.000000000000000001" || !order.SizeMatched.IsZero() {
@@ -452,7 +455,7 @@ func TestInvalidOrderRows(t *testing.T) {
 		{`"count":1`, `"count":2`}, {`"count":1`, `"count":0`},
 	} {
 		body := strings.Replace(`{"data":[`+openOrderJSON+`],"count":1,"limit":10,"next_cursor":"LTE="}`, pair[0], pair[1], 1)
-		c := migrationClient(t, func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, body) })
+		c := migrationClient(t, func(w http.ResponseWriter, r *http.Request) { _, _ = fmt.Fprint(w, body) })
 		if _, err := c.GetOpenOrders(t.Context(), nil); err == nil {
 			t.Fatal(body)
 		}
@@ -464,10 +467,10 @@ func TestPlacementDetailErrorsPreserveAcceptance(t *testing.T) {
 		body := `{"success":true,"orderID":"accepted","status":"matched","errorMsg":"",` + detail + `}`
 		c := migrationClient(t, func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Path == "/orders" {
-				fmt.Fprintf(w, `[%s,{"success":true,"orderID":"ok","status":"live"}]`, body)
+				_, _ = fmt.Fprintf(w, `[%s,{"success":true,"orderID":"ok","status":"live"}]`, body)
 				return
 			}
-			fmt.Fprint(w, body)
+			_, _ = fmt.Fprint(w, body)
 		})
 		req := PostOrderRequest{Owner: "k", OrderType: GTC, Order: SignedOrder{TokenID: "42", MakerAmount: "100", TakerAmount: "200", Side: Buy}}
 		if err := c.SignOrder(&req.Order); err != nil {
@@ -491,7 +494,7 @@ func TestTruncatedOrderErrorRetainsStatus(t *testing.T) {
 			w.Header().Set("Content-Length", "250")
 			w.Header().Set("X-Request-ID", "trace")
 			w.WriteHeader(code)
-			fmt.Fprint(w, "partial")
+			_, _ = fmt.Fprint(w, "partial")
 		})
 		req := PostOrderRequest{Owner: "k", OrderType: GTC, Order: SignedOrder{TokenID: "42", MakerAmount: "100", TakerAmount: "200", Side: Buy}}
 		if err := c.SignOrder(&req.Order); err != nil {
@@ -527,7 +530,7 @@ func TestTradePageContract(t *testing.T) {
 	"maker_orders":[{"order_id":"o","asset_id":"42","owner":"maker","maker_address":"wallet","side":"SELL","outcome":"YES","price":0.500000000000000001,"matched_amount":"10.000000000000000001"}]}`
 	const page = `{"limit":100,"count":2,"next_cursor":"LTE=","data":[` + trade + `]}`
 	for _, body := range []string{page, `{"trades":[` + trade + `]}`, `[` + trade + `]`} {
-		c := migrationClient(t, func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, body) })
+		c := migrationClient(t, func(w http.ResponseWriter, r *http.Request) { _, _ = fmt.Fprint(w, body) })
 		var got Page[Trade]
 		if err := c.GetTradesPage(t.Context(), &TradeParams{ID: "t", Market: "0xAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", AssetID: "42"}, &got); err != nil || len(got.Data) != 1 {
 			t.Fatal(body, got, err)
@@ -549,7 +552,7 @@ func TestTradePageContract(t *testing.T) {
 		`{"data":[],"limit":10,"count":0}`, `{"data":[],"count":0,"next_cursor":""}`,
 		`{"data":[],"limit":10,"next_cursor":""}`, `{"data":[],"limit":10,"count":-1,"next_cursor":""}`,
 		`{"data":[],"limit":10,"count":0,"next_cursor":null}`} {
-		c := migrationClient(t, func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, body) })
+		c := migrationClient(t, func(w http.ResponseWriter, r *http.Request) { _, _ = fmt.Fprint(w, body) })
 		if _, err := c.GetTrades(t.Context(), nil); err == nil {
 			t.Error("invalid trades", body)
 		}
@@ -606,7 +609,7 @@ func TestTradeRequiredFields(t *testing.T) {
 		bad = append(bad, "["+strings.Replace(valid, "[]", "["+invalid+"]", 1)+"]")
 	}
 	for _, body := range bad {
-		c := migrationClient(t, func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, body) })
+		c := migrationClient(t, func(w http.ResponseWriter, r *http.Request) { _, _ = fmt.Fprint(w, body) })
 		out := Page[Trade]{NextCursor: "old"}
 		if err := c.GetTradesPage(t.Context(), nil, &out); err == nil || out.NextCursor != "old" {
 			t.Errorf("accepted or replaced output on %s: %+v %v", body, out, err)
@@ -620,7 +623,7 @@ func TestTradeFiltersAndUnixEpoch(t *testing.T) {
 		if q.Get("id") != "t" || q.Has("maker_address") || q.Get("before") != "0" || q.Get("after") != "0" {
 			t.Error("unexpected query", q)
 		}
-		fmt.Fprint(w, `[]`)
+		_, _ = fmt.Fprint(w, `[]`)
 	})
 	for _, params := range []TradeParams{{ID: " "}, {MakerAddress: "not-address"}, {Market: "bad"}, {AssetID: " "}, {After: -1}, {Before: -5}} {
 		if _, err := c.GetTrades(t.Context(), &params); err == nil {
@@ -645,7 +648,7 @@ func TestPlacementGatewayAndReceiptDiagnostics(t *testing.T) {
 	} {
 		c := migrationClient(t, func(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(tc.status)
-			fmt.Fprint(w, tc.body)
+			_, _ = fmt.Fprint(w, tc.body)
 		})
 		req := PostOrderRequest{Owner: "k", OrderType: GTC, Order: SignedOrder{TokenID: "42", MakerAmount: "100", TakerAmount: "200", Side: Buy}}
 		if err := c.SignOrder(&req.Order); err != nil {

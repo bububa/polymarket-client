@@ -1,8 +1,8 @@
 # polymarket-client
 
 [![Go Reference](https://pkg.go.dev/badge/github.com/bububa/polymarket-client.svg)](https://pkg.go.dev/github.com/bububa/polymarket-client)
-[![Go Report Card](https://goreportcard.com/badge/github.com/bububa/polymarket-client)](https://goreportcard.com/report/github.com/bububa/polymarket-client)
-[![CI](https://github.com/bububa/polymarket-client/actions/workflows/go.yml/badge.svg)](https://github.com/bububa/polymarket-client/actions/workflows/go.yml)
+[![GitHub Release](https://img.shields.io/github/v/release/bububa/polymarket-client)](https://github.com/bububa/polymarket-client/releases/latest)
+[![CI](https://github.com/bububa/polymarket-client/actions/workflows/golangci-lint.yml/badge.svg)](https://github.com/bububa/polymarket-client/actions/workflows/golangci-lint.yml)
 
 > Go SDK for [Polymarket](https://polymarket.com) — the decentralized prediction market platform on Polygon.
 
@@ -288,30 +288,29 @@ if err != nil {
 
 Use `DepositWalletBatch` / `DepositWalletBatchRelayerRequest` only when you need a generic wallet batch that is not already covered by a CTF helper. If `Nonce` is empty, the client fetches `type=WALLET` nonce from the configured relayer. Pass `Nonce` explicitly for deterministic tests or offline request construction.
 
-
 ## Package Overview
 
-| Package                                       | Purpose                                                           | Default Host                                             | Auth Required        |
-| --------------------------------------------- | ----------------------------------------------------------------- | -------------------------------------------------------- | -------------------- |
-| [`clob`](#clob-package)                       | CLOB v2 & Protocol V2 — orders, markets, positions, session keys  | `https://clob.polymarket.com`                            | Depends on endpoint  |
-| [`clob/ws`](#websocket-clobws)                | WebSocket live order book, prices & user events                   | `wss://ws-subscriptions-clob.polymarket.com`             | L2 (user only)       |
-| [`clob/ws/polybolt`](#polybolt-websocket-clobwspolybolt) | PolyBolt live crypto/equity/TWAP prices & esports feeds | `wss://ws-live-v2.polymarket.com/ws`                     | CLOB credentials or access token (+ CL key) |
-| [`combo`](#combo-package)                     | Combo market discovery and maker RFQ REST                         | `https://combos-rfq-api.polymarket.com`                  | Maker writes only    |
-| [`combo/ws`](#combo-package)                  | Authenticated Combo RFQ quoter session                            | `wss://combos-rfq-gateway-quoter.polymarket.com/ws/rfq`  | CLOB credentials     |
-| [`relayer`](#relayer-package)                 | Submit signed on-chain transactions & session-key authorizations  | `https://relayer-v2.polymarket.com`                      | API key / Builder    |
-| [`data`](#using-other-apis)                   | Data API v2 — positions, snapshots, trades, activity, PnL, prices | `https://data-api.polymarket.com`                        | None                 |
-| [`gamma`](#using-other-apis)                  | Market search, events, tags, clarifications, tiers, profiles      | `https://gamma-api.polymarket.com`                       | None                 |
-| [`bridge`](#using-other-apis)                 | Bridge API — deposit, withdraw, quotes, paginated status          | `https://bridge.polymarket.com`                          | None                 |
-| `shared`                                      | Shared scalar types including `Decimal` and `String`          | —                                                        | —                    |
+| Package                                                  | Purpose                                                           | Default Host                                            | Auth Required                               |
+| -------------------------------------------------------- | ----------------------------------------------------------------- | ------------------------------------------------------- | ------------------------------------------- |
+| [`clob`](#clob-package)                                  | CLOB v2 & Protocol V2 — orders, markets, positions, session keys  | `https://clob.polymarket.com`                           | Depends on endpoint                         |
+| [`clob/ws`](#websocket-clobws)                           | WebSocket live order book, prices & user events                   | `wss://ws-subscriptions-clob.polymarket.com`            | L2 (user only)                              |
+| [`clob/ws/polybolt`](#polybolt-websocket-clobwspolybolt) | PolyBolt live crypto/equity/TWAP prices & esports feeds           | `wss://ws-live-v2.polymarket.com/ws`                    | CLOB credentials or access token (+ CL key) |
+| [`combo`](#combo-package)                                | Combo market discovery and maker RFQ REST                         | `https://combos-rfq-api.polymarket.com`                 | Maker writes only                           |
+| [`combo/ws`](#combo-package)                             | Authenticated Combo RFQ quoter session                            | `wss://combos-rfq-gateway-quoter.polymarket.com/ws/rfq` | CLOB credentials                            |
+| [`relayer`](#relayer-package)                            | Submit signed on-chain transactions & session-key authorizations  | `https://relayer-v2.polymarket.com`                     | API key / Builder                           |
+| [`data`](#using-other-apis)                              | Data API v2 — positions, snapshots, trades, activity, PnL, prices | `https://data-api.polymarket.com`                       | None                                        |
+| [`gamma`](#using-other-apis)                             | Market search, events, tags, clarifications, tiers, profiles      | `https://gamma-api.polymarket.com`                      | None                                        |
+| [`bridge`](#using-other-apis)                            | Bridge API — deposit, withdraw, quotes, paginated status          | `https://bridge.polymarket.com`                         | None                                        |
+| `shared`                                                 | Shared scalar types including `Decimal` and `String`              | —                                                       | —                                           |
 
 ## Authentication
 
 Polymarket uses three authentication levels:
 
-| Level            | Description   | How It Works                             | Endpoints                      |
-| ---------------- | ------------- | ---------------------------------------- | ------------------------------ |
-| **AuthNone (0)** | Public access | No headers                               | Market data, orderbook, prices |
-| **AuthL1 (1)**   | Wallet-signed | EIP-712 signature of timestamp + nonce   | `CreateAPIKey`, `DeriveAPIKey` |
+| Level            | Description   | How It Works                                        | Endpoints                                                      |
+| ---------------- | ------------- | --------------------------------------------------- | -------------------------------------------------------------- |
+| **AuthNone (0)** | Public access | No headers                                          | Market data, orderbook, prices                                 |
+| **AuthL1 (1)**   | Wallet-signed | EIP-712 signature of timestamp + nonce              | `CreateAPIKey`, `DeriveAPIKey`                                 |
 | **AuthL2 (2)**   | Full trading  | API key + passphrase + HMAC-SHA256 + signer address | Orders, trades, balance/allowance, heartbeats, session signers |
 
 L2 auth requires BOTH a `polyauth.Signer` (from your private key) AND `Credentials` (API key, secret, passphrase).
@@ -339,12 +338,12 @@ err = client.CreateAPIKey(ctx, nonce, &creds)
 
 CLOB v2 orders support multiple wallet/signature modes:
 
-| Signature type | Constant | Typical maker/signer shape |
-| -------------- | -------- | -------------------------- |
-| EOA | `SignatureTypeEOA` | `maker`/`signer` are the EOA signer |
-| Proxy | `SignatureTypeProxy` | `maker` is the proxy/funder wallet |
-| Safe | `SignatureTypeGnosisSafe` | `maker` is the Safe/funder wallet |
-| Deposit wallet | `SignatureTypePoly1271` | `maker` and `signer` are the deposit wallet; the cryptographic signer is the owner/session signer |
+| Signature type | Constant                  | Typical maker/signer shape                                                                        |
+| -------------- | ------------------------- | ------------------------------------------------------------------------------------------------- |
+| EOA            | `SignatureTypeEOA`        | `maker`/`signer` are the EOA signer                                                               |
+| Proxy          | `SignatureTypeProxy`      | `maker` is the proxy/funder wallet                                                                |
+| Safe           | `SignatureTypeGnosisSafe` | `maker` is the Safe/funder wallet                                                                 |
+| Deposit wallet | `SignatureTypePoly1271`   | `maker` and `signer` are the deposit wallet; the cryptographic signer is the owner/session signer |
 
 For deposit-wallet CLOB orders, derive the deterministic deposit wallet from the owner signer, approve trading contracts from that deposit wallet through a relayer `WALLET` batch, refresh the CLOB balance/allowance cache with `signature_type=3`, then post the order with `SignatureTypePoly1271`.
 
@@ -521,68 +520,67 @@ err = client.UpdateBalanceAllowance(ctx, &clob.BalanceAllowanceParams{
 }, &allowance)
 ```
 
-
 ## CLOB Package
 
 ### Market Data (No Auth)
 
-| Method                         | Endpoint                       | Description                                 |
-| ------------------------------ | ------------------------------ | ------------------------------------------- |
-| `GetOk`                        | `/ok`                          | Health check                                |
-| `GetVersion`                   | `/version`                     | API version                                 |
-| `GetServerTime`                | `/time`                        | Server timestamp                            |
-| `GetGeoblock`                  | `/api/geoblock`                | Geographic restriction status               |
-| `GetSimplifiedMarkets`         | `/simplified-markets`          | Paginated markets (simplified)              |
-| `GetSamplingMarkets`           | `/sampling-markets`            | Paginated sampled markets                   |
-| `GetSamplingSimplifiedMarkets` | `/sampling-simplified-markets` | Paginated sampled simplified markets        |
-| `GetMarketByToken`             | `/markets-by-token/:id`        | Single market by token ID                   |
-| `GetClobMarketInfo`            | `/clob-markets/:id`            | CLOB metadata for market                    |
-| `GetOrderBook`                 | `/book`                        | Order book for token                        |
-| `GetOrderBooks` / `GetOrderBooksByQuery` | `/books` (POST)  | Batch order books                           |
-| `GetMidpoint`                  | `/midpoint`                    | Midpoint price for token                    |
-| `GetMidpoints` / `GetMidpointsByQuery` | `/midpoints` (POST)| Batch midpoint prices                       |
-| `GetPrice`                     | `/price`                       | Quote by token + side                  |
-| `GetPrices` / `GetPricesByQuery` | `/prices` (POST)         | Batch quotes by side                           |
-| `GetSpread`                    | `/spread`                      | Bid-ask spread for token                    |
-| `GetSpreads`                   | `/spreads`                     | Batch spreads (POST)                        |
-| `GetLastTradePrice`            | `/last-trade-price`            | Most recent trade for token                 |
-| `GetLastTradesPrices` / `GetLastTradesPricesByQuery` | `/last-trades-prices` (POST) | Batch last trade prices (max 500)     |
-| `GetTickSize`                  | `/tick-size`                   | Min price increment by token                |
-| `GetTickSizeByTokenID`         | `/tick-size/:id`               | Min price increment by token ID             |
-| `GetNegRisk` / `GetNegRiskByTokenID` | `/neg-risk`, `/neg-risk/:id` | Neg-risk flag for token                   |
-| `GetMarketTradesEvents`        | `/markets/live-activity/:id`   | Live trade activity for market              |
-| `GetMarketsLiveActivity`       | `/markets/live-activity`       | Batch live trade activity (POST)            |
+| Method                                               | Endpoint                       | Description                          |
+| ---------------------------------------------------- | ------------------------------ | ------------------------------------ |
+| `GetOk`                                              | `/ok`                          | Health check                         |
+| `GetVersion`                                         | `/version`                     | API version                          |
+| `GetServerTime`                                      | `/time`                        | Server timestamp                     |
+| `GetGeoblock`                                        | `/api/geoblock`                | Geographic restriction status        |
+| `GetSimplifiedMarkets`                               | `/simplified-markets`          | Paginated markets (simplified)       |
+| `GetSamplingMarkets`                                 | `/sampling-markets`            | Paginated sampled markets            |
+| `GetSamplingSimplifiedMarkets`                       | `/sampling-simplified-markets` | Paginated sampled simplified markets |
+| `GetMarketByToken`                                   | `/markets-by-token/:id`        | Single market by token ID            |
+| `GetClobMarketInfo`                                  | `/clob-markets/:id`            | CLOB metadata for market             |
+| `GetOrderBook`                                       | `/book`                        | Order book for token                 |
+| `GetOrderBooks` / `GetOrderBooksByQuery`             | `/books` (POST)                | Batch order books                    |
+| `GetMidpoint`                                        | `/midpoint`                    | Midpoint price for token             |
+| `GetMidpoints` / `GetMidpointsByQuery`               | `/midpoints` (POST)            | Batch midpoint prices                |
+| `GetPrice`                                           | `/price`                       | Quote by token + side                |
+| `GetPrices` / `GetPricesByQuery`                     | `/prices` (POST)               | Batch quotes by side                 |
+| `GetSpread`                                          | `/spread`                      | Bid-ask spread for token             |
+| `GetSpreads`                                         | `/spreads`                     | Batch spreads (POST)                 |
+| `GetLastTradePrice`                                  | `/last-trade-price`            | Most recent trade for token          |
+| `GetLastTradesPrices` / `GetLastTradesPricesByQuery` | `/last-trades-prices` (POST)   | Batch last trade prices (max 500)    |
+| `GetTickSize`                                        | `/tick-size`                   | Min price increment by token         |
+| `GetTickSizeByTokenID`                               | `/tick-size/:id`               | Min price increment by token ID      |
+| `GetNegRisk` / `GetNegRiskByTokenID`                 | `/neg-risk`, `/neg-risk/:id`   | Neg-risk flag for token              |
+| `GetMarketTradesEvents`                              | `/markets/live-activity/:id`   | Live trade activity for market       |
+| `GetMarketsLiveActivity`                             | `/markets/live-activity`       | Batch live trade activity (POST)     |
 
 The four market-data `ByQuery` methods above send read-only POST arrays because the documented GET queries returned HTTP 400. Supply a side for every price request. For both quotes, pass `[]clob.BookParams{{TokenID: id, Side: clob.Buy}, {TokenID: id, Side: clob.Sell}}` to `GetPrices`. Check returned token IDs because a batch may omit unavailable books.
 
 ### Orders & Trading (AuthL2)
 
-| Method                   | Endpoint                     | Description                                                   |
-| ------------------------ | ---------------------------- | ------------------------------------------------------------- |
-| `GetRateLimitTier`       | `/v1/user/rate-limit-tier`   | Current API key rate-limit tier (incl. `RateLimitMultiplier` & `EffectiveLimits`) |
-| `PostOrder`              | `/order`                     | Submit single order (supports `postOnly`, `deferExec`, `PostOrderResponse.IsAccepted()`) |
-| `PostOrders`             | `/orders`                    | Submit batch orders (1..15 orders; per-order JSON flags)      |
-| `CancelOrder`            | `/order`                     | Cancel by order ID                                            |
-| `CancelOrders`           | `/orders`                    | Cancel multiple orders (1..1000 IDs)                          |
-| `CancelAll`              | `/cancel-all`                | Cancel all orders for the current API key                     |
-| `CancelMarketOrders`     | `/cancel-market-orders`      | Cancel by market                                              |
-| `CancelWalletOrders`     | `/cancel-wallet-orders`      | Cancel deposit-wallet orders across API keys / session keys   |
-| `GetOrder`               | `/data/order/:id`            | Get order by ID                                               |
-| `GetOpenOrders`          | `/data/orders`               | List open orders from the current page                        |
-| `GetOpenOrdersPage`      | `/data/orders`               | Return paginated open orders (`asset_id` requires `market`)   |
-| `GetWalletOpenOrders`    | `/data/wallet-open-orders`   | List deposit-wallet open orders across API keys / session keys|
-| `GetTrades` | `/data/trades` | List user trades. Repeated cursors return `ErrTradeCursorRepeated` |
-| `WaitForOrderFillSettlement` | `/data/trades?id=…` | Wait for placement fills and return confirmed hashes |
-| `IsOrderScoring`         | `/order-scoring`             | Check if order is scoring                                     |
-| `AreOrdersScoring` / `AreOrdersScoringByQuery` | `/orders-scoring` (POST/GET) | Batch scoring check                           |
-| `GetBalanceAllowance`    | `/balance-allowance`         | Token balance + allowance (`COLLATERAL`/`CONDITIONAL`/`CONDITIONAL-V2`) |
-| `CheckOrderApproval` | `GET /balance-allowance` | Read-only check for a signed order and its exchange |
-| `UpdateBalanceAllowance` | `GET /balance-allowance/update` | Refresh token allowance (`signature_type=0..3` always sent) |
-| `GetNotifications`       | `/notifications`             | User notifications (`signature_type` supported)               |
-| `DropNotifications`      | `/notifications`             | Mark notifications read                                       |
-| `SendHeartbeat`          | `POST /v1/heartbeats`        | Send rotating heartbeat (`heartbeat_id`)                      |
-| `GetSessionSigners`      | `GET /v1/user/session-signers` | List deposit-wallet session signers                         |
-| `AuthorizeSessionSigner` / `RevokeSessionSigner` | Relayer `/v1/session-signers/*` | Manage deposit-wallet session keys        |
+| Method                                           | Endpoint                        | Description                                                                              |
+| ------------------------------------------------ | ------------------------------- | ---------------------------------------------------------------------------------------- |
+| `GetRateLimitTier`                               | `/v1/user/rate-limit-tier`      | Current API key rate-limit tier (incl. `RateLimitMultiplier` & `EffectiveLimits`)        |
+| `PostOrder`                                      | `/order`                        | Submit single order (supports `postOnly`, `deferExec`, `PostOrderResponse.IsAccepted()`) |
+| `PostOrders`                                     | `/orders`                       | Submit batch orders (1..15 orders; per-order JSON flags)                                 |
+| `CancelOrder`                                    | `/order`                        | Cancel by order ID                                                                       |
+| `CancelOrders`                                   | `/orders`                       | Cancel multiple orders (1..1000 IDs)                                                     |
+| `CancelAll`                                      | `/cancel-all`                   | Cancel all orders for the current API key                                                |
+| `CancelMarketOrders`                             | `/cancel-market-orders`         | Cancel by market                                                                         |
+| `CancelWalletOrders`                             | `/cancel-wallet-orders`         | Cancel deposit-wallet orders across API keys / session keys                              |
+| `GetOrder`                                       | `/data/order/:id`               | Get order by ID                                                                          |
+| `GetOpenOrders`                                  | `/data/orders`                  | List open orders from the current page                                                   |
+| `GetOpenOrdersPage`                              | `/data/orders`                  | Return paginated open orders (`asset_id` requires `market`)                              |
+| `GetWalletOpenOrders`                            | `/data/wallet-open-orders`      | List deposit-wallet open orders across API keys / session keys                           |
+| `GetTrades`                                      | `/data/trades`                  | List user trades. Repeated cursors return `ErrTradeCursorRepeated`                       |
+| `WaitForOrderFillSettlement`                     | `/data/trades?id=…`             | Wait for placement fills and return confirmed hashes                                     |
+| `IsOrderScoring`                                 | `/order-scoring`                | Check if order is scoring                                                                |
+| `AreOrdersScoring` / `AreOrdersScoringByQuery`   | `/orders-scoring` (POST/GET)    | Batch scoring check                                                                      |
+| `GetBalanceAllowance`                            | `/balance-allowance`            | Token balance + allowance (`COLLATERAL`/`CONDITIONAL`/`CONDITIONAL-V2`)                  |
+| `CheckOrderApproval`                             | `GET /balance-allowance`        | Read-only check for a signed order and its exchange                                      |
+| `UpdateBalanceAllowance`                         | `GET /balance-allowance/update` | Refresh token allowance (`signature_type=0..3` always sent)                              |
+| `GetNotifications`                               | `/notifications`                | User notifications (`signature_type` supported)                                          |
+| `DropNotifications`                              | `/notifications`                | Mark notifications read                                                                  |
+| `SendHeartbeat`                                  | `POST /v1/heartbeats`           | Send rotating heartbeat (`heartbeat_id`)                                                 |
+| `GetSessionSigners`                              | `GET /v1/user/session-signers`  | List deposit-wallet session signers                                                      |
+| `AuthorizeSessionSigner` / `RevokeSessionSigner` | Relayer `/v1/session-signers/*` | Manage deposit-wallet session keys                                                       |
 
 ### Auth & Account Management
 
@@ -722,22 +720,22 @@ rest := combo.NewClient("",
 
 ### Builder APIs (Public)
 
-| Method              | Auth | Description                    |
-| ------------------- | ---- | ------------------------------ |
-| `GetBuilderTrades`  | None | Builder referral trade history |
-| `GetBuilderFees`    | None | Builder fee summary by code    |
-| `GetCurrentRebates` | None | Maker rebates for a date and nonzero maker address     |
+| Method              | Auth | Description                                        |
+| ------------------- | ---- | -------------------------------------------------- |
+| `GetBuilderTrades`  | None | Builder referral trade history                     |
+| `GetBuilderFees`    | None | Builder fee summary by code                        |
+| `GetCurrentRebates` | None | Maker rebates for a date and nonzero maker address |
 
 ### CTF On-Chain Helpers
 
 The CTF helpers build and execute `splitPosition`, `mergePositions`, `redeemPositions`, neg-risk redemption, and neg-risk `convertPositions` transactions.
 
-| Path | Methods | Description |
-| ---- | ------- | ----------- |
-| Build only | `BuildSplitPositionTx`, `BuildMergePositionsTx`, `BuildRedeemPositionsTx`, `BuildRedeemNegRiskTx`, `BuildConvertPositionsTx` | Build `CTFTransaction{To, Data}` without submitting |
-| Direct RPC | `SplitPosition`, `MergePositions`, `RedeemPositions`, `RedeemNegRisk`, `ConvertPositions` | Sign and submit through a configured RPC URL |
-| SAFE / PROXY relayer | `BuildCTFRelayerRequest`, `SubmitCTFRelayerTransaction`, `SplitPositionRelayer`, `MergePositionsRelayer`, `RedeemPositionsRelayer`, `RedeemNegRiskRelayer`, `ConvertPositionsRelayer` | Sign and submit existing CTF calldata through legacy relayer flows |
-| Deposit wallet | `CTFDepositWalletTransactionRequest`, `SubmitCTFDepositWalletTransaction`, `SplitPositionWithDepositWallet`, `MergePositionsWithDepositWallet`, `RedeemPositionsWithDepositWallet`, `RedeemNegRiskWithDepositWallet`, `ConvertPositionsWithDepositWallet` | Wrap CTF calldata in a deposit-wallet `WALLET` request |
+| Path                 | Methods                                                                                                                                                                                                                                                   | Description                                                        |
+| -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------ |
+| Build only           | `BuildSplitPositionTx`, `BuildMergePositionsTx`, `BuildRedeemPositionsTx`, `BuildRedeemNegRiskTx`, `BuildConvertPositionsTx`                                                                                                                              | Build `CTFTransaction{To, Data}` without submitting                |
+| Direct RPC           | `SplitPosition`, `MergePositions`, `RedeemPositions`, `RedeemNegRisk`, `ConvertPositions`                                                                                                                                                                 | Sign and submit through a configured RPC URL                       |
+| SAFE / PROXY relayer | `BuildCTFRelayerRequest`, `SubmitCTFRelayerTransaction`, `SplitPositionRelayer`, `MergePositionsRelayer`, `RedeemPositionsRelayer`, `RedeemNegRiskRelayer`, `ConvertPositionsRelayer`                                                                     | Sign and submit existing CTF calldata through legacy relayer flows |
+| Deposit wallet       | `CTFDepositWalletTransactionRequest`, `SubmitCTFDepositWalletTransaction`, `SplitPositionWithDepositWallet`, `MergePositionsWithDepositWallet`, `RedeemPositionsWithDepositWallet`, `RedeemNegRiskWithDepositWallet`, `ConvertPositionsWithDepositWallet` | Wrap CTF calldata in a deposit-wallet `WALLET` request             |
 
 Prefer the operation-level deposit wallet helpers for CTF actions. They are safer than manually assembling a `CTFTransaction` because they validate the operation request, build the calldata, wrap it in a deposit-wallet `WALLET` request, sign it, and submit it in one call.
 
@@ -938,7 +936,6 @@ for env := range client.Events() {
 
 PolyBolt requires explicit `provider` (`chainlink`, `pyth`, or `binance`) on every price subscription and canonical lowercase USD symbols (e.g. `btcusd`, never `btcusdt` or `btc/usd`). The client handles close codes per specification: `4003` (draining) reconnects after a random 0–10s delay, while `4001`, `4008`, and `1008` stop automatic reconnection.
 
-
 ## Relayer Package
 
 The `relayer` package exposes the raw Relayer v2 client and wire types used by the CLOB convenience wrappers.
@@ -954,13 +951,13 @@ relayerClient := relayer.New(relayer.Config{
 
 Supported relayer transaction types:
 
-| Type | Constant | Purpose |
-| ---- | -------- | ------- |
-| `PROXY` | `relayer.NonceTypeProxy` | Legacy proxy-wallet relayer transaction |
-| `SAFE` | `relayer.NonceTypeSafe` | Safe relayer transaction |
-| `SAFE-CREATE` | `relayer.NonceTypeSafeCreate` | Deploy Gnosis Safe via EIP-712 `CreateProxy` |
-| `WALLET-CREATE` | `relayer.NonceTypeWalletCreate` | Deploy deterministic deposit wallet |
-| `WALLET` | `relayer.NonceTypeWallet` | Execute signed deposit-wallet batch |
+| Type            | Constant                        | Purpose                                      |
+| --------------- | ------------------------------- | -------------------------------------------- |
+| `PROXY`         | `relayer.NonceTypeProxy`        | Legacy proxy-wallet relayer transaction      |
+| `SAFE`          | `relayer.NonceTypeSafe`         | Safe relayer transaction                     |
+| `SAFE-CREATE`   | `relayer.NonceTypeSafeCreate`   | Deploy Gnosis Safe via EIP-712 `CreateProxy` |
+| `WALLET-CREATE` | `relayer.NonceTypeWalletCreate` | Deploy deterministic deposit wallet          |
+| `WALLET`        | `relayer.NonceTypeWallet`       | Execute signed deposit-wallet batch          |
 
 `relayer.SubmitTransactionRequest` uses optional fields so wallet flows do not send empty legacy fields. `SignatureParams` is a pointer and is set for `SAFE`, `SAFE-CREATE`, and `PROXY` requests (omitted for `WALLET` / `WALLET-CREATE`). For chain-aware deposit-wallet flows, prefer the CLOB wrappers (`DeployDepositWallet`, `DepositWalletBatch`, and CTF deposit-wallet helpers), because contract addresses live in `clob.Contracts(chainID)`.
 
@@ -983,19 +980,18 @@ The unified Python SDK fixtures in `testdata/golden/polymarket-client` cover all
 
 Golden vectors under `testdata/golden/py-clob-client-v2` compare selected CLOB v2 order signing paths against Polymarket's Python SDK, including deposit-wallet `POLY_1271` order signatures.
 
-
-| File                         | Coverage                                                         |
-| ---------------------------- | ---------------------------------------------------------------- |
-| `clob/auth_test.go`          | Auth header generation, HMAC signatures                          |
-| `clob/client_test.go`        | CLOB v2 endpoints, flexible JSON parsing                         |
-| `clob/ctf_test.go`           | CTF relayer transaction submission                               |
-| `clob/ctf_validation_test.go` | CTF builder input validation and panic prevention                |
-| `clob/deposit_wallet_*_test.go` | Deposit wallet signing, relayer, CTF, and batch helpers        |
-| `clob/amount_test.go`        | Amount calculation, tick validation, bytes32 checks              |
-| `clob/order_builder_test.go` | OrderBuilder price invariants, market order semantics, deferExec |
-| `clob/sign_order_test.go`    | V2 signing, domain hash, expiration handling                     |
-| `relayer/client_test.go`     | Relayer documented endpoints                                     |
-| `shared/flex_test.go`        | Flexible JSON scalar serialization                               |
+| File                            | Coverage                                                         |
+| ------------------------------- | ---------------------------------------------------------------- |
+| `clob/auth_test.go`             | Auth header generation, HMAC signatures                          |
+| `clob/client_test.go`           | CLOB v2 endpoints, flexible JSON parsing                         |
+| `clob/ctf_test.go`              | CTF relayer transaction submission                               |
+| `clob/ctf_validation_test.go`   | CTF builder input validation and panic prevention                |
+| `clob/deposit_wallet_*_test.go` | Deposit wallet signing, relayer, CTF, and batch helpers          |
+| `clob/amount_test.go`           | Amount calculation, tick validation, bytes32 checks              |
+| `clob/order_builder_test.go`    | OrderBuilder price invariants, market order semantics, deferExec |
+| `clob/sign_order_test.go`       | V2 signing, domain hash, expiration handling                     |
+| `relayer/client_test.go`        | Relayer documented endpoints                                     |
+| `shared/flex_test.go`           | Flexible JSON scalar serialization                               |
 
 ## License
 

@@ -20,7 +20,7 @@ func TestDataFilterBoundaries(t *testing.T) {
 		if r.URL.Path == "/v2/tokens" && q.Get("token_id") != "1,0,2" && q.Get("condition") != condition {
 			t.Error(q)
 		}
-		fmt.Fprint(w, `{"data":[]}`)
+		_, _ = fmt.Fprint(w, `{"data":[]}`)
 	}))
 	defer srv.Close()
 	c := New(Config{Host: srv.URL})
@@ -97,7 +97,7 @@ func TestDistinctFiltersAndTradeWindow(t *testing.T) {
 		} else if q.Get("condition") != testCondition {
 			t.Errorf("wrong market filter %v", q)
 		}
-		fmt.Fprint(w, `{"data":[]}`)
+		_, _ = fmt.Fprint(w, `{"data":[]}`)
 	}))
 	defer srv.Close()
 	c := New(Config{Host: srv.URL})
@@ -181,10 +181,10 @@ func TestConditionWireEncodingByRoute(t *testing.T) {
 			t.Error(r.URL)
 		}
 		if r.URL.Path == "/v2/value" {
-			fmt.Fprint(w, `{"data":{"value":1}}`)
+			_, _ = fmt.Fprint(w, `{"data":{"value":1}}`)
 			return
 		}
-		fmt.Fprint(w, `{"data":[]}`)
+		_, _ = fmt.Fprint(w, `{"data":[]}`)
 	}))
 	defer srv.Close()
 	c := New(Config{Host: srv.URL})

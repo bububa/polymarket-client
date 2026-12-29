@@ -159,7 +159,7 @@ func TestSessionSignerListChecksOwnerWallet(t *testing.T) {
 		{`{"signers":[]}`, false},
 	} {
 		client := migrationClient(t, func(w http.ResponseWriter, r *http.Request) {
-			fmt.Fprint(w, tc.body)
+			_, _ = fmt.Fprint(w, tc.body)
 		})
 		out := SessionSignersResponse{Wallet: "prior"}
 		err := client.GetSessionSigners(t.Context(), &out)
@@ -221,19 +221,19 @@ func TestWaitForSessionReadiness(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/v1/session-signers/authorizations":
-			fmt.Fprint(w, `{"status":"SUBMITTED","transactionId":"a"}`)
+			_, _ = fmt.Fprint(w, `{"status":"SUBMITTED","transactionId":"a"}`)
 		case "/v1/account/transactions/a":
-			fmt.Fprintf(w, `{"transaction_id":"a","state":"STATE_CONFIRMED","transaction_hash":%q}`, hash)
+			_, _ = fmt.Fprintf(w, `{"transaction_id":"a","state":"STATE_CONFIRMED","transaction_hash":%q}`, hash)
 		case "/v1/session-signers/revocations":
 			revoked.Store(true)
-			fmt.Fprint(w, `{"status":"FENCED","transactionId":"r"}`)
+			_, _ = fmt.Fprint(w, `{"status":"FENCED","transactionId":"r"}`)
 		case "/v1/user/session-signers":
 			reads.Add(1)
 			if revoked.Load() {
-				fmt.Fprintf(w, `{"wallet":%q,"signers":[]}`, wallet.Hex())
+				_, _ = fmt.Fprintf(w, `{"wallet":%q,"signers":[]}`, wallet.Hex())
 				return
 			}
-			fmt.Fprintf(w, `{"wallet":%q,"signers":[{"address":%q,"valid_until":%s,"scopes":["CLOB","COMBOSRFQ"]}]}`, wallet.Hex(), address, expiry)
+			_, _ = fmt.Fprintf(w, `{"wallet":%q,"signers":[{"address":%q,"valid_until":%s,"scopes":["CLOB","COMBOSRFQ"]}]}`, wallet.Hex(), address, expiry)
 		default:
 			t.Error(r.URL)
 		}

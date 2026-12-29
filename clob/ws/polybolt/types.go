@@ -257,7 +257,7 @@ func validateCryptoSymbol(symbol string) error {
 		return fmt.Errorf("polybolt: crypto symbol must end in usd (e.g. btcusd), got %q", symbol)
 	}
 	for _, ch := range symbol {
-		if !((ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9')) {
+		if (ch < 'a' || ch > 'z') && (ch < '0' || ch > '9') {
 			return fmt.Errorf("polybolt: crypto symbol contains invalid character %q in %q", ch, symbol)
 		}
 	}

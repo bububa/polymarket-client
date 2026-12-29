@@ -38,7 +38,7 @@ func TestExecutePlanWalletBranches(t *testing.T) {
 		switch r.URL.Path {
 		case "/v1/account/transactions/params":
 			reads.Add(1)
-			fmt.Fprint(w, `{"nonce":"42","address":"0x1111111111111111111111111111111111111111"}`)
+			_, _ = fmt.Fprint(w, `{"nonce":"42","address":"0x1111111111111111111111111111111111111111"}`)
 		case "/v1/positions/plan/submit", "/v1/collateral-return/submit":
 			writes.Add(1)
 			var req DirectionalPlanSubmitRequest
@@ -63,7 +63,7 @@ func TestExecutePlanWalletBranches(t *testing.T) {
 			} else if env.Type != relayer.NonceTypeSafe || !strings.EqualFold(env.To, clob.ContractAddressSafeMultisendCallOnly) || !strings.Contains(env.Data, "deadbeef") || strings.Index(env.Data, "01020304") < strings.Index(env.Data, "deadbeef") {
 				t.Errorf("safe %+v", env)
 			}
-			fmt.Fprint(w, `{"transactionID":"id","state":"STATE_NEW"}`)
+			_, _ = fmt.Fprint(w, `{"transactionID":"id","state":"STATE_NEW"}`)
 		default:
 			t.Errorf("unexpected path %s", r.URL)
 		}
@@ -119,17 +119,17 @@ func TestWaitForComboFillOnlyPolls(t *testing.T) {
 		}
 		switch reads.Add(1) - 1 {
 		case 0:
-			fmt.Fprint(w, `{"rfq_id":"id","status":"AWAITING_MAKER_CONFIRMATION"}`)
+			_, _ = fmt.Fprint(w, `{"rfq_id":"id","status":"AWAITING_MAKER_CONFIRMATION"}`)
 		case 1:
-			fmt.Fprint(w, `{"rfq_id":"id","status":"MATCHED"}`)
+			_, _ = fmt.Fprint(w, `{"rfq_id":"id","status":"MATCHED"}`)
 		case 2:
-			fmt.Fprint(w, `{"rfq_id":"id","status":"CONFIRMED","tx_hash":"0xabababababababababababababababababababababababababababababababab"}`)
+			_, _ = fmt.Fprint(w, `{"rfq_id":"id","status":"CONFIRMED","tx_hash":"0xabababababababababababababababababababababababababababababababab"}`)
 		case 3:
-			fmt.Fprint(w, `{"rfq_id":"id","status":"FAILED"}`)
+			_, _ = fmt.Fprint(w, `{"rfq_id":"id","status":"FAILED"}`)
 		case 4:
-			fmt.Fprint(w, `{"rfq_id":"id","status":"FILLED"}`)
+			_, _ = fmt.Fprint(w, `{"rfq_id":"id","status":"FILLED"}`)
 		default:
-			fmt.Fprint(w, `{"rfq_id":"id","status":"RETRYING"}`)
+			_, _ = fmt.Fprint(w, `{"rfq_id":"id","status":"RETRYING"}`)
 		}
 	}))
 	defer srv.Close()

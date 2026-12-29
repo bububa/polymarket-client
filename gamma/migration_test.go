@@ -23,16 +23,16 @@ func TestPublicMarketNotificationPages(t *testing.T) {
 			if len(q) != 0 {
 				t.Error(q)
 			}
-			fmt.Fprint(w, `{"notifications":[{"id":"123","publishedAt":"2026-12-02T01:02:03Z","message":"news","extra":42}],"next_cursor":"a+b/= ?"}`)
+			_, _ = fmt.Fprint(w, `{"notifications":[{"id":"123","publishedAt":"2026-12-02T01:02:03Z","message":"news","extra":42}],"next_cursor":"a+b/= ?"}`)
 		case 2:
 			if len(q) != 2 || q.Get("after_cursor") != "a+b/= ?" || q.Get("limit") != "100" {
 				t.Error(q)
 			}
-			fmt.Fprint(w, `{"notifications":null}`)
+			_, _ = fmt.Fprint(w, `{"notifications":null}`)
 		case 3:
-			fmt.Fprint(w, `{"notifications":[]}`)
+			_, _ = fmt.Fprint(w, `{"notifications":[]}`)
 		case 4:
-			fmt.Fprint(w, `{"notifications":[{"publishedAt":"bad"}]}`)
+			_, _ = fmt.Fprint(w, `{"notifications":[{"publishedAt":"bad"}]}`)
 		default:
 			w.WriteHeader(400)
 		}
@@ -70,7 +70,7 @@ func TestMarketSelectorsAndTypedMetadata(t *testing.T) {
 	var calls atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
-		fmt.Fprint(w, `{"markets":[{"manualActivation":false,"score":0,"categories":[{"id":"3"}],"unknown":true,"events":[{"subEvents":["a"],"automaticallyResolved":false,"series":[{"featured":true}]}]}]}`)
+		_, _ = fmt.Fprint(w, `{"markets":[{"manualActivation":false,"score":0,"categories":[{"id":"3"}],"unknown":true,"events":[{"subEvents":["a"],"automaticallyResolved":false,"series":[{"featured":true}]}]}]}`)
 	}))
 	defer server.Close()
 	c := New(Config{Host: server.URL})
@@ -135,7 +135,7 @@ func TestOutcomeIDsDoNotCrossProtocolVersions(t *testing.T) {
 
 func TestEventKeysetHistoricalMarketAndRelations(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprint(w, `{"events":[{"id":"1","parentEvent":"parent","parentEventId":"7","negRiskAugmented":false,
+		_, _ = fmt.Fprint(w, `{"events":[{"id":"1","parentEvent":"parent","parentEventId":"7","negRiskAugmented":false,
             "eventMetadata":{"source":"schedule"},"bestLines":[{"id":"1","line":0}],
             "externalPartners":[{"id":1,"eventId":"1","partnerId":2,"externalId":"other","partner":{"id":2,"name":"partner"}}],
             "chats":[{"channelName":"channel"}],"templates":[{"displayName":"name"}],"collections":[{"title":"collection"}],

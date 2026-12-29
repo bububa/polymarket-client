@@ -197,7 +197,7 @@ func isBytes32Hex(v string) bool {
 	}
 	for i := 2; i < len(v); i++ {
 		ch := v[i]
-		if !((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f') || (ch >= 'A' && ch <= 'F')) {
+		if (ch < '0' || ch > '9') && (ch < 'a' || ch > 'f') && (ch < 'A' || ch > 'F') {
 			return false
 		}
 	}

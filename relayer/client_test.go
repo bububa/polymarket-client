@@ -117,7 +117,7 @@ func TestSubmitTransactionRequiresTrackingReceipt(t *testing.T) {
 				w.WriteHeader(204)
 				return
 			}
-			fmt.Fprint(w, raw)
+			_, _ = fmt.Fprint(w, raw)
 		}))
 		t.Cleanup(server.Close)
 		c := New(Config{Host: server.URL, Credentials: &Credentials{APIKey: "key", Address: "0x1111111111111111111111111111111111111111"}})
@@ -130,7 +130,7 @@ func TestSubmitTransactionRequiresTrackingReceipt(t *testing.T) {
 
 func TestTransactionLookupRequiresUniqueMatch(t *testing.T) {
 	for _, body := range []string{`{"transactionID":"B"}`, `{"state":"STATE_MINED"}`, `[{"transactionID":"B","state":"STATE_CONFIRMED"}]`, `[{"transactionID":"A"},{"transactionID":"A"}]`} {
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, body) }))
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = fmt.Fprint(w, body) }))
 		c := New(Config{Host: srv.URL})
 		out := Transaction{TransactionID: "old"}
 		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
@@ -143,10 +143,10 @@ func TestTransactionLookupRequiresUniqueMatch(t *testing.T) {
 	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/transaction" {
-			fmt.Fprint(w, `[{"transactionID":"B"},{"transactionID":"A","state":"STATE_MINED"}]`)
+			_, _ = fmt.Fprint(w, `[{"transactionID":"B"},{"transactionID":"A","state":"STATE_MINED"}]`)
 			return
 		}
-		fmt.Fprint(w, `{"transaction_id":"B","state":"STATE_CONFIRMED"}`)
+		_, _ = fmt.Fprint(w, `{"transaction_id":"B","state":"STATE_CONFIRMED"}`)
 	}))
 	defer srv.Close()
 	c := New(Config{Host: srv.URL})
@@ -175,7 +175,7 @@ func TestSessionReceiptsAndTimeout(t *testing.T) {
 				w.WriteHeader(204)
 				return
 			}
-			fmt.Fprint(w, body)
+			_, _ = fmt.Fprint(w, body)
 		}))
 		c := New(Config{Host: srv.URL})
 		out := SessionSignerOperationResponse{TransactionID: "old"}
@@ -192,10 +192,10 @@ func TestWaitAccountConfirmation(t *testing.T) {
 	var reads atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if reads.Add(1) == 1 {
-			fmt.Fprint(w, `{"transaction_id":"id","state":"STATE_MINED"}`)
+			_, _ = fmt.Fprint(w, `{"transaction_id":"id","state":"STATE_MINED"}`)
 			return
 		}
-		fmt.Fprint(w, `{"transaction_id":"id","state":"STATE_CONFIRMED"}`)
+		_, _ = fmt.Fprint(w, `{"transaction_id":"id","state":"STATE_CONFIRMED"}`)
 	}))
 	defer srv.Close()
 	c := New(Config{Host: srv.URL})
@@ -212,11 +212,11 @@ func TestWaitAccountConfirmation(t *testing.T) {
 func TestInvalidAccountReceipts(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet {
-			fmt.Fprint(w, `{"transaction_id":"id","state":"STATE_CONFIRMED","transaction_hash":"bad"}`)
+			_, _ = fmt.Fprint(w, `{"transaction_id":"id","state":"STATE_CONFIRMED","transaction_hash":"bad"}`)
 			return
 		}
 		w.Header().Set("Content-Length", "100")
-		fmt.Fprint(w, `{"transactionId":"id"`)
+		_, _ = fmt.Fprint(w, `{"transactionId":"id"`)
 	}))
 	defer srv.Close()
 	c := New(Config{Host: srv.URL})
